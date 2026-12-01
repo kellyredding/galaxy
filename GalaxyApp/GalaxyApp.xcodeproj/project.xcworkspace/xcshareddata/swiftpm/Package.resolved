@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kellyredding/Galactic.git",
       "state" : {
-        "revision" : "1c89488cb63115aa564105a2ace960acfef0cebc",
-        "version" : "0.15.0"
+        "revision" : "30b7b80aa4afbe98497ba4ec96c344de3a742b77",
+        "version" : "0.15.1"
       }
     },
     {
