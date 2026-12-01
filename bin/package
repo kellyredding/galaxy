@@ -8,7 +8,9 @@
 # Usage: bin/package [--local] [--sign op|adhoc] [--out DIR]
 #
 #   --local   Allow uncommitted changes (for `galaxy update --local`).
-#   --sign    op (the default, always): the release identity from 1Password.
+#   --sign    op (the default, always): the release identity from 1Password,
+#             found through GALAXY_SIGNING_OP_ACCOUNT and GALAXY_SIGNING_OP_ITEM
+#             (bin/lib/signing-env.sh); without them it exits 2 before building.
 #             adhoc, with --local only, checks that a build signs.
 #             install.sh refuses its archive: an ad-hoc Galaxy.app would lose
 #             its Full Disk Access and every other privacy permission.
@@ -31,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --local) local_build=true ;;
     --sign) sign="${2:?--sign needs op or adhoc}"; shift ;;
     --out) out="${2:?--out needs a directory}"; shift ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "bin/package: unknown option '$1'" >&2; exit 2 ;;
   esac
   shift
@@ -45,6 +47,12 @@ die() { printf 'bin/package: %s\n' "$*" >&2; exit 1; }
 [[ "$sign" == "op" || "$sign" == "adhoc" ]] || die "--sign takes op or adhoc, not '$sign'."
 if [[ "$sign" == "adhoc" ]] && ! $local_build; then
   die "a release must be signed with the release identity (--sign op)."
+fi
+# The same refusal sign-app.sh makes, made before the slow build.
+if [[ "$sign" == "op" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/signing-env.sh
+  . "$ROOT/bin/lib/signing-env.sh"
+  gx_require_signing_env bin/package
 fi
 
 # --- Preflight -------------------------------------------------------------

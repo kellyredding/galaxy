@@ -8,19 +8,33 @@
 # adhoc: signs with no identity. macOS treats every ad-hoc build as a new app,
 #        so an installed one loses Galaxy's Full Disk Access and every other
 #        privacy permission. Never for anything installed.
+#
+# op needs two variables, set in your own shell profile, never in this
+# repository; it exits 2 before doing anything when either is unset, empty or
+# malformed:
+#
+#   GALAXY_SIGNING_OP_ACCOUNT  the 1Password account holding the identity: its
+#                              sign-in address or account ID (op --account)
+#   GALAXY_SIGNING_OP_ITEM     the identity's item, op://VAULT/ITEM, as
+#                              bin/signing-identity create stores it
 set -euo pipefail
 
 mode="${1:?usage: sign-app.sh (op|adhoc) <bundle>}"
 bundle="${2:?usage: sign-app.sh (op|adhoc) <bundle>}"
 
-OP_ACCOUNT="${GALAXY_SIGNING_OP_ACCOUNT:-my.1password.com}"
-OP_ITEM="${GALAXY_SIGNING_OP_ITEM:-op://Private/Galaxy Release Signing}"
-
 if [[ "$mode" == "adhoc" ]]; then
+  [[ -e "$bundle" ]] || { echo "sign-app.sh: no such file: $bundle" >&2; exit 1; }
   codesign --force --sign - --timestamp=none "$bundle"
   exit 0
 fi
 [[ "$mode" == "op" ]] || { echo "sign-app.sh: unknown mode '$mode'" >&2; exit 2; }
+# shellcheck source-path=SCRIPTDIR source=signing-env.sh
+. "$(dirname "$0")/signing-env.sh"
+gx_require_signing_env sign-app.sh
+OP_ACCOUNT="$GALAXY_SIGNING_OP_ACCOUNT"
+OP_ITEM="$GALAXY_SIGNING_OP_ITEM"
+[[ -e "$bundle" ]] || { echo "sign-app.sh: no such file: $bundle" >&2; exit 1; }
+command -v op >/dev/null || { echo "sign-app.sh: the 1Password CLI (op) is not installed; it holds the signing identity" >&2; exit 1; }
 
 work="$(mktemp -d)"
 kc="$work/galaxy-signing.keychain-db"

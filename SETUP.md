@@ -33,7 +33,8 @@ installing your changes, and making releases.
   `claude -p`.
 
 For releases, also the 1Password CLI (`op`) and the GitHub CLI (`gh`), both
-signed in.
+signed in, and the two signing variables in your shell profile
+([The signing identity](#the-signing-identity)).
 
 ## Install your changes
 
@@ -51,11 +52,13 @@ keeps running; restart it to switch. `galaxy update` puts you back on the
 latest release.
 
 The app is signed with the release identity, which the 1Password CLI (`op`)
-reads from 1Password; without `op` the build refuses. macOS keys an app's
-privacy permissions to its signature, so a build signed any other way loses
-them, and `install.sh` refuses an archive whose app isn't signed by the
-release identity. To exercise the installer with an ad-hoc archive in a
-sandboxed `HOME`, put a stand-in `codesign` first on `PATH`.
+reads from 1Password; without `op`, or without the two variables that say
+where the identity is ([The signing identity](#the-signing-identity)), the
+build refuses. macOS keys an app's privacy permissions to its signature, so a
+build signed any other way loses them, and `install.sh` refuses an archive
+whose app isn't signed by the release identity. To exercise the installer with
+an ad-hoc archive in a sandboxed `HOME`, put a stand-in `codesign` first on
+`PATH`.
 
 A fresh Galaxy asks for no notification permission: every notification
 setting starts off, and macOS asks when you turn the first one on in Settings
@@ -165,9 +168,23 @@ harmless. A tag for this version on a different commit is refused: bump
 
 ### The signing identity
 
-Releases are signed with a self-signed identity, "Galaxy Release Signing",
-kept only in 1Password (Private vault, personal account). Packaging fetches it
+Releases are signed with a self-signed identity, whose certificate's common
+name is "Galaxy Release Signing", kept only in 1Password. Packaging fetches it
 into a throwaway keychain and deletes that afterwards.
+
+Signing finds the identity through two variables, which you set in your own
+shell profile. The repository names no 1Password account, vault or item, and
+neither variable has a default:
+
+```bash
+export GALAXY_SIGNING_OP_ACCOUNT='<account>.1password.com'   # sign-in address or account ID
+export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'          # the identity's item
+```
+
+Without either, or with an item that is not `op://VAULT/ITEM`, `bin/package`
+(and so `galaxy update --local`), `bin/release`, `bin/lib/sign-app.sh op` and
+`bin/signing-identity` refuse with exit 2 before doing any work. `bin/package
+--local --sign adhoc` needs neither.
 
 ```bash
 bin/signing-identity show     # its SHA-1

@@ -18,7 +18,8 @@
 # complete it says so and exits.
 #
 # Run it from a real terminal: signing reads the release identity from
-# 1Password, whose approval does not reach a shell without one.
+# 1Password (GALAXY_SIGNING_OP_ACCOUNT and GALAXY_SIGNING_OP_ITEM, see
+# bin/lib/signing-env.sh), whose approval does not reach a shell without one.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +28,8 @@ ASSET="galaxy-darwin.tar.gz"
 IDENTITY="Galaxy Release Signing"
 # shellcheck source-path=SCRIPTDIR source=lib/universal.sh
 . "$ROOT/bin/lib/universal.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/signing-env.sh
+. "$ROOT/bin/lib/signing-env.sh"
 
 dry_run=false
 fresh=false
@@ -34,7 +37,7 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
     --fresh) fresh=true ;;
-    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "bin/release: unknown option '$arg'" >&2; exit 2 ;;
   esac
 done
@@ -91,6 +94,7 @@ if [[ "$release_state" == complete && "$tag_commit" == "$head" ]]; then
   say "Galaxy $version is already released from ${head:0:12}: https://github.com/$REPO/releases/tag/$tag"
   exit 0
 fi
+gx_require_signing_env bin/release
 command -v op >/dev/null || die "the 1Password CLI (op) is not installed."
 
 say "Releasing Galaxy $version"

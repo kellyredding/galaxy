@@ -7,24 +7,40 @@
 #   create  Make the identity and store it in 1Password. Refuses if it exists.
 #   show    Print its SHA-1, read from 1Password.
 #
+# Both need two variables, set in your own shell profile, never in this
+# repository:
+#
+#   GALAXY_SIGNING_OP_ACCOUNT  the 1Password account to use: its sign-in
+#                              address or account ID (op --account)
+#   GALAXY_SIGNING_OP_ITEM     the identity's item, op://VAULT/ITEM; create
+#                              makes an item with that title in that vault
+#
 # Run it from a real terminal: 1Password's approval does not reach a shell
 # without one, such as an agent's.
 set -euo pipefail
 
-ACCOUNT="${GALAXY_SIGNING_OP_ACCOUNT:-my.1password.com}"
-VAULT="${GALAXY_SIGNING_OP_VAULT:-Private}"
-TITLE="Galaxy Release Signing"
+# The certificate's common name, which Galaxy.app shows as its Authority and
+# install.sh and bin/release check for. It is not the 1Password item's title,
+# which comes from GALAXY_SIGNING_OP_ITEM.
+COMMON_NAME="Galaxy Release Signing"
 
 case "${1:-}" in
   create|show) ;;
   *)
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
     [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] || exit 2
     exit 0
     ;;
 esac
 
 die() { printf 'bin/signing-identity: %s\n' "$*" >&2; exit 1; }
+
+# shellcheck source-path=SCRIPTDIR source=lib/signing-env.sh
+. "$(dirname "$0")/lib/signing-env.sh"
+gx_require_signing_env bin/signing-identity
+ACCOUNT="$GALAXY_SIGNING_OP_ACCOUNT"
+VAULT="$GX_SIGNING_VAULT"
+TITLE="$GX_SIGNING_TITLE"
 command -v op >/dev/null || die "the 1Password CLI (op) is not installed."
 
 # op gives up on the desktop app within a few seconds, often while its
@@ -51,23 +67,23 @@ case "$1" in
 
     /usr/bin/openssl req -x509 -newkey rsa:3072 -nodes \
       -keyout "$work/key.pem" -out "$work/cert.pem" -days 3650 \
-      -subj "/CN=$TITLE" \
+      -subj "/CN=$COMMON_NAME" \
       -addext "keyUsage=critical,digitalSignature" \
       -addext "extendedKeyUsage=critical,codeSigning" \
       -addext "basicConstraints=critical,CA:false" 2>/dev/null
     p12pass="$(/usr/bin/openssl rand -hex 24)"
     /usr/bin/openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" \
-      -out "$work/signing.p12" -passout "pass:$p12pass" -name "$TITLE"
+      -out "$work/signing.p12" -passout "pass:$p12pass" -name "$COMMON_NAME"
     sha1="$(/usr/bin/openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
 
     # In op's assignment syntax a dot separates section from field, so
     # `signing.p12[file]` is field `p12` in section `signing`, read back as
-    # op://Private/Galaxy Release Signing/signing/p12 by bin/lib/sign-app.sh.
+    # $GALAXY_SIGNING_OP_ITEM/signing/p12 by bin/lib/sign-app.sh.
     op item create --account "$ACCOUNT" --vault "$VAULT" --category Password \
       --title "$TITLE" \
       "password=$p12pass" \
       "sha1[text]=$sha1" \
-      "common name[text]=$TITLE" \
+      "common name[text]=$COMMON_NAME" \
       "notes[text]=Self-signed code-signing identity for Galaxy releases (bin/release). Losing it means a new certificate and one more privacy-permission round for every user." \
       "signing.p12[file]=$work/signing.p12" >/dev/null
 
