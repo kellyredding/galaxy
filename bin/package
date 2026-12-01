@@ -9,9 +9,9 @@
 #
 #   --local   Allow uncommitted changes (for `galaxy update --local`).
 #   --sign    op (the default, always): the release identity from 1Password.
-#             adhoc, with --local only, checks that a build signs. Never
-#             install its archive: an ad-hoc Galaxy.app loses its Full Disk
-#             Access and every other privacy permission.
+#             adhoc, with --local only, checks that a build signs.
+#             install.sh refuses its archive: an ad-hoc Galaxy.app would lose
+#             its Full Disk Access and every other privacy permission.
 #   --out     Where to write the archive (default: dist/).
 set -euo pipefail
 

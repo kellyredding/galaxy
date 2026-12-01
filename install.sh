@@ -24,6 +24,7 @@ ASSET="galaxy-darwin.tar.gz"
 # Releases from before Intel Macs and macOS 15 were supported publish only this.
 OLD_ASSET="galaxy-darwin-arm64.tar.gz"
 MIN_MACOS=15
+IDENTITY="Galaxy Release Signing"
 GALAXY_HOME="$HOME/.claude/galaxy"
 BIN_DIR="$GALAXY_HOME/bin"
 LOCAL_BIN="$HOME/.local/bin"
@@ -143,6 +144,14 @@ needs_macos="$(manifest_field min_macos "$pkg/manifest.json")"; needs_macos="${n
 (( ${macos%%.*} >= ${needs_macos%%.*} )) \
   || die "this archive needs macOS $needs_macos or later; this Mac runs $macos. Nothing was installed."
 
+# macOS ties Galaxy's Full Disk Access and notification permission to the
+# app's signature, so an app signed any other way would silently lose them.
+codesign --verify --strict "$pkg/Galaxy.app" 2>/dev/null \
+  || die "Galaxy.app in $ASSET does not verify; nothing was installed"
+signature="$(codesign -dv --verbose=2 "$pkg/Galaxy.app" 2>&1)"
+[[ "$signature" == *$'\n'"Authority=$IDENTITY"$'\n'* ]] \
+  || die "Galaxy.app in $ASSET is not signed by $IDENTITY, so Galaxy would lose its Full Disk Access and notification permissions. Package it with bin/package (--sign op); nothing was installed"
+
 new_version="$(manifest_field version "$pkg/manifest.json")"
 new_commit="$(manifest_field commit "$pkg/manifest.json")"
 new_dirty="$(manifest_field dirty "$pkg/manifest.json")"
@@ -175,9 +184,7 @@ step "Installed: $(describe "$cur_version" "$cur_commit" "$cur_dirty")"
 step "New:       $(describe "$new_version" "$new_commit" "$new_dirty")"
 step "Tools:     $BIN_DIR (linked into $LOCAL_BIN)"
 step "App:       $APP"
-signer="$(codesign -dv --verbose=2 "$pkg/Galaxy.app" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
-[[ -n "$signer" ]] || signer="ad-hoc (macOS will ask for Galaxy's permissions again)"
-step "Signed by: $signer"
+step "Signed by: $IDENTITY"
 
 if $preview; then
   say ""

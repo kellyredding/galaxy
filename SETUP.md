@@ -53,7 +53,13 @@ latest release.
 The app is signed with the release identity, which the 1Password CLI (`op`)
 reads from 1Password; without `op` the build refuses. macOS keys an app's
 privacy permissions to its signature, so a build signed any other way loses
-them.
+them, and `install.sh` refuses an archive whose app isn't signed by the
+release identity. To exercise the installer with an ad-hoc archive in a
+sandboxed `HOME`, put a stand-in `codesign` first on `PATH`.
+
+A fresh Galaxy asks for no notification permission: every notification
+setting starts off, and macOS asks when you turn the first one on in Settings
+(or at launch, if one is already on).
 
 Underneath, that is `bin/package --local`, which writes
 `dist/galaxy-darwin.tar.gz`, and `install.sh --from` that archive. A `galaxy`
