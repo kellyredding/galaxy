@@ -56,6 +56,7 @@ module GalaxyLedger
             event: "session:ready",
             ref: "compact",
           )
+          Helpers.run_daily_backup(lsid)
         end
       end
 

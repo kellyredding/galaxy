@@ -3,6 +3,25 @@ module GalaxyLedger
     module Helpers
       extend self
 
+      # Back up every Galaxy database, at most once a day. Called from each
+      # hook that starts or restarts a session: tied to fresh sessions alone,
+      # a stretch of only resumes went five days without a backup.
+      def run_daily_backup(ledger_session_id : Int64)
+        Process.run(
+          GALAXY_BIN.to_s,
+          ["backups", "create", "--if-due", "--session-id", ledger_session_id.to_s],
+          output: Process::Redirect::Close,
+          error: Process::Redirect::Pipe,
+        ) do |proc|
+          stderr = proc.error.gets_to_end
+          unless proc.wait.success?
+            STDERR.puts "[galaxy-ledger] Backup failed: #{stderr.strip}"
+          end
+        end
+      rescue ex
+        STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
+      end
+
       # Build the systemMessage status line for hook JSON output.
       #
       # Format:  {prefix} | {counts} | {file_count} session files

@@ -883,4 +883,70 @@ describe "galaxy backups" do
       stdout.should contain("Backups are disabled")
     end
   end
+
+  # The ledger's hooks ask for this at every session start, so it has to be
+  # cheap and idempotent within a day, and must retry a day left incomplete.
+  describe "create --if-due" do
+    it "backs up when today has no backup yet" do
+      pending!("Binary not built") unless BackupTestHelper.binary_exists?
+
+      backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
+      BackupTestHelper.write_config(backup_dir)
+      stubs = BackupTestHelper.build_all_stubs
+
+      exit_code, _, _ = BackupTestHelper.run_backups(
+        ["create", "--if-due", "--session-id", "7"],
+        extra_env: BackupTestHelper.stub_env(stubs),
+      )
+      exit_code.should eq(0)
+      stubs.each_value do |_, log_path|
+        BackupTestHelper.read_log(log_path).should eq(["backup --session-id 7"])
+      end
+    ensure
+      BackupTestHelper.cleanup_logs(stubs) if stubs
+    end
+
+    it "does nothing once every tool has a backup for today" do
+      pending!("Binary not built") unless BackupTestHelper.binary_exists?
+
+      backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
+      BackupTestHelper.write_config(backup_dir)
+      today_dir = backup_dir / Time.local.to_s("%Y-%m-%d")
+      Dir.mkdir_p(today_dir)
+      %w[ledger artifacts timeline agents].each { |t| File.write(today_dir / "#{t}_3.db", "") }
+      stubs = BackupTestHelper.build_all_stubs
+
+      exit_code, stdout, _ = BackupTestHelper.run_backups(
+        ["create", "--if-due"],
+        extra_env: BackupTestHelper.stub_env(stubs),
+      )
+      exit_code.should eq(0)
+      stdout.should contain("Already backed up today")
+      stubs.each_value do |_, log_path|
+        BackupTestHelper.read_log(log_path).should be_empty
+      end
+    ensure
+      BackupTestHelper.cleanup_logs(stubs) if stubs
+    end
+
+    it "tries again when a tool's backup is missing for today" do
+      pending!("Binary not built") unless BackupTestHelper.binary_exists?
+
+      backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
+      BackupTestHelper.write_config(backup_dir)
+      today_dir = backup_dir / Time.local.to_s("%Y-%m-%d")
+      Dir.mkdir_p(today_dir)
+      %w[ledger artifacts timeline].each { |t| File.write(today_dir / "#{t}_3.db", "") }
+      stubs = BackupTestHelper.build_all_stubs
+
+      exit_code, _, _ = BackupTestHelper.run_backups(
+        ["create", "--if-due"],
+        extra_env: BackupTestHelper.stub_env(stubs),
+      )
+      exit_code.should eq(0)
+      BackupTestHelper.read_log(stubs["galaxy-agents"][1]).should_not be_empty
+    ensure
+      BackupTestHelper.cleanup_logs(stubs) if stubs
+    end
+  end
 end

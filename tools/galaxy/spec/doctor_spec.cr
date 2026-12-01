@@ -79,4 +79,27 @@ describe Galaxy::Doctor do
       Galaxy::Doctor.registration_findings([] of String, app).first.ok.should be_false
     end
   end
+
+  describe ".backup_finding" do
+    today = Time.local(2026, 12, 1, 15, 0, 0)
+
+    it "is fine with a backup from today or two days ago" do
+      Galaxy::Doctor.backup_finding(true, ["2026-12-01"], today).ok.should be_true
+      Galaxy::Doctor.backup_finding(true, ["2026-11-29"], today).ok.should be_true
+    end
+
+    it "fails when the newest backup is older than two days" do
+      finding = Galaxy::Doctor.backup_finding(true, ["2026-11-25", "2026-11-26"], today)
+      finding.ok.should be_false
+      finding.text.should contain("5 days old (2026-11-26)")
+    end
+
+    it "fails when there are no backups, ignoring anything that isn't a day folder" do
+      Galaxy::Doctor.backup_finding(true, [".DS_Store", "notes"], today).ok.should be_false
+    end
+
+    it "says nothing is wrong when backups are turned off" do
+      Galaxy::Doctor.backup_finding(false, [] of String, today).ok.should be_true
+    end
+  end
 end

@@ -34,6 +34,7 @@ module Galaxy
 
       findings.concat(app_findings(manifest))
       findings.concat(registration_findings(registered_apps))
+      findings << backup_finding_for_config
 
       puts ""
       findings.each { |f| puts "  #{f.ok ? "✓" : "✗"} #{f.text}" }
@@ -124,6 +125,30 @@ module Galaxy
         findings << Finding.new(false, "Another Galaxy.app is registered and may receive galaxy:// links: #{path}")
       end
       findings
+    end
+
+    STALE_BACKUP_DAYS = 2
+
+    # A backup runs at the first session start of each day, so one older than
+    # a couple of days means that step has stopped running.
+    def backup_finding(enabled : Bool, date_dirs : Array(String), today : Time) : Finding
+      return Finding.new(true, "Backups are turned off (galaxy config)") unless enabled
+      newest = date_dirs.select(&.matches?(/^\d{4}-\d{2}-\d{2}$/)).max?
+      return Finding.new(false, "No backups yet. Run `galaxy backups create`.") unless newest
+
+      age = (today.at_beginning_of_day - Time.parse(newest, "%Y-%m-%d", today.location)).days
+      if age > STALE_BACKUP_DAYS
+        Finding.new(false, "The newest backup is #{age} days old (#{newest}). Run `galaxy backups create`.")
+      else
+        Finding.new(true, "Newest backup: #{newest}")
+      end
+    end
+
+    def backup_finding_for_config : Finding
+      config = SharedConfig.load
+      dir = config.effective_backup_path
+      dirs = Dir.exists?(dir) ? Dir.children(dir) : [] of String
+      backup_finding(config.backups.enabled, dirs, Time.local)
     end
 
     def registered_apps : Array(String)

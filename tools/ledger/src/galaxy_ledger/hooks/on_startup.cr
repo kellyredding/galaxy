@@ -66,23 +66,6 @@ module GalaxyLedger
               Database.register_session_identifier(ledger_session_id, env_id)
             end
           end
-
-          # Delegate all backup orchestration to the Galaxy CLI.
-          begin
-            Process.run(
-              GALAXY_BIN.to_s,
-              ["backups", "create", "--session-id", ledger_session_id.to_s],
-              output: Process::Redirect::Close,
-              error: Process::Redirect::Pipe,
-            ) do |proc|
-              stderr = proc.error.gets_to_end
-              unless proc.wait.success?
-                STDERR.puts "[galaxy-ledger] Backup failed: #{stderr.strip}"
-              end
-            end
-          rescue ex
-            STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
-          end
         end
 
         # Record timeline event (fire-and-forget).
@@ -157,6 +140,8 @@ module GalaxyLedger
         # mid-turn, and it happens often enough that a leak lives
         # hours rather than months.
         TurnState.sweep_orphans
+
+        Helpers.run_daily_backup(ledger_session_id.not_nil!)
       end
 
       private def parse_hook_input

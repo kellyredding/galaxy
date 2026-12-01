@@ -4072,9 +4072,10 @@ module GalaxyLedger
         filenames. Old backups are automatically pruned based on the
         configured retention period.
 
-        Backups run automatically on every session start via the startup
-        hook. This command provides manual control for on-demand backups,
-        listing, and pruning.
+        Backups run automatically once a day, at the first session start,
+        resume, clear or compact (`galaxy backups create --if-due`). This
+        command provides manual control for on-demand backups, listing,
+        and pruning.
 
       EXAMPLES:
         galaxy-ledger backup                   # Create backup + prune

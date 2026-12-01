@@ -30,6 +30,7 @@ module Galaxy
       show_version_flag = false
       vibe = false
       dryrun = false
+      if_due = false
       resume_id : String? = nil
       print_prompt : String? = nil
       session_id : String? = nil
@@ -43,6 +44,7 @@ module Galaxy
         p.on("--vibe", "Launch persona in vibe mode") { vibe = true }
         p.on("--dry-run", "Show the launch command without running it") { dryrun = true }
         p.on("--session-id ID", "Session ID for backups (default: 0)") { |id| session_id = id }
+        p.on("--if-due", "With backups create: only if today has no backup yet") { if_due = true }
         p.on("-p PROMPT", "--print=PROMPT", "Print response and exit (delegates to claude-persona)") { |prompt| print_prompt = prompt }
         p.on("-r ID", "--resume=ID", "Resume a previous session") { |id| resume_id = id }
         p.on("-h", "--help", "Show this help") { show_help_flag = true }
@@ -106,6 +108,7 @@ module Galaxy
           rest,
           dryrun: dryrun,
           session_id: session_id,
+          if_due: if_due,
         )
         return
       end
@@ -489,6 +492,7 @@ module Galaxy
       args : Array(String),
       dryrun : Bool = false,
       session_id : String? = nil,
+      if_due : Bool = false,
     )
       if args.empty?
         show_backups_help
@@ -510,6 +514,7 @@ module Galaxy
           rest,
           dry_run: dry,
           session_id: sid,
+          if_due: if_due,
         )
       when "list"
         backups_list
@@ -534,6 +539,7 @@ module Galaxy
       USAGE:
         galaxy backups create                     Back up everything
         galaxy backups create --session-id ID     Back up with a specific session ID
+        galaxy backups create --if-due            Back up only if today has no backup yet
         galaxy backups create --dry-run           Show what would be backed up
         galaxy backups list                       List all backups
         galaxy backups prune                      Prune old backups
@@ -556,8 +562,9 @@ module Galaxy
         files are copied. All backups land in date-stamped directories
         under the configured backup path.
 
-        Backups also run automatically on every fresh session start via
-        the ledger startup hook. This command provides manual control.
+        Backups also run automatically once a day, at the first session
+        start, resume, clear or compact (the ledger's hooks run
+        `create --if-due`). This command provides manual control.
       HELP
     end
 
@@ -565,6 +572,7 @@ module Galaxy
       args : Array(String),
       dry_run : Bool = false,
       session_id : String = "0",
+      if_due : Bool = false,
     )
       config = SharedConfig.load
       backup_dir = config.effective_backup_path
@@ -578,6 +586,24 @@ module Galaxy
           "backups.enabled true"
         )
         return
+      end
+
+      if if_due && !dry_run
+        # Every session that starts at once (a restarted Galaxy resuming
+        # them all) asks; the lock lets one back up and the rest move on.
+        # It is released when this process exits.
+        Dir.mkdir_p(GALAXY_DIR)
+        lock = File.open(GALAXY_DIR / "backups.lock", "a")
+        begin
+          lock.flock_exclusive(blocking: false)
+        rescue IO::Error
+          puts "Another backup is running."
+          return
+        end
+        if backed_up?(date_dir)
+          puts "Already backed up today: #{date_dir}"
+          return
+        end
       end
 
       if dry_run
@@ -667,6 +693,16 @@ module Galaxy
           "  Failures: #{failures.join(", ")}"
         )
         exit(1)
+      end
+    end
+
+    # Every tool has a database backup in the folder. A run that failed for
+    # one tool leaves it due, so the next session start tries again.
+    def self.backed_up?(date_dir : Path) : Bool
+      return false unless Dir.exists?(date_dir)
+      files = Dir.children(date_dir)
+      BACKUP_TOOLS.all? do |name, _|
+        files.any? { |f| f.starts_with?("#{name}_") && f.ends_with?(".db") }
       end
     end
 

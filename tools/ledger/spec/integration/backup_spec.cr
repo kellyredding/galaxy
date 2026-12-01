@@ -88,7 +88,7 @@ describe "Backup integration: on-startup" do
       backup_lines = lines.select(&.starts_with?("backups "))
       backup_lines.size.should eq(1)
       backup_lines.first.should eq(
-        "backups create --session-id #{ledger_id}",
+        "backups create --if-due --session-id #{ledger_id}",
       )
     ensure
       File.delete(log_path) if log_path && File.exists?(log_path)
@@ -131,43 +131,49 @@ describe "Backup integration: on-startup" do
     end
   end
 
-  describe "resume scenario (no backups)" do
-    it "does not invoke galaxy backups create on resume" do
-      stub_path, log_path = build_galaxy_logging_stub
+  # A stretch of resumes and clears with no new session once left a Mac
+  # five days without a backup. Every hook that starts or restarts a session
+  # asks for the daily one; `--if-due` makes all but the first a no-op.
+  describe "every session start asks for the daily backup" do
+    {
+      {"on-startup", "an existing session's startup"},
+      {"on-resume", "a resume"},
+      {"on-clear", "a clear"},
+      {"on-compact", "a compaction"},
+    }.each do |hook, label|
+      it "asks on #{label}" do
+        stub_path, log_path = build_galaxy_logging_stub
 
-      # Create an existing session with a registered env ID
-      env_id = "backup-resume-env-#{Random.rand(100000)}"
-      old_session_id = "backup-resume-old-#{Random.rand(100000)}"
-      old_ledger_id = GalaxyLedger::Database.create_session(
-        old_session_id,
-      )
-      GalaxyLedger::Database.register_session_identifier(
-        old_ledger_id, env_id,
-      )
-      flush_wal
+        env_id = "backup-#{hook}-env-#{Random.rand(100000)}"
+        old_ledger_id = GalaxyLedger::Database.create_session(
+          "backup-#{hook}-old-#{Random.rand(100000)}",
+        )
+        GalaxyLedger::Database.register_session_identifier(
+          old_ledger_id, env_id,
+        )
+        flush_wal
 
-      # Run on-startup with the env var matching -- this is
-      # a resume, so no backups should fire.
-      new_session_id = "backup-resume-new-#{Random.rand(100000)}"
-      hook_input = {"session_id" => new_session_id}.to_json
+        hook_input = {
+          "session_id" => "backup-#{hook}-new-#{Random.rand(100000)}",
+          "source"     => hook.lchop("on-"),
+        }.to_json
 
-      result = run_binary(
-        ["on-startup"],
-        stdin: hook_input,
-        extra_env: {
-          "CLAUDE_CLI_SESSION_ID" => env_id,
-          "GALAXY_BIN"            => stub_path.to_s,
-        },
-      )
-      result[:status].should eq(0)
+        result = run_binary(
+          [hook],
+          stdin: hook_input,
+          extra_env: {
+            "CLAUDE_CLI_SESSION_ID" => env_id,
+            "GALAXY_BIN"            => stub_path.to_s,
+          },
+        )
+        result[:status].should eq(0)
 
-      # No backup invocations should have happened
-      lines = read_backup_log(log_path)
-      backup_lines = lines.select(&.starts_with?("backups "))
-      backup_lines.should be_empty
-    ensure
-      File.delete(log_path) if log_path && File.exists?(log_path)
-      restore_galaxy_noop
+        backup_lines = read_backup_log(log_path).select(&.starts_with?("backups "))
+        backup_lines.should eq(["backups create --if-due --session-id #{old_ledger_id}"])
+      ensure
+        File.delete(log_path) if log_path && File.exists?(log_path)
+        restore_galaxy_noop
+      end
     end
   end
 end

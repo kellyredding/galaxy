@@ -141,6 +141,8 @@ module GalaxyLedger
         # session has just moved on from, and nothing else will ever
         # come looking for it.
         TurnState.sweep_orphans
+
+        Helpers.run_daily_backup(ledger_session_id)
       end
 
       private def parse_hook_input
