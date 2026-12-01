@@ -41,7 +41,7 @@ module Galaxy
         p.separator "Options:"
 
         p.on("--vibe", "Launch persona in vibe mode") { vibe = true }
-        p.on("--dry-run", "Show command without executing (delegates to claude-persona)") { dryrun = true }
+        p.on("--dry-run", "Show the launch command without running it") { dryrun = true }
         p.on("--session-id ID", "Session ID for backups (default: 0)") { |id| session_id = id }
         p.on("-p PROMPT", "--print=PROMPT", "Print response and exit (delegates to claude-persona)") { |prompt| print_prompt = prompt }
         p.on("-r ID", "--resume=ID", "Resume a previous session") { |id| resume_id = id }
@@ -74,13 +74,13 @@ module Galaxy
       # 2. No args: open Galaxy.app with vanilla Claude session
       #    (--resume without a command opens Mac app for vanilla resume)
       if positional_args.empty? && !resume_id
-        open_session(vibe: vibe)
+        open_session(vibe: vibe, dry_run: dryrun)
         return
       end
 
       # 3. No args + --resume: open Galaxy.app for vanilla resume
       if positional_args.empty? && resume_id
-        open_session(vibe: vibe, resume: resume_id)
+        open_session(vibe: vibe, resume: resume_id, dry_run: dryrun)
         return
       end
 
@@ -124,7 +124,7 @@ module Galaxy
 
       # 7. Persona TOML exists for first arg → open Galaxy.app with persona
       if persona_file_exists?(command)
-        open_session(persona: command, vibe: vibe, resume: resume_id)
+        open_session(persona: command, vibe: vibe, resume: resume_id, dry_run: dryrun)
         return
       end
 
@@ -195,6 +195,7 @@ module Galaxy
       persona : String? = nil,
       vibe : Bool = false,
       resume : String? = nil,
+      dry_run : Bool = false,
     )
       # For persona sessions, verify claude-persona is available
       if persona
@@ -206,6 +207,13 @@ module Galaxy
 
       path = Dir.current
       url = build_session_url(path, persona: persona, vibe: vibe, resume: resume)
+
+      # Every launch passes through here, so this is the one place a dry run
+      # can be honoured for all of them.
+      if dry_run
+        puts "open #{url}"
+        return
+      end
 
       stderr = IO::Memory.new
       status = Process.run(

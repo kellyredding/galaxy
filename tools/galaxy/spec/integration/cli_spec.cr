@@ -56,6 +56,20 @@ module CLITestHelper
     File.exists?(BINARY_PATH)
   end
 
+  # A stand-in `open`, first on PATH, that records its arguments instead of
+  # opening Galaxy. Yields the PATH to run with and the log it writes.
+  def self.with_fake_open(&)
+    dir = File.tempname("galaxy-fake-open")
+    Dir.mkdir_p(dir)
+    log = File.join(dir, "open-calls.log")
+    fake = File.join(dir, "open")
+    File.write(fake, "#!/bin/sh\necho \"$*\" >> \"#{log}\"\n")
+    File.chmod(fake, 0o755)
+    yield "#{dir}:#{ENV["PATH"]}", log
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+
   def self.claude_persona_available? : Bool
     Process.run("which", args: ["claude-persona"],
       output: Process::Redirect::Close,
@@ -285,6 +299,65 @@ describe "galaxy CLI" do
       # Dry-run should output the claude command
       exit_code.should eq(0)
       stdout.should contain("claude")
+    end
+  end
+
+  describe "--dry-run never opens Galaxy" do
+    it "opens Galaxy through `open` without --dry-run" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      CLITestHelper.with_fake_open do |path, log|
+        exit_code, _, _ = CLITestHelper.run_cli_with_env(["--vibe"], {"PATH" => path})
+
+        exit_code.should eq(0)
+        File.read(log).should contain("galaxy://new-session?")
+      end
+    end
+
+    it "prints a plain launch" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      CLITestHelper.with_fake_open do |path, log|
+        exit_code, stdout, _ = CLITestHelper.run_cli_with_env(["--vibe", "--dry-run"], {"PATH" => path})
+
+        exit_code.should eq(0)
+        stdout.should start_with("open galaxy://new-session?path=")
+        stdout.should contain("&vibe=true")
+        File.exists?(log).should be_false
+      end
+    end
+
+    it "prints a plain resume" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      CLITestHelper.with_fake_open do |path, log|
+        exit_code, stdout, _ = CLITestHelper.run_cli_with_env(
+          ["--resume", "abc123", "--vibe", "--dry-run"], {"PATH" => path})
+
+        exit_code.should eq(0)
+        stdout.should contain("&vibe=true&resume=abc123")
+        File.exists?(log).should be_false
+      end
+    end
+
+    it "hands a persona launch and a persona resume to claude-persona's dry run" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+      pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
+
+      CLITestHelper.with_fake_open do |path, log|
+        env = {
+          "PATH"                      => path,
+          "CLAUDE_PERSONA_DIR"        => SPEC_FIXTURES.to_s,
+          "CLAUDE_PERSONA_CONFIG_DIR" => SPEC_FIXTURES.to_s,
+        }
+        [["test-basic", "--dry-run"], ["test-basic", "--resume", "abc123", "--dry-run"]].each do |args|
+          exit_code, stdout, _ = CLITestHelper.run_cli_with_env(args, env)
+
+          exit_code.should eq(0)
+          stdout.should contain("claude")
+        end
+        File.exists?(log).should be_false
+      end
     end
   end
 end
