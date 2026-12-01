@@ -1,7 +1,7 @@
 require "./galaxy_statusline/*"
 
 module GalaxyStatusline
-  VERSION = {{ read_file("#{__DIR__}/../version.txt").strip }}
+  VERSION = {{ `shards version "#{__DIR__}/.."`.chomp.stringify }}
 
   # Galaxy-level directory (shared between tools)
   GALAXY_DIR = Path.new(

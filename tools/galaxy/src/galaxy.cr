@@ -1,7 +1,7 @@
 require "./galaxy/*"
 
 module Galaxy
-  VERSION = "0.2.0"
+  VERSION = {{ `shards version "#{__DIR__}/.."`.chomp.stringify }}
 
   # Galaxy-level directory (shared between tools)
   GALAXY_DIR = Path.new(

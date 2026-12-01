@@ -32,9 +32,8 @@ the repository root); each tool still records its own version.
 tools/
 └── statusline/
     ├── README.md           # Tool documentation
-    ├── version.txt         # This tool's version (VERSION.txt in some tools)
     ├── Makefile            # Build configuration
-    ├── shard.yml           # Crystal dependencies
+    ├── shard.yml           # This tool's version, and its Crystal dependencies
     ├── src/                # Source code
     └── spec/               # Tests
 ```

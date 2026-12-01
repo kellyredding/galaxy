@@ -4,7 +4,7 @@ require "file_utils"
 require "./galaxy_files/*"
 
 module GalaxyFiles
-  VERSION = {{ read_file("#{__DIR__}/../version.txt").strip }}
+  VERSION = {{ `shards version "#{__DIR__}/.."`.chomp.stringify }}
 
   CLAUDE_CONFIG_DIR = Path.new(ENV.fetch("GALAXY_CLAUDE_CONFIG_DIR", (Path.home / ".claude").to_s))
   GALAXY_DIR        = Path.new(ENV.fetch("GALAXY_DIR", (CLAUDE_CONFIG_DIR / "galaxy").to_s))

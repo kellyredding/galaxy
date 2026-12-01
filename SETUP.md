@@ -121,8 +121,9 @@ developer, so there are no pull requests.
 
 Releases are made from `main` after it catches up with `development`:
 
-1. On a branch off `development`, bump `VERSION` (the suite version) and any
-   tool's `version.txt` that changed.
+1. On a branch off `development`, bump `VERSION` (the suite version) and the
+   `version:` in each changed tool's `shard.yml`, the only place a tool's
+   version is written; the binary reads it when it is built.
 2. In the same branch, add `release-notes/vX.Y.Z.md`: the changes since the
    last release, grouped by what a user notices. Each group is a `###` heading
    led by an emoji, with two or three bullets under it. Ask your agent to draft

@@ -23,12 +23,8 @@ describe Galaxy::CLI do
       Galaxy::VERSION.should match(/^\d+\.\d+\.\d+$/)
     end
 
-    it "matches VERSION.txt" do
-      version_file = File.join(__DIR__, "../../VERSION.txt")
-      if File.exists?(version_file)
-        file_version = File.read(version_file).strip
-        Galaxy::VERSION.should eq(file_version)
-      end
+    it "is the version in shard.yml" do
+      Galaxy::VERSION.should eq(`shards version "#{File.join(__DIR__, "../..")}"`.strip)
     end
   end
 

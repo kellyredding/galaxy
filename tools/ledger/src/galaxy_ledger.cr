@@ -1,11 +1,8 @@
 require "./galaxy_ledger/*"
 
 module GalaxyLedger
-  # Version is read from version.txt at compile time
-  # This version is used for:
-  # - CLI --version output
-  # - Database and config schema versioning (see migrations.cr)
-  VERSION = {{ read_file("#{__DIR__}/../version.txt").strip }}
+  # Also the database and config schema version (see migrations.cr).
+  VERSION = {{ `shards version "#{__DIR__}/.."`.chomp.stringify }}
 
   # Claude config directory (can be overridden for testing)
   # This is the base directory where Claude Code stores its configuration

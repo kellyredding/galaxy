@@ -1,11 +1,11 @@
 # Galaxy Ledger Migration System
 #
 # This module handles schema versioning and migrations for both the SQLite database
-# and the config.json file. All schema versions are tied to the CLI version from version.txt.
+# and the config.json file. All schema versions are tied to the CLI version in shard.yml.
 #
 # ## How Versioning Works
 #
-# - The CLI version (e.g., "0.1.0") from version.txt is the schema version
+# - The CLI version (e.g., "0.1.0") from shard.yml is the schema version
 # - The database stores its version in a `schema_info` table
 # - The config stores its version in a `_schema_version` field
 # - On access, if stored version < CLI version, migrations run
@@ -15,7 +15,7 @@
 #
 # When you need to change the database or config schema:
 #
-# 1. Update version.txt with the new version number (e.g., "0.2.0")
+# 1. Update `version:` in shard.yml with the new version number (e.g., "0.2.0")
 #
 # 2. For DATABASE changes, add an entry to DATABASE_MIGRATIONS:
 #
