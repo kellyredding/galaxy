@@ -811,13 +811,16 @@ module Galaxy
       puts "\nPrune complete."
     end
 
-    private def self.prune_stale_date_dirs(
+    # Folders are named by the local date they were made on, so the date is
+    # read in local time too, as every tool's own pruning does.
+    def self.prune_stale_date_dirs(
       backup_dir : Path,
       retention_days : Int32,
+      now : Time = Time.local,
     )
       return unless Dir.exists?(backup_dir)
 
-      cutoff = Time.local - retention_days.days
+      cutoff = now - retention_days.days
 
       Dir.children(backup_dir).each do |entry|
         next unless entry.matches?(
@@ -828,9 +831,7 @@ module Galaxy
         next unless Dir.exists?(dir_path)
 
         begin
-          date = Time.parse(
-            entry, "%Y-%m-%d", Time::Location::UTC
-          )
+          date = Time.parse(entry, "%Y-%m-%d", now.location)
           if date < cutoff
             FileUtils.rm_rf(dir_path.to_s)
           end

@@ -1534,6 +1534,12 @@ module GalaxyArtifacts
       end
     end
 
+    # A file's modification time comes back in UTC; a listing shows the
+    # clock time on this Mac, as the date folders are named.
+    def self.backup_time(time : Time, location : Time::Location = Time::Location.local) : String
+      time.in(location).to_s("%l:%M %p").strip
+    end
+
     private def self.backup_list(shared_config : SharedBackupConfig)
       backup_dir = shared_config.effective_backup_path
 
@@ -1589,7 +1595,7 @@ module GalaxyArtifacts
         puts "  #{date_dir}/ (#{files.size} #{files.size == 1 ? "backup" : "backups"}, #{format_size(dir_size)})"
 
         files.each do |f|
-          time_str = f[:time].to_s("%l:%M %p").strip
+          time_str = backup_time(f[:time])
           puts "    %-25s %8s   %s" % [f[:name], format_size(f[:size]), time_str]
         end
         puts ""

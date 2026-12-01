@@ -8,6 +8,29 @@ describe "CLI backup command", tags: "integration" do
       result[:status].should eq(0)
       result[:output].should contain("No backups found")
     end
+
+    it "shows each backup's time in the Mac's own time zone, not UTC" do
+      backup_dir = Path.new(Dir.tempdir) / "galaxy-timeline-list-tz-#{Random.rand(100000)}"
+      begin
+        File.write(SPEC_GALAXY_DIR / "config.json", {
+          "_schema_version" => "0.0.1",
+          "backups"         => {"enabled" => true, "retention_days" => 3, "path" => backup_dir.to_s},
+        }.to_json)
+        Dir.mkdir_p(backup_dir / "2026-12-01")
+        file = backup_dir / "2026-12-01" / "timeline_1.db"
+        File.write(file, "")
+        made = Time.utc(2026, 12, 1, 19, 45)
+        File.utime(made, made, file)
+
+        result = run_binary(["backup", "--list"], extra_env: {"TZ" => "America/Chicago"})
+
+        result[:status].should eq(0)
+        result[:output].should contain("1:45 pm")
+        result[:output].should_not contain("7:45 pm")
+      ensure
+        FileUtils.rm_rf(backup_dir.to_s)
+      end
+    end
   end
 
   describe "create and prune" do
