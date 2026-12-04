@@ -201,6 +201,28 @@ describe "galaxy session" do
       fake.try(&.close)
     end
 
+    it "sends a rename with the trimmed name and prints the reply" do
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","name":"Step 3: review 🔍"}) }
+      code, stdout, _ = galaxy(["session", "rename", "abc", "--token", "t", "--name", "  Step 3: review 🔍 "],
+        {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(0)
+      fake.requests.first["event"].as_s.should eq("session.rename")
+      detail_of(fake)["name"].as_s.should eq("Step 3: review 🔍")
+      detail_of(fake)["token"].as_s.should eq("t")
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","name":"Step 3: review 🔍"})))
+    ensure
+      fake.try(&.close)
+    end
+
+    it "refuses a rename with no name before asking Galaxy" do
+      code, _, err = galaxy(["session", "rename", "abc", "--token", "t", "--name", "   "])
+      code.should eq(1)
+      err.should contain("rename needs --name")
+      code, _, err = galaxy(["session", "rename", "abc", "--name", "x"])
+      code.should eq(1)
+      err.should contain("rename needs --token")
+    end
+
     it "needs a token" do
       code, _, err = galaxy(["session", "clear", "abc"])
       code.should eq(1)

@@ -37,6 +37,9 @@ module Galaxy
   #   session.restore {id, token}               -> {ok, id, dismissed:false}
   #       Back in the sidebar, stopped, still locked, without taking focus;
   #       already open answers the same. Recorded as session:restored.
+  #   session.rename  {id, token, name}         -> {ok, id, name}
+  #       Token only, no lock: a name is a label, not input or the process.
+  #       Recorded as session:renamed {name, previous_name, initiated_by}.
   #   session.status  {id}                      -> {ok, session}
   #   session.list    {owner?, include_dismissed} -> {ok, sessions:[session]}
   #   session: {id, name, owner, locked, last_locked_at, last_released_at,
@@ -82,6 +85,7 @@ module Galaxy
       when "stop"                      then cmd_token_op("stop", rest)
       when "dismiss"                   then cmd_token_op("dismiss", rest)
       when "restore"                   then cmd_token_op("restore", rest)
+      when "rename"                    then cmd_rename(rest)
       when "resume"                    then cmd_resume(rest)
       when "send"                      then cmd_send(rest)
       when "status"                    then cmd_status(rest)
@@ -135,6 +139,18 @@ module Galaxy
     private def self.cmd_token_op(op : String, args : Array(String))
       id, token = id_and_token(args, op)
       print_reply(request("session.#{op}", token_detail(id, token)))
+    end
+
+    private def self.cmd_rename(args : Array(String))
+      name : String? = nil
+      id, token = id_and_token(args, "rename") do |p|
+        p.on("--name=NAME", "The new name shown in Galaxy (required)") { |v| name = v }
+      end
+      new_name = name.try(&.strip)
+      fail("rename needs --name") if new_name.nil? || new_name.empty?
+      detail = token_detail(id, token)
+      detail["name"] = JSON::Any.new(new_name)
+      print_reply(request("session.rename", detail))
     end
 
     private def self.cmd_resume(args : Array(String))
@@ -457,6 +473,7 @@ module Galaxy
         galaxy session stop    <id> --token T
         galaxy session dismiss <id> --token T
         galaxy session restore <id> --token T
+        galaxy session rename  <id> --token T --name NAME
         galaxy session status  <id>
         galaxy session list    [--owner NAME] [--include-dismissed]
         galaxy session read    <id> [--after EVENT_ID] [--limit N]
@@ -467,10 +484,10 @@ module Galaxy
       start, launches in vibe mode with no permission prompts, question UI or
       plan mode, and keeps that through /clear, handoff and resume. Only the
       owner, holding the token `new` printed, can lock, release, send, clear,
-      resume, stop, dismiss or restore it, and send, clear, resume, stop and
-      dismiss also need the lock. --dir must be a folder Claude Code already
-      trusts: nobody can answer the trust dialog in a locked session, so
-      `new` refuses any other.
+      resume, stop, dismiss, restore or rename it, and send, clear, resume,
+      stop and dismiss also need the lock. --dir must be a folder Claude
+      Code already trusts: nobody can answer the trust dialog in a locked
+      session, so `new` refuses any other.
       Kelly can force the lock open from Galaxy's Ledger tab; lock again with
       the same token afterwards. --token may come from GALAXY_SESSION_TOKEN.
 
@@ -531,6 +548,14 @@ module Galaxy
         session:dismissed with {"initiated_by"}: watch prints it and exits 0,
         wait exits #{EXIT_DISMISSED} unless it was waiting for that event.
         status and list --include-dismissed still report a dismissed session.
+
+      RENAME:
+        rename sets the name Galaxy shows for the session, as Kelly can by
+        hand, so it can say what the session is working on now. Free text,
+        emoji included; surrounding space is trimmed. It needs the token but
+        not the lock, so it works after Kelly has taken the session over, and
+        his own renames keep working too. Answers {"id","name"}; recorded as
+        session:renamed with {"name","previous_name","initiated_by":"driver"}.
 
       EVENTS:
         watch prints one JSON line per event and reconnects on its own; wait

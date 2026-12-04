@@ -5,8 +5,9 @@ import Foundation
 /// Never shows UI: every outcome is a reply, because the caller is a program
 /// with nobody at Galaxy's window to answer a dialog. Every operation that
 /// writes to a session requires the owner's token, and all but `lock`,
-/// `release` and `restore` also require the lock to be held, so an owner can
-/// never act on a session the person has taken over.
+/// `release`, `restore` and `rename` also require the lock to be held, so an
+/// owner can never act on a session the person has taken over. A rename is a
+/// label, touching neither the session's input nor its process.
 @MainActor
 final class DrivenSessionService {
     static let shared = DrivenSessionService()
@@ -264,6 +265,27 @@ final class DrivenSessionService {
         }
     }
 
+    // MARK: - Naming
+
+    /// What renaming a session in the sidebar does. Only an open session: a
+    /// dismissed one is restored first, like every other change to it.
+    func rename(id: String, token: String, name: Any?) -> DrivenReply {
+        if openSession(id) == nil, dismissedSession(id) != nil {
+            return .failure(.init(message: "session is dismissed; restore it first"))
+        }
+        return authorize(id: id, token: token, requireLock: false).flatMap { session, _ in
+            DrivenRename.name(from: name).map { newName in
+                let previous = session.givenName
+                session.givenName = newName
+                SessionPersistence.shared.markDirty()
+                record(
+                    "session:renamed", on: session,
+                    detail: DrivenRename.detail(name: newName, previous: previous))
+                return ["id": session.id.uuidString, "name": session.sidebarTitle]
+            }
+        }
+    }
+
     // MARK: - Reading
 
     func status(id: String) -> DrivenReply {
@@ -329,6 +351,7 @@ final class DrivenSessionService {
         case "session.stop": return stop(id: id, token: token)
         case "session.dismiss": return dismiss(id: id, token: token)
         case "session.restore": return restore(id: id, token: token)
+        case "session.rename": return rename(id: id, token: token, name: detail["name"])
         case "session.status": return status(id: id)
         case "session.list":
             return list(

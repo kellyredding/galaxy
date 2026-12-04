@@ -203,8 +203,33 @@ check("only the CLI's requests are claimed, not session notifications") {
     DrivenReplyCoding.requests.contains("session.send")
         && DrivenReplyCoding.requests.contains("session.dismiss")
         && DrivenReplyCoding.requests.contains("session.restore")
+        && DrivenReplyCoding.requests.contains("session.rename")
         && !DrivenReplyCoding.requests.contains("session.metrics")
         && !DrivenReplyCoding.requests.contains("session.idle")
+}
+
+// MARK: - Rename
+
+check("a rename keeps emoji and trims surrounding space") {
+    (try? DrivenRename.name(from: "  Step 3: review 🔍\n").get()) == "Step 3: review 🔍"
+}
+
+check("a rename refuses a blank or missing name") {
+    DrivenRename.name(from: "   ") == .failure(.init(message: "rename needs a name"))
+        && DrivenRename.name(from: nil) == .failure(.init(message: "rename needs a name"))
+        && DrivenRename.name(from: 42) == .failure(.init(message: "rename needs a name"))
+}
+
+check("the renamed row names the driver and the name it replaced") {
+    let detail = DrivenRename.detail(name: "Step 4", previous: "Step 3")
+    return detail["name"] as? String == "Step 4"
+        && detail["previous_name"] as? String == "Step 3"
+        && detail["initiated_by"] as? String == "driver"
+}
+
+check("a session showing its suggested name had no previous name") {
+    DrivenRename.detail(name: "Step 1", previous: nil)["previous_name"] is NSNull
+        && DrivenRename.detail(name: "Step 1", previous: "")["previous_name"] is NSNull
 }
 
 // MARK: - Input
