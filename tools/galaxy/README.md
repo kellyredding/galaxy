@@ -53,6 +53,14 @@ galaxy://new-session?path=/Users/you/projects/my-app
 
 If Galaxy.app isn't running, macOS launches it. If it's already running, a new session is created in the specified directory.
 
+A second link opens a session that already exists, by the id `galaxy session new` returns:
+
+```
+galaxy://session?id=<session id>
+```
+
+Galaxy comes forward and selects that session, as clicking its row in the sidebar does. A link to an unknown or dismissed session changes nothing but bringing Galaxy forward; it is logged to `~/.claude/galaxy/galaxy.log` as `[Galaxy/url]`.
+
 ## Development
 
 ```bash

@@ -227,6 +227,33 @@ check("the renamed row names the driver and the name it replaced") {
         && detail["initiated_by"] as? String == "driver"
 }
 
+// MARK: - Session links
+
+check("a session link names the session, whatever the id's case") {
+    let id = UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF")!
+    return SessionLink.target(of: URL(string: "galaxy://session?id=6F9619FF-8B86-D011-B42D-00C04FC964FF")!)
+        == .session(id)
+        && SessionLink.target(of: URL(string: "galaxy://session?id=6f9619ff-8b86-d011-b42d-00c04fc964ff")!)
+        == .session(id)
+}
+
+check("the link Galaxy builds for a session reads back as that session") {
+    let id = UUID()
+    return SessionLink.target(of: SessionLink.url(for: id)) == .session(id)
+}
+
+check("a session link with no id, a bad id or another action names no session") {
+    let shapes = [
+        "galaxy://session", "galaxy://session?id=", "galaxy://session?id=worker-7",
+        "galaxy://new-session?id=6F9619FF-8B86-D011-B42D-00C04FC964FF",
+        "other://session?id=6F9619FF-8B86-D011-B42D-00C04FC964FF",
+    ]
+    return shapes.allSatisfy { shape in
+        if case .invalid = SessionLink.target(of: URL(string: shape)!) { return true }
+        return false
+    }
+}
+
 check("a session showing its suggested name had no previous name") {
     DrivenRename.detail(name: "Step 1", previous: nil)["previous_name"] is NSNull
         && DrivenRename.detail(name: "Step 1", previous: "")["previous_name"] is NSNull

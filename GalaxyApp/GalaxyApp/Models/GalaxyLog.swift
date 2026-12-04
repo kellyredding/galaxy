@@ -58,6 +58,11 @@ enum GalaxyLog {
         write("[Galaxy/circuit] \(message)")
     }
 
+    /// `galaxy://` links: what arrived and what Galaxy did with it.
+    static func url(_ message: String) {
+        write("[Galaxy/url] \(message)")
+    }
+
     /// Automated prompt submission — text Galaxy composed and sent itself.
     ///
     /// A standing channel rather than a `dbg` tag because this path is

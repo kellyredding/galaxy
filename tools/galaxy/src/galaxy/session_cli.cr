@@ -557,6 +557,12 @@ module Galaxy
         his own renames keep working too. Answers {"id","name"}; recorded as
         session:renamed with {"name","previous_name","initiated_by":"driver"}.
 
+      LINKING TO A SESSION:
+        galaxy://session?id=<id> brings Galaxy forward and selects the
+        session, as clicking it in the sidebar does; use it to let someone
+        open a worker from another app. An unknown or dismissed id selects
+        nothing.
+
       EVENTS:
         watch prints one JSON line per event and reconnects on its own; wait
         exits 0 after the first match, #{EXIT_TIMEOUT} on --timeout, #{EXIT_DISMISSED} if the

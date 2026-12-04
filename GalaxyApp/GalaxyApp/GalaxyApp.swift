@@ -420,14 +420,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleGalaxyURL(_ url: URL) {
         guard url.scheme == "galaxy" else { return }
 
-        NSLog("AppDelegate: Received URL: %@", url.absoluteString)
+        GalaxyLog.url("received \(url.absoluteString)")
 
         switch url.host {
         case "new-session":
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   let pathItem = components.queryItems?.first(where: { $0.name == "path" }),
                   let path = pathItem.value else {
-                NSLog("AppDelegate: new-session URL missing path parameter")
+                GalaxyLog.url("new-session link has no path; ignored")
                 return
             }
 
@@ -436,13 +436,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let vibe = components.queryItems?.first(where: { $0.name == "vibe" })?.value == "true"
             let resume = components.queryItems?.first(where: { $0.name == "resume" })?.value
 
-            if let persona = persona {
-                NSLog("AppDelegate: Creating persona session '%@' in %@ (vibe: %d, resume: %@)",
-                      persona, path, vibe ? 1 : 0, resume ?? "nil")
-            } else {
-                NSLog("AppDelegate: Creating session in directory: %@ (resume: %@)",
-                      path, resume ?? "nil")
-            }
+            GalaxyLog.url(
+                "creating a session in \(path) (persona: \(persona ?? "none"), vibe: \(vibe), resume: \(resume ?? "none"))")
 
             SessionManager.shared.createSession(
                 workingDirectory: path,
@@ -450,8 +445,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 isVibe: vibe,
                 resumeSessionId: resume
             )
+        case SessionLink.host:
+            openLinkedSession(url)
         default:
-            NSLog("AppDelegate: Unknown galaxy URL action: %@", url.host ?? "nil")
+            GalaxyLog.url("unknown galaxy link action \(url.host ?? "none"); ignored")
+        }
+    }
+
+    /// Selects the session, as clicking its sidebar row does. A link to a
+    /// dismissed or unknown session only logs: restoring one stays a choice
+    /// made in Galaxy, never a side effect of following a link.
+    private func openLinkedSession(_ url: URL) {
+        let manager = SessionManager.shared
+        switch SessionLink.target(of: url) {
+        case .invalid(let reason):
+            GalaxyLog.url("session link ignored: \(reason)")
+        case .session(let id):
+            if manager.sessions.contains(where: { $0.id == id }) {
+                manager.switchTo(sessionId: id)
+                GalaxyLog.url("session link opened \(id.uuidString)")
+            } else if manager.closedSessions.contains(where: { $0.session.id == id }) {
+                GalaxyLog.url("session link ignored: \(id.uuidString) is dismissed")
+            } else {
+                GalaxyLog.url("session link ignored: no session \(id.uuidString)")
+            }
         }
     }
 
