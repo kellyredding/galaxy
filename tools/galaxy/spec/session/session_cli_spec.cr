@@ -121,14 +121,14 @@ describe "galaxy session" do
 
   describe "new" do
     it "sends session.create with the absolute directory and prints the reply" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","token":"t0k","name":"Worker","owner":"Atlas lead"}) }
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","name":"Worker","owner":"Atlas lead"}) }
       code, stdout, err = galaxy(
         ["session", "new", "--as", "Atlas lead", "--dir", "/tmp", "--name", "Worker", "--no-wait"],
         {"GALAXY_SOCKET_PATH" => fake.path})
 
       err.should eq("")
       code.should eq(0)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","token":"t0k","name":"Worker","owner":"Atlas lead"})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","name":"Worker","owner":"Atlas lead"})))
       envelope = fake.requests.first
       envelope["event"].as_s.should eq("session.create")
       envelope["ledger_session_id"].as_i64.should eq(0)
@@ -143,7 +143,7 @@ describe "galaxy session" do
     end
 
     it "passes a persona that exists" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","token":"t"}) }
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t"}) }
       code, _, _ = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--persona", "test-basic", "--no-wait"],
         {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
@@ -172,27 +172,88 @@ describe "galaxy session" do
     end
   end
 
+  describe "short ids" do
+    ids = %w[93190F71-2808-466D-9A12-A5C9DF2862B7 93190F71-1111-466D-9A12-A5C9AAAAAAAA 0FF59511-E0B8-4DD2-9104-6257BE1CF3A3]
+    list = %({"ok":true,"sessions":[#{ids.map { |i| %({"id":"#{i}"}) }.join(",")}]})
+    galaxy_with_list = ->(fake_status : String) do
+      FakeGalaxy.new { |e| e["event"].as_s == "session.list" ? list : fake_status }
+    end
+
+    it "resolves a tail, in any case, then asks with the full id" do
+      fake = galaxy_with_list.call(%({"ok":true,"session":{"id":"x"}}))
+      code, _, _ = galaxy(["session", "status", "df2862b7"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(0)
+      fake.requests.map(&.["event"].as_s).should eq(["session.list", "session.status"])
+      fake.requests[0]["detail_data"]["include_dismissed"].as_bool.should be_true
+      detail_of(fake, 1)["id"].as_s.should eq("93190F71-2808-466D-9A12-A5C9DF2862B7")
+    ensure
+      fake.try(&.close)
+    end
+
+    it "resolves a head for a token command" do
+      fake = galaxy_with_list.call(%({"ok":true,"id":"x","name":"n"}))
+      code, _, _ = galaxy(["session", "rename", "0FF595", "--token", "t", "--name", "n"],
+        {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(0)
+      detail_of(fake, 1)["id"].as_s.should eq("0FF59511-E0B8-4DD2-9104-6257BE1CF3A3")
+    ensure
+      fake.try(&.close)
+    end
+
+    it "refuses an id that matches more than one session, naming them" do
+      fake = galaxy_with_list.call(%({"ok":true}))
+      code, _, err = galaxy(["session", "status", "93190F71"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(1)
+      err.should contain("'93190F71' matches 2 sessions")
+      err.should contain("93190F71-2808-466D-9A12-A5C9DF2862B7")
+      fake.requests.size.should eq(1)
+    ensure
+      fake.try(&.close)
+    end
+
+    it "refuses an id matching nothing, or too short to try" do
+      fake = galaxy_with_list.call(%({"ok":true}))
+      code, _, err = galaxy(["session", "watch", "ABCDEF12"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(1)
+      err.should contain("no driven session's id starts or ends with 'ABCDEF12'")
+      code, _, err = galaxy(["session", "status", "DF286"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(1)
+      err.should contain("at least 6 characters")
+      fake.requests.size.should eq(1)
+    ensure
+      fake.try(&.close)
+    end
+
+    it "sends a full id as given, without a lookup" do
+      fake = galaxy_with_list.call(%({"ok":true,"session":{"id":"x"}}))
+      galaxy(["session", "status", ids[2]], {"GALAXY_SOCKET_PATH" => fake.path})
+      fake.requests.map(&.["event"].as_s).should eq(["session.status"])
+    ensure
+      fake.try(&.close)
+    end
+  end
+
   describe "token commands" do
     it "sends the id and token, from the flag or the environment" do
-      fake = FakeGalaxy.new { |e| %({"ok":true,"id":"abc","locked":#{e["event"].as_s == "session.lock"}}) }
-      code, stdout, _ = galaxy(["session", "lock", "abc", "--token", "flag-token"], {"GALAXY_SOCKET_PATH" => fake.path})
+      fake = FakeGalaxy.new { |e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","locked":#{e["event"].as_s == "session.lock"}}) }
+      code, stdout, _ = galaxy(["session", "lock", "ABC00000-0000-4000-8000-000000000ABC", "--token", "flag-token"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
       JSON.parse(stdout)["locked"].as_bool.should be_true
 
-      galaxy(["session", "release", "abc"], {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_SESSION_TOKEN" => "env-token"})
+      galaxy(["session", "release", "ABC00000-0000-4000-8000-000000000ABC"], {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_SESSION_TOKEN" => "env-token"})
 
       fake.requests.map(&.["event"].as_s).should eq(["session.lock", "session.release"])
       detail_of(fake, 0)["token"].as_s.should eq("flag-token")
       detail_of(fake, 1)["token"].as_s.should eq("env-token")
-      detail_of(fake, 1)["id"].as_s.should eq("abc")
+      detail_of(fake, 1)["id"].as_s.should eq("ABC00000-0000-4000-8000-000000000ABC")
     ensure
       fake.try(&.close)
     end
 
     it "sends stop_holder for resume and prints the acceptance" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","accepted":true}) }
-      code, stdout, _ = galaxy(["session", "resume", "abc", "--token", "t", "--stop-holder", "--no-wait"], {"GALAXY_SOCKET_PATH" => fake.path})
-      galaxy(["session", "resume", "abc", "--token", "t", "--no-wait"], {"GALAXY_SOCKET_PATH" => fake.path})
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true}) }
+      code, stdout, _ = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--stop-holder", "--no-wait"], {"GALAXY_SOCKET_PATH" => fake.path})
+      galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--no-wait"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
       JSON.parse(stdout)["accepted"].as_bool.should be_true
       detail_of(fake, 0)["stop_holder"].as_bool.should be_true
@@ -202,36 +263,36 @@ describe "galaxy session" do
     end
 
     it "sends a rename with the trimmed name and prints the reply" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","name":"Step 3: review 🔍"}) }
-      code, stdout, _ = galaxy(["session", "rename", "abc", "--token", "t", "--name", "  Step 3: review 🔍 "],
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","name":"Step 3: review 🔍"}) }
+      code, stdout, _ = galaxy(["session", "rename", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--name", "  Step 3: review 🔍 "],
         {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
       fake.requests.first["event"].as_s.should eq("session.rename")
       detail_of(fake)["name"].as_s.should eq("Step 3: review 🔍")
       detail_of(fake)["token"].as_s.should eq("t")
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","name":"Step 3: review 🔍"})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","name":"Step 3: review 🔍"})))
     ensure
       fake.try(&.close)
     end
 
     it "refuses a rename with no name before asking Galaxy" do
-      code, _, err = galaxy(["session", "rename", "abc", "--token", "t", "--name", "   "])
+      code, _, err = galaxy(["session", "rename", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--name", "   "])
       code.should eq(1)
       err.should contain("rename needs --name")
-      code, _, err = galaxy(["session", "rename", "abc", "--name", "x"])
+      code, _, err = galaxy(["session", "rename", "ABC00000-0000-4000-8000-000000000ABC", "--name", "x"])
       code.should eq(1)
       err.should contain("rename needs --token")
     end
 
     it "needs a token" do
-      code, _, err = galaxy(["session", "clear", "abc"])
+      code, _, err = galaxy(["session", "clear", "ABC00000-0000-4000-8000-000000000ABC"])
       code.should eq(1)
       err.should contain("clear needs --token")
     end
 
     it "reports Galaxy's refusal on stderr with exit 1" do
       fake = FakeGalaxy.new { |_e| %({"ok":false,"error":"held by pid 4242 (interactive)","holder_pid":4242}) }
-      code, stdout, err = galaxy(["session", "resume", "abc", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(1)
       stdout.should eq("")
       err.should eq("Error: held by pid 4242 (interactive)\n")
@@ -240,7 +301,7 @@ describe "galaxy session" do
     end
 
     it "says so when Galaxy is not running" do
-      code, _, err = galaxy(["session", "stop", "abc", "--token", "t"],
+      code, _, err = galaxy(["session", "stop", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"],
         {"GALAXY_SOCKET_PATH" => "/tmp/gxr-missing-#{Random.rand(1_000_000)}.sock"})
       code.should eq(1)
       err.should contain("Galaxy isn't running")
@@ -249,15 +310,15 @@ describe "galaxy session" do
 
   describe "send" do
     it "validates the file and sends the parsed input with its id" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","input_id":"lead-7","duplicate":false}) }
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","input_id":"lead-7","duplicate":false}) }
       file = File.tempfile("input", ".json") do |f|
         f.print %({"id":"lead-7","summary":"Two","notes":[{"quote":"a line","note":"a reply"}]})
       end
-      code, stdout, err = galaxy(["session", "send", "abc", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, err = galaxy(["session", "send", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
 
       err.should eq("")
       code.should eq(0)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","input_id":"lead-7","duplicate":false})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","input_id":"lead-7","duplicate":false})))
       input = detail_of(fake)["input"]
       input["id"].as_s.should eq("lead-7")
       input["summary"].as_s.should eq("Two")
@@ -268,9 +329,9 @@ describe "galaxy session" do
     end
 
     it "treats a resend Galaxy already accepted as success" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"abc","input_id":"lead-7","duplicate":true}) }
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","input_id":"lead-7","duplicate":true}) }
       file = File.tempfile("input", ".json") { |f| f.print %({"id":"lead-7","message":"again"}) }
-      code, stdout, _ = galaxy(["session", "send", "abc", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, _ = galaxy(["session", "send", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
 
       code.should eq(0)
       JSON.parse(stdout)["duplicate"].as_bool.should be_true
@@ -282,7 +343,7 @@ describe "galaxy session" do
     it "fails when the id was already used for different content" do
       fake = FakeGalaxy.new { |_e| %({"ok":false,"error":"input id lead-7 was already used for different content"}) }
       file = File.tempfile("input", ".json") { |f| f.print %({"id":"lead-7","message":"changed"}) }
-      code, stdout, err = galaxy(["session", "send", "abc", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, err = galaxy(["session", "send", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
 
       code.should eq(1)
       stdout.should eq("")
@@ -295,7 +356,7 @@ describe "galaxy session" do
     it "lists every problem in an invalid file without contacting Galaxy" do
       fake = FakeGalaxy.new { |_e| %({"ok":true}) }
       file = File.tempfile("input", ".json") { |f| f.print %({"mesage":"typo","notes":[{"note":"x"}]}) }
-      code, _, err = galaxy(["session", "send", "abc", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, _, err = galaxy(["session", "send", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", file.path], {"GALAXY_SOCKET_PATH" => fake.path})
 
       code.should eq(1)
       err.should contain("id: missing")
@@ -309,14 +370,14 @@ describe "galaxy session" do
     end
 
     it "needs a file" do
-      galaxy(["session", "send", "abc", "--token", "t"])[2].should contain("send needs a JSON file")
+      galaxy(["session", "send", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"])[2].should contain("send needs a JSON file")
     end
   end
 
   describe "status and list" do
     it "prints the session object" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"abc","owner":"L","locked":true,"ledger_session_id":830}}) }
-      code, stdout, _ = galaxy(["session", "status", "abc"], {"GALAXY_SOCKET_PATH" => fake.path})
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","owner":"L","locked":true,"ledger_session_id":830}}) }
+      code, stdout, _ = galaxy(["session", "status", "ABC00000-0000-4000-8000-000000000ABC"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
       JSON.parse(stdout)["ledger_session_id"].as_i64.should eq(830)
     ensure
@@ -324,7 +385,7 @@ describe "galaxy session" do
     end
 
     it "lists with the owner filter, dismissed sessions included on request" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"sessions":[{"id":"abc","dismissed":true}]}) }
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"sessions":[{"id":"ABC00000-0000-4000-8000-000000000ABC","dismissed":true}]}) }
       code, stdout, _ = galaxy(["session", "list", "--owner", "Atlas lead", "--include-dismissed"], {"GALAXY_SOCKET_PATH" => fake.path})
       galaxy(["session", "list"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
@@ -346,26 +407,26 @@ describe "galaxy session" do
   describe "dismiss and restore" do
     it "sends the id and token and prints whether the session is dismissed" do
       fake = FakeGalaxy.new do |e|
-        %({"ok":true,"id":"abc","dismissed":#{e["event"].as_s == "session.dismiss"}})
+        %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","dismissed":#{e["event"].as_s == "session.dismiss"}})
       end
-      code, stdout, _ = galaxy(["session", "dismiss", "abc", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, _ = galaxy(["session", "dismiss", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","dismissed":true})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","dismissed":true})))
 
-      code, stdout, _ = galaxy(["session", "restore", "abc", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, _ = galaxy(["session", "restore", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","dismissed":false})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","dismissed":false})))
 
       fake.requests.map(&.["event"].as_s).should eq(["session.dismiss", "session.restore"])
       detail_of(fake, 0)["token"].as_s.should eq("t")
-      detail_of(fake, 1)["id"].as_s.should eq("abc")
+      detail_of(fake, 1)["id"].as_s.should eq("ABC00000-0000-4000-8000-000000000ABC")
     ensure
       fake.try(&.close)
     end
 
     it "reports a refusal to dismiss a running session" do
       fake = FakeGalaxy.new { |_e| %({"ok":false,"error":"session is running; stop it first"}) }
-      code, _, err = galaxy(["session", "dismiss", "abc", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, _, err = galaxy(["session", "dismiss", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(1)
       err.should eq("Error: session is running; stop it first\n")
     ensure
@@ -373,7 +434,7 @@ describe "galaxy session" do
     end
 
     it "needs a token" do
-      galaxy(["session", "restore", "abc"])[2].should contain("restore needs --token")
+      galaxy(["session", "restore", "ABC00000-0000-4000-8000-000000000ABC"])[2].should contain("restore needs --token")
     end
   end
 
@@ -390,7 +451,7 @@ describe "galaxy session" do
         SH
       File.chmod(script, 0o755)
 
-      code, stdout, err = galaxy(["session", "read", "abc", "--after", "11", "--ledger-session-id", "830"],
+      code, stdout, err = galaxy(["session", "read", "ABC00000-0000-4000-8000-000000000ABC", "--after", "11", "--ledger-session-id", "830"],
         {"GALAXY_TIMELINE_BIN" => script})
 
       err.should eq("")
@@ -404,14 +465,14 @@ describe "galaxy session" do
     end
 
     it "refuses a limit that is not a positive number" do
-      code, _, err = galaxy(["session", "read", "abc", "--limit", "0", "--ledger-session-id", "830"])
+      code, _, err = galaxy(["session", "read", "ABC00000-0000-4000-8000-000000000ABC", "--limit", "0", "--ledger-session-id", "830"])
       code.should eq(1)
       err.should contain("--limit needs a positive number")
     end
 
     it "asks Galaxy for the ledger session, and prints nothing before there is one" do
-      fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"abc","ledger_session_id":null}}) }
-      code, stdout, _ = galaxy(["session", "read", "abc"], {"GALAXY_SOCKET_PATH" => fake.path})
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":null}}) }
+      code, stdout, _ = galaxy(["session", "read", "ABC00000-0000-4000-8000-000000000ABC"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
       JSON.parse(stdout)["events"].as_a.should be_empty
       fake.requests.first["event"].as_s.should eq("session.status")
@@ -423,9 +484,9 @@ describe "galaxy session" do
   describe "waiting for input after new and resume" do
     it "new waits for session:input-ready and reports the opening turn" do
       fake = FakeGalaxy.new do |e|
-        e["event"].as_s == "session.create" ? %({"ok":true,"id":"abc","token":"t0k"}) : %({"ok":true,"session":{"id":"abc","ledger_session_id":830}})
+        e["event"].as_s == "session.create" ? %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k"}) : %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":830}})
       end
-      watch = fake_watch([%({"v":1,"event_id":20,"type":"session:input-ready","session_id":"abc","occurred_at":"x"})])
+      watch = fake_watch([%({"v":1,"event_id":20,"type":"session:input-ready","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       timeline = fake_timeline(%({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":18}"}))
 
       code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "5"],
@@ -433,7 +494,7 @@ describe "galaxy session" do
 
       err.should eq("")
       code.should eq(0)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","token":"t0k","opening_event_id":18})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","opening_event_id":18})))
     ensure
       fake.try(&.close)
       watch.try(&.close)
@@ -441,9 +502,9 @@ describe "galaxy session" do
 
     it "new reports a quiet start as a null opening" do
       fake = FakeGalaxy.new do |e|
-        e["event"].as_s == "session.create" ? %({"ok":true,"id":"abc","token":"t0k"}) : %({"ok":true,"session":{"id":"abc","ledger_session_id":830}})
+        e["event"].as_s == "session.create" ? %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k"}) : %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":830}})
       end
-      watch = fake_watch([%({"v":1,"event_id":20,"type":"session:input-ready","session_id":"abc","occurred_at":"x"})])
+      watch = fake_watch([%({"v":1,"event_id":20,"type":"session:input-ready","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       timeline = fake_timeline(%({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":null}"}))
 
       code, stdout, _ = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "5"],
@@ -458,16 +519,16 @@ describe "galaxy session" do
 
     it "new fails with the exit details if the session exits first, still printing the token" do
       fake = FakeGalaxy.new do |e|
-        e["event"].as_s == "session.create" ? %({"ok":true,"id":"abc","token":"t0k"}) : %({"ok":true,"session":{"id":"abc","ledger_session_id":830}})
+        e["event"].as_s == "session.create" ? %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k"}) : %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":830}})
       end
-      watch = fake_watch([%({"v":1,"event_id":21,"type":"session:exited","session_id":"abc","occurred_at":"x"})])
+      watch = fake_watch([%({"v":1,"event_id":21,"type":"session:exited","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       timeline = fake_timeline(%({"id":21,"event_type":"session:exited","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"exit_code\\":1}"}))
 
       code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "5"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       code.should eq(1)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","token":"t0k","input_ready":false})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","input_ready":false})))
       err.should contain("exited before it was ready for input (exit code 1)")
     ensure
       fake.try(&.close)
@@ -476,7 +537,7 @@ describe "galaxy session" do
 
     it "new exits 2 when --timeout runs out, still printing the token" do
       fake = FakeGalaxy.new do |e|
-        e["event"].as_s == "session.create" ? %({"ok":true,"id":"abc","token":"t0k"}) : %({"ok":true,"session":{"id":"abc","ledger_session_id":null}})
+        e["event"].as_s == "session.create" ? %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k"}) : %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":null}})
       end
       watch = fake_watch([] of String)
 
@@ -492,21 +553,21 @@ describe "galaxy session" do
 
     it "resume ignores input-ready rows from earlier launches" do
       fake = FakeGalaxy.new do |e|
-        e["event"].as_s == "session.resume" ? %({"ok":true,"id":"abc","accepted":true}) : %({"ok":true,"session":{"id":"abc","ledger_session_id":830}})
+        e["event"].as_s == "session.resume" ? %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true}) : %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":830}})
       end
-      watch = fake_watch([%({"v":1,"event_id":30,"type":"session:input-ready","session_id":"abc","occurred_at":"x"})])
+      watch = fake_watch([%({"v":1,"event_id":30,"type":"session:input-ready","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       # The newest row before the resume is an earlier launch's input-ready
       # (20); rows after it are this launch's (30, after its /galaxy:resume).
       timeline = fake_timeline(
         %({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":12}"}),
         after_20: %({"id":30,"event_type":"session:input-ready","occurred_at":"2026-11-21 17:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":28}"}))
 
-      code, stdout, err = galaxy(["session", "resume", "abc", "--token", "t", "--timeout", "5"],
+      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "5"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       err.should eq("")
       code.should eq(0)
-      JSON.parse(stdout).should eq(JSON.parse(%({"id":"abc","accepted":true,"opening_event_id":28})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true,"opening_event_id":28})))
     ensure
       fake.try(&.close)
       watch.try(&.close)
@@ -520,13 +581,13 @@ describe "galaxy session" do
       spawn do
         if client = server.accept?
           client.gets
-          client.puts %({"v":1,"subscribed":"abc"})
+          client.puts %({"v":1,"subscribed":"ABC00000-0000-4000-8000-000000000ABC"})
           sleep 2.seconds
           client.close rescue nil
         end
       end
 
-      code, _, _ = galaxy(["session", "wait", "abc", "--after", "0", "--timeout", "0.3"],
+      code, _, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--timeout", "0.3"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(2)
     ensure
@@ -539,13 +600,13 @@ describe "galaxy session" do
       spawn do
         if client = server.accept?
           client.gets
-          client.puts %({"v":1,"subscribed":"abc"})
-          client.puts %({"v":1,"event_id":null,"type":"session:dismissed","session_id":"abc","occurred_at":"x","detail":{"initiated_by":"user"}})
+          client.puts %({"v":1,"subscribed":"ABC00000-0000-4000-8000-000000000ABC"})
+          client.puts %({"v":1,"event_id":null,"type":"session:dismissed","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x","detail":{"initiated_by":"user"}})
           client.close rescue nil
         end
       end
 
-      code, stdout, _ = galaxy(["session", "wait", "abc", "--after", "0", "--events", "turn:*", "--timeout", "3"],
+      code, stdout, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--events", "turn:*", "--timeout", "3"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(3)
       stdout.should eq("")
@@ -559,15 +620,15 @@ describe "galaxy session" do
       spawn do
         if client = server.accept?
           client.gets
-          client.puts %({"v":1,"subscribed":"abc"})
-          client.puts %({"v":1,"event_id":null,"type":"session.idle","session_id":"abc","occurred_at":"x"})
-          client.puts %({"v":1,"event_id":5,"type":"turn:completed","session_id":"abc","occurred_at":"x"})
+          client.puts %({"v":1,"subscribed":"ABC00000-0000-4000-8000-000000000ABC"})
+          client.puts %({"v":1,"event_id":null,"type":"session.idle","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})
+          client.puts %({"v":1,"event_id":5,"type":"turn:completed","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})
           sleep 2.seconds
           client.close rescue nil
         end
       end
 
-      code, stdout, _ = galaxy(["session", "wait", "abc", "--after", "0", "--events", "turn:*", "--timeout", "3"],
+      code, stdout, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--events", "turn:*", "--timeout", "3"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(0)
       stdout.lines.size.should eq(1)

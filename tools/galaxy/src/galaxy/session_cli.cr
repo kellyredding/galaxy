@@ -73,6 +73,16 @@ module Galaxy
     EXIT_TIMEOUT   = 2
     EXIT_DISMISSED = 3
 
+    FULL_ID      = /\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\z/
+    MIN_SHORT_ID = 6
+
+    # The ids a short id could mean: those starting or ending with it, in any
+    # case. A+ shows a session by the last 8 characters of its id.
+    def self.matching(short : String, ids : Array(String)) : Array(String)
+      wanted = short.upcase
+      ids.select { |id| id.upcase.starts_with?(wanted) || id.upcase.ends_with?(wanted) }
+    end
+
     def self.run(args : Array(String))
       sub = args.first?
       rest = args.size > 1 ? args[1..] : [] of String
@@ -228,7 +238,9 @@ module Galaxy
       end
       id = positional.first? || fail("read needs a session id")
 
-      lsid = ledger_id || ledger_session_id(id)
+      # With --ledger-session-id the id is never looked up, so it isn't resolved
+      # either: that path works while Galaxy is down.
+      lsid = ledger_id || ledger_session_id(resolve_id(id))
       events = if l = lsid
                  TimelineReader.events(l, after, limit) || fail("could not read the timeline (is galaxy-timeline installed at #{TIMELINE_BIN}?)")
                else
@@ -253,7 +265,7 @@ module Galaxy
           end
         end
       end
-      id = positional.first? || fail("#{name} needs a session id")
+      id = resolve_id(positional.first? || fail("#{name} needs a session id"))
 
       client = watch_client(id, STDOUT, EventFilter.new(events), stop_on_first, timeout)
       case client.run(after)
@@ -412,10 +424,27 @@ module Galaxy
         p.on("--token=TOKEN", "The token session new returned (or GALAXY_SESSION_TOKEN)") { |v| token = v }
         extra.call(p)
       end
-      id = positional.shift? || fail("#{name} needs a session id")
+      raw = positional.shift? || fail("#{name} needs a session id")
       t = token
       fail("#{name} needs --token (or GALAXY_SESSION_TOKEN)") if t.nil? || t.empty?
-      {id, t}
+      {resolve_id(raw), t}
+    end
+
+    # A full id as given; a shorter one is looked up among the driven sessions,
+    # dismissed ones included, and must name exactly one.
+    private def self.resolve_id(raw : String) : String
+      return raw if raw.matches?(FULL_ID)
+      if raw.size < MIN_SHORT_ID
+        fail("a short session id needs at least #{MIN_SHORT_ID} characters: '#{raw}'")
+      end
+      reply = request("session.list", {"include_dismissed" => JSON::Any.new(true)})
+      ids = reply["sessions"]?.try(&.as_a?).try(&.compact_map(&.["id"]?.try(&.as_s?))) || [] of String
+      matches = matching(raw, ids)
+      case matches.size
+      when 1 then matches.first
+      when 0 then fail("no driven session's id starts or ends with '#{raw}'")
+      else        fail("'#{raw}' matches #{matches.size} sessions (#{matches.join(", ")}); give more of the id")
+      end
     end
 
     private def self.id_and_token(args : Array(String), name : String, positional : Array(String) = [] of String) : {String, String}
@@ -425,7 +454,7 @@ module Galaxy
     private def self.single_id(args : Array(String), name : String) : String
       positional = [] of String
       parse(args, name, positional) { }
-      positional.first? || fail("#{name} needs a session id")
+      resolve_id(positional.first? || fail("#{name} needs a session id"))
     end
 
     private def self.parse(
@@ -490,6 +519,9 @@ module Galaxy
       session, so `new` refuses any other.
       Kelly can force the lock open from Galaxy's Ledger tab; lock again with
       the same token afterwards. --token may come from GALAXY_SESSION_TOKEN.
+      <id> is the full id `new` printed, or a unique head or tail of it of
+      at least #{MIN_SHORT_ID} characters, such as the 8 A+ shows; one that matches
+      several sessions is refused.
 
       STARTING UP:
         new and resume wait until the session can take its first prompt,
