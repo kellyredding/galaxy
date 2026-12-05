@@ -20,5 +20,8 @@ module GalaxyArtifacts
 end
 
 unless ENV.has_key?("GALAXY_ARTIFACTS_SKIP_CLI")
+  # Crystal makes an inherited stdin pipe non-blocking, and the flag is shared:
+  # a shell `while read` loop calling this would then fail its next read.
+  IO::FileDescriptor.set_blocking(STDIN.fd, true)
   GalaxyArtifacts::CLI.run(ARGV)
 end

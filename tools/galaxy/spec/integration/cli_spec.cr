@@ -302,6 +302,27 @@ describe "galaxy CLI" do
     end
   end
 
+  describe "inside a shell read loop" do
+    # A driver watching a session runs `galaxy session read` for each line it
+    # reads. The command inherits the loop's stdin, and must leave it blocking.
+    it "leaves the loop's stdin pipe readable" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      script = <<-SH
+        { echo one; sleep 0.3; echo two; sleep 0.3; echo three; } |
+          while IFS= read -r line; do echo "got $line"; "$GX" --version > /dev/null; done
+        SH
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+      # GALAXY_SKIP_CLI is the spec process's own; the binary must run its CLI.
+      env = {"GX" => CLITestHelper::BINARY_PATH, "GALAXY_SKIP_CLI" => nil} of String => String?
+      Process.run("/bin/bash", ["-c", script], env: env, output: stdout, error: stderr)
+
+      stdout.to_s.should eq("got one\ngot two\ngot three\n")
+      stderr.to_s.should_not contain("read error")
+    end
+  end
+
   describe "--dry-run never opens Galaxy" do
     it "opens Galaxy through `open` without --dry-run" do
       pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
