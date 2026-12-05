@@ -24,6 +24,7 @@ enum DrivenReplyCoding {
         "session.create", "session.lock", "session.release", "session.send",
         "session.clear", "session.resume", "session.stop", "session.dismiss",
         "session.restore", "session.rename", "session.status", "session.list",
+        "session.whoami",
     ]
 
     static func encode(_ reply: DrivenReply) -> Data {

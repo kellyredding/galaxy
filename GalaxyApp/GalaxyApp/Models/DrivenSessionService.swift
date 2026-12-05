@@ -304,6 +304,22 @@ final class DrivenSessionService {
         return .failure(.init(message: "no such session: \(id)"))
     }
 
+    /// The open session, driven or not, that a caller runs inside, from the
+    /// ledger sessions it found above itself. Never a listing.
+    func whoami(ledgerSessionIds raw: Any?) -> DrivenReply {
+        let wanted = SessionWhoami.ledgerSessionIds(from: raw)
+        guard !wanted.isEmpty else {
+            return .failure(.init(message: "whoami needs the caller's ledger sessions"))
+        }
+        let open = manager.sessions.map { (id: $0.id, ledgerSessionId: $0.ledgerSessionId) }
+        guard let id = SessionWhoami.match(wanted, in: open),
+            let session = openSession(id.uuidString)
+        else {
+            return .failure(.init(message: "not running inside one of Galaxy's open sessions"))
+        }
+        return .success(["session": DrivenSessionReport.live(session)])
+    }
+
     func list(owner: String?, includeDismissed: Bool) -> DrivenReply {
         var reports = manager.sessions
             .filter { session in
@@ -353,6 +369,7 @@ final class DrivenSessionService {
         case "session.restore": return restore(id: id, token: token)
         case "session.rename": return rename(id: id, token: token, name: detail["name"])
         case "session.status": return status(id: id)
+        case "session.whoami": return whoami(ledgerSessionIds: detail["ledger_session_ids"])
         case "session.list":
             return list(
                 owner: detail["owner"] as? String,

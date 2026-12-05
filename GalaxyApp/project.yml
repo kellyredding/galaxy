@@ -176,6 +176,7 @@ targets:
       - GalaxyApp/Models/Driven/ClaudeTrust.swift
       - GalaxyApp/Models/Driven/DrivenExit.swift
       - GalaxyApp/Models/Driven/DrivenRename.swift
+      - GalaxyApp/Models/Driven/SessionWhoami.swift
       # The link a driver's own UI opens a worker with.
       - GalaxyApp/Models/SessionLink.swift
       - GalaxyApp/Models/OpeningWait.swift

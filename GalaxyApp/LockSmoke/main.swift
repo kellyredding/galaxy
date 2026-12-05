@@ -227,6 +227,29 @@ check("the renamed row names the driver and the name it replaced") {
         && detail["initiated_by"] as? String == "driver"
 }
 
+// MARK: - Whoami
+
+check("whoami is a request the CLI makes") {
+    DrivenReplyCoding.requests.contains("session.whoami")
+}
+
+check("whoami picks the nearest ledger session an open session holds") {
+    let near = UUID(), far = UUID(), other = UUID()
+    let open: [(id: UUID, ledgerSessionId: Int64?)] = [
+        (other, 7), (far, 830), (near, 901), (UUID(), nil),
+    ]
+    return SessionWhoami.match([901, 830], in: open) == near
+        && SessionWhoami.match([42, 830], in: open) == far
+        && SessionWhoami.match([42], in: open) == nil
+}
+
+check("whoami reads the ledger session ids a request carries, ignoring anything else") {
+    let parsed = try JSONSerialization.jsonObject(with: Data(#"{"ids":[901,830,"x",null]}"#.utf8))
+        as? [String: Any]
+    return SessionWhoami.ledgerSessionIds(from: parsed?["ids"]) == [901, 830]
+        && SessionWhoami.ledgerSessionIds(from: nil).isEmpty
+}
+
 // MARK: - Session links
 
 check("a session link names the session, whatever the id's case") {

@@ -40,6 +40,9 @@ module Galaxy
   #   session.rename  {id, token, name}         -> {ok, id, name}
   #       Token only, no lock: a name is a label, not input or the process.
   #       Recorded as session:renamed {name, previous_name, initiated_by}.
+  #   session.whoami  {ledger_session_ids}      -> {ok, session}
+  #       The caller's own session: the first open session, driven or not,
+  #       holding one of these ledger sessions (nearest first). Lists nothing.
   #   session.status  {id}                      -> {ok, session}
   #   session.list    {owner?, include_dismissed} -> {ok, sessions:[session]}
   #   session: {id, name, owner, locked, last_locked_at, last_released_at,
@@ -99,6 +102,7 @@ module Galaxy
       when "resume"                    then cmd_resume(rest)
       when "send"                      then cmd_send(rest)
       when "status"                    then cmd_status(rest)
+      when "whoami"                    then cmd_whoami(rest)
       when "list"                      then cmd_list(rest)
       when "read"                      then cmd_read(rest)
       when "wait"                      then cmd_watch(rest, stop_on_first: true)
@@ -204,6 +208,22 @@ module Galaxy
     private def self.cmd_status(args : Array(String))
       id = single_id(args, "status")
       reply = request("session.status", {"id" => JSON::Any.new(id)})
+      puts (reply["session"]? || reply).to_json
+    end
+
+    private def self.cmd_whoami(args : Array(String))
+      parse(args, "whoami") { }
+      candidates = SelfLocator.candidates(
+        Process.pid.to_i64,
+        ENV["CLAUDE_CLI_SESSION_ID"]?,
+        ->SelfLocator.process_info(Int64),
+        ->SelfLocator.ledger_lookup(String, String),
+      )
+      if candidates.empty?
+        fail("not running inside a Claude Code session the ledger knows")
+      end
+      ids = JSON::Any.new(candidates.map { |c| JSON::Any.new(c) })
+      reply = request("session.whoami", {"ledger_session_ids" => ids})
       puts (reply["session"]? || reply).to_json
     end
 
@@ -504,6 +524,7 @@ module Galaxy
         galaxy session restore <id> --token T
         galaxy session rename  <id> --token T --name NAME
         galaxy session status  <id>
+        galaxy session whoami
         galaxy session list    [--owner NAME] [--include-dismissed]
         galaxy session read    <id> [--after EVENT_ID] [--limit N]
         galaxy session wait    <id> [--after EVENT_ID] [--events TYPES] [--timeout SECONDS]
@@ -588,6 +609,14 @@ module Galaxy
         not the lock, so it works after Kelly has taken the session over, and
         his own renames keep working too. Answers {"id","name"}; recorded as
         session:renamed with {"name","previous_name","initiated_by":"driver"}.
+
+      WHOAMI:
+        whoami prints the Galaxy session the command runs inside, driven or
+        not, in the same JSON as status: its id, name and the rest. It looks
+        for Claude Code among the command's parent processes, then at
+        CLAUDE_CLI_SESSION_ID, and asks Galaxy which of its open sessions that
+        is, so it lists no other session. Outside a Galaxy session it fails.
+        Pair it with a link: galaxy://session?id=<id>.
 
       LINKING TO A SESSION:
         galaxy://session?id=<id> brings Galaxy forward and selects the

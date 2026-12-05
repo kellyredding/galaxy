@@ -172,6 +172,42 @@ describe "galaxy session" do
     end
   end
 
+  describe "whoami" do
+    it "asks Galaxy which open session holds the caller's ledger session, and prints it" do
+      ledger = "#{SPEC_GALAXY_DIR}/fake-ledger-#{Random.rand(1_000_000)}"
+      File.write(ledger, %(#!/bin/sh\n[ "$2" = "--session" ] && [ "$3" = "whoami-env" ] && { echo 43; exit 0; }\nexit 1\n))
+      File.chmod(ledger, 0o755)
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","name":"galaxy: fixes","owner":null}}) }
+
+      code, stdout, _ = galaxy(["session", "whoami"],
+        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_LEDGER_BIN" => ledger, "CLAUDE_CLI_SESSION_ID" => "whoami-env"})
+
+      code.should eq(0)
+      fake.requests.first["event"].as_s.should eq("session.whoami")
+      detail_of(fake)["ledger_session_ids"].as_a.map(&.as_i64).should eq([43_i64])
+      JSON.parse(stdout)["name"].as_s.should eq("galaxy: fixes")
+    ensure
+      fake.try(&.close)
+      File.delete(ledger) if ledger && File.exists?(ledger)
+    end
+
+    it "fails without asking Galaxy when nothing places the caller in a session" do
+      ledger = "#{SPEC_GALAXY_DIR}/fake-ledger-#{Random.rand(1_000_000)}"
+      File.write(ledger, "#!/bin/sh\nexit 1\n")
+      File.chmod(ledger, 0o755)
+      fake = FakeGalaxy.new { |_e| %({"ok":true}) }
+
+      code, _, err = galaxy(["session", "whoami"], {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_LEDGER_BIN" => ledger})
+
+      code.should eq(1)
+      err.should contain("not running inside a Claude Code session the ledger knows")
+      fake.requests.should be_empty
+    ensure
+      fake.try(&.close)
+      File.delete(ledger) if ledger && File.exists?(ledger)
+    end
+  end
+
   describe "short ids" do
     ids = %w[93190F71-2808-466D-9A12-A5C9DF2862B7 93190F71-1111-466D-9A12-A5C9AAAAAAAA 0FF59511-E0B8-4DD2-9104-6257BE1CF3A3]
     list = %({"ok":true,"sessions":[#{ids.map { |i| %({"id":"#{i}"}) }.join(",")}]})
