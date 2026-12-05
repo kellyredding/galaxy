@@ -305,12 +305,22 @@ describe "galaxy CLI" do
   describe "inside a shell read loop" do
     # A driver watching a session runs `galaxy session read` for each line it
     # reads. The command inherits the loop's stdin, and must leave it blocking.
+    # Each line is written only after galaxy has run for the one before, so the
+    # loop's next read always meets an empty pipe, however long galaxy takes.
     it "leaves the loop's stdin pipe readable" do
       pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
 
       script = <<-SH
-        { echo one; sleep 0.3; echo two; sleep 0.3; echo three; } |
-          while IFS= read -r line; do echo "got $line"; "$GX" --version > /dev/null; done
+        ran=$(mktemp -d)
+        for line in one two three; do
+          echo "$line"
+          for _ in $(seq 100); do [ -e "$ran/$line" ] && break; sleep 0.05; done
+          sleep 0.2
+        done |
+          while IFS= read -r line; do
+            echo "got $line"; "$GX" --version > /dev/null; touch "$ran/$line"
+          done
+        rm -rf "${ran:?}"
         SH
       stdout = IO::Memory.new
       stderr = IO::Memory.new
