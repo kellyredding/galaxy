@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven check
+.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -42,7 +42,7 @@ release: generate validate-js
 
 # Sandboxed smoke checks: build the standalone tools and run them. No app
 # launch — each runs as its own process.
-smoke: smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven
+smoke: smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse
 
 # The ⌘/ catalog and its availability gates. Links Galactic so the concept
 # searches run through the real matcher and the real glyph table, which is why
@@ -78,6 +78,13 @@ smoke-turn-history: generate
 smoke-driven: generate
 	xcodebuild -scheme LockSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/LockSmoke
+
+# Which views take the first click on a window that isn't key. Links Galactic
+# for its web views, so like the keystrokes it needs the framework path.
+smoke-mouse: generate
+	xcodebuild -scheme MouseSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
+	  ./$(DERIVED_DATA)/Build/Products/Debug/MouseSmoke
 
 # The pre-commit gate: everything that can fail without launching the app.
 #

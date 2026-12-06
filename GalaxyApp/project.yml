@@ -184,3 +184,20 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "5.10"
+
+  # Click-through: asks the views the question AppKit asks a window that isn't
+  # key, and fails when a class Galaxy's windows hold is left saying no. Links
+  # Galactic for the reader's and the scrollback's web views, which is why its
+  # run step needs DYLD_FRAMEWORK_PATH. Named to sort after GalaxyApp (above).
+  MouseSmoke:
+    type: tool
+    platform: macOS
+    sources:
+      - GalaxyApp/ClickThrough.swift
+      - MouseSmoke
+    dependencies:
+      - package: Galactic
+        product: Galactic
+    settings:
+      base:
+        SWIFT_VERSION: "5.10"
