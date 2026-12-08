@@ -133,6 +133,10 @@ let timelineEventRegistry: [String: EventRegistration] = [
     "turn:abandoned":      EventRegistration(resource: .turn, mode: .durationEnd),
     "turn:continued":      EventRegistration(resource: .turn, mode: .point),
     "session.input:sent":  EventRegistration(resource: .turn, mode: .point),
+    DrivenInputStalls.eventType:
+        EventRegistration(
+            resource: .turn, mode: .point
+        ),
     "lock:acquired":       EventRegistration(resource: .session, mode: .point),
     "lock:released":       EventRegistration(resource: .session, mode: .point),
     "lock:revoked":        EventRegistration(resource: .session, mode: .point),
@@ -600,6 +604,8 @@ enum TimelineTooltipFormatter {
             return "Turn Continued"
         case "session.input:sent":
             return "Input Sent"
+        case DrivenInputStalls.eventType:
+            return "Input Unconfirmed"
         case "lock:acquired":
             return "Lock Acquired"
         case "lock:released":
@@ -713,6 +719,8 @@ enum TimelineTooltipFormatter {
             return turnContinuedLines(dict)
         case "session.input:sent":
             return inputSentLines(dict)
+        case DrivenInputStalls.eventType:
+            return inputUnconfirmedLines(dict)
         case "lock:acquired", "lock:released", "lock:revoked":
             return lockLines(dict)
         case "session:stopped", "session:dismissed", "session:restored":
@@ -1206,6 +1214,13 @@ enum TimelineTooltipFormatter {
             lines.append("message")
         }
         return lines
+    }
+
+    private static func inputUnconfirmedLines(
+        _ d: [String: Any]
+    ) -> [String] {
+        guard let id = d["sent_event_id"] as? Int else { return [] }
+        return ["message #\(id)"]
     }
 
     private static func lockLines(

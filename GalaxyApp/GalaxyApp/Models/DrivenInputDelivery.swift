@@ -71,7 +71,8 @@ final class DrivenInputDelivery {
                             owner: item.owner,
                             readCommand: ReviewStore.galaxyTimeline.readCommand(eventID)),
                         sourceLabel: "Sent by \(item.owner)",
-                        origin: .driver)
+                        origin: .driver,
+                        driverInput: .init(inputID: item.send.inputID, sentEventID: eventID))
                 } else {
                     GalaxyLog.events(
                         "[\(session.sessionRef)] driver input from \(item.owner)"

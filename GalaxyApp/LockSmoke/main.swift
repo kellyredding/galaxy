@@ -424,6 +424,63 @@ check("the recorded detail carries the id and hash a resend is checked against")
         && DrivenSend.accepted(fromRecordedDetail: nil) == nil
 }
 
+// MARK: - Unconfirmed input
+
+typealias Stalls = DrivenInputStalls
+
+check("an owner's message the inbox gives up on is reported once") {
+    var stalls = Stalls()
+    let entry = UUID(), input = Stalls.Input(inputID: "lead-7", sentEventID: 41)
+    stalls.track(input, entry: entry)
+    return stalls.newlyStalled(in: [(entry, false)]).isEmpty
+        && stalls.newlyStalled(in: [(entry, true)]) == [input]
+        && stalls.newlyStalled(in: [(entry, true)]).isEmpty
+}
+
+check("a person's message, or Galaxy's own, is never reported") {
+    var stalls = Stalls()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: UUID())
+    return stalls.newlyStalled(in: [(UUID(), true)]).isEmpty
+}
+
+check("messages that stall together are each reported, in queue order") {
+    var stalls = Stalls()
+    let first = UUID(), second = UUID(), waiting = UUID()
+    let one = Stalls.Input(inputID: "lead-1", sentEventID: 1)
+    let two = Stalls.Input(inputID: "lead-2", sentEventID: 2)
+    stalls.track(two, entry: second)
+    stalls.track(one, entry: first)
+    stalls.track(.init(inputID: "lead-3", sentEventID: 3), entry: waiting)
+    return stalls.newlyStalled(in: [(first, true), (UUID(), true), (second, true), (waiting, false)])
+        == [one, two]
+}
+
+check("a message put back in line is reported again if it stalls again") {
+    var stalls = Stalls()
+    let entry = UUID(), input = Stalls.Input(inputID: "lead-7", sentEventID: 41)
+    stalls.track(input, entry: entry)
+    _ = stalls.newlyStalled(in: [(entry, true)])
+    return stalls.newlyStalled(in: [(entry, false)]).isEmpty
+        && stalls.newlyStalled(in: [(entry, true)]) == [input]
+}
+
+check("a message that left the queue is forgotten") {
+    var stalls = Stalls()
+    let entry = UUID()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: entry)
+    _ = stalls.newlyStalled(in: [])
+    return stalls.newlyStalled(in: [(entry, true)]).isEmpty
+}
+
+check("an unconfirmed input's row names the input and the message it was sent as") {
+    let data = try JSONSerialization.data(
+        withJSONObject: Stalls.Input(inputID: "lead-7", sentEventID: 41).detail)
+    let detail = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let line = try watchLine("timeline." + Stalls.eventType, ref: "44")
+    return detail?["input_id"] as? String == "lead-7" && detail?["sent_event_id"] as? Int == 41
+        && line["type"] as? String == "session.input:unconfirmed" && line["event_id"] as? Int == 44
+}
+
 // MARK: - Watch lines
 
 func watchLine(_ event: String, ref: String?, detail: [String: Any]? = nil) throws -> [String: Any] {

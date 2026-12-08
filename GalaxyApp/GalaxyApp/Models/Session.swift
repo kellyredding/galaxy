@@ -675,7 +675,8 @@ class Session: Identifiable, ObservableObject {
         sourceLabel: String,
         origin: InboxOrigin,
         delivery: AgentInboxEntry.Delivery = .coalescable,
-        retry: SubmitRetryPolicy = .resubmit
+        retry: SubmitRetryPolicy = .resubmit,
+        driverInput: DrivenInputStalls.Input? = nil
     ) {
         let held = origin == .person && isInputLocked
         let entry = AgentInboxEntry(
@@ -684,6 +685,7 @@ class Session: Identifiable, ObservableObject {
             delivery: delivery,
             retry: retry,
             state: held ? .paused : .ready)
+        if let driverInput { watchForStall(of: entry.id, driverInput) }
         inbox.enqueue(entry)
         if origin == .person { personEntryIDs.insert(entry.id) }
 
@@ -701,6 +703,35 @@ class Session: Identifiable, ObservableObject {
                 + (submitBlockReason.map { ", blocked: \($0.phrase)" } ?? ""))
 
         inboxConsumer.wake()
+    }
+
+    private var inputStalls = DrivenInputStalls()
+    private var inputStallWatch: AnyCancellable?
+
+    /// Tells the session's owner, through its watchers, if the inbox gives up
+    /// on a message of theirs.
+    private func watchForStall(of entry: UUID, _ input: DrivenInputStalls.Input) {
+        if inputStallWatch == nil {
+            inputStallWatch = inbox.$entries.dropFirst().sink { [weak self] entries in
+                self?.reportStalledInputs(entries)
+            }
+        }
+        inputStalls.track(input, entry: entry)
+    }
+
+    private func reportStalledInputs(_ entries: [AgentInboxEntry]) {
+        let queue = entries.map { (id: $0.id, isStalled: $0.state == .stalled) }
+        for input in inputStalls.newlyStalled(in: queue) {
+            SessionSubmit.log(
+                "driver input \(input.inputID) unconfirmed session=\(sessionRef)")
+            whenLedgerSessionKnown { ledgerSessionId in
+                TimelineService.record(
+                    ledgerSessionId: ledgerSessionId,
+                    eventType: DrivenInputStalls.eventType,
+                    source: "galaxy-app/driven",
+                    detailData: input.detail)
+            }
+        }
     }
 
     init(workingDirectory: String, sessionRef: String, personaName: String? = nil, isVibe: Bool = false, resumeSessionId: UUID? = nil, driven: DrivenState? = nil) {

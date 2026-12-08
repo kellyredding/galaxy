@@ -119,7 +119,8 @@ final class DrivenSessionService {
     /// Answers as soon as the input is accepted, not once it is recorded:
     /// recording and delivery follow, one at a time per session, and their
     /// outcome reaches the session's watchers as `session.input:sent` or
-    /// `session.input:failed`.
+    /// `session.input:failed`, and a sent one the inbox gives up on as
+    /// `session.input:unconfirmed`.
     func send(id: String, token: String, input: Any?) async -> DrivenReply {
         let first = authorize(id: id, token: token, requireLock: true)
         guard case .success(let (session, _)) = first else { return first.map { _ in [:] } }

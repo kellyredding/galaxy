@@ -205,6 +205,19 @@ describe Galaxy::WatchClient do
     server.try(&.close)
   end
 
+  it "replays an unconfirmed input to a watcher that was away when it happened" do
+    server = FakeWatchServer.new([->(c : UNIXSocket) { c.puts ack; nil }])
+    backfill = ->(_cursor : Int64) { [watch_line(44, "session.input:unconfirmed")].as(WatchLines) }
+    output = IO::Memory.new
+
+    outcome = client_for(server, output, backfill: backfill, filter: "session.input:*", stop_on_first: true).run(43_i64)
+
+    outcome.should eq(Galaxy::WatchClient::Outcome::Matched)
+    lines_of(output).map(&.["event_id"].as_i64).should eq([44])
+  ensure
+    server.try(&.close)
+  end
+
   it "starts from the newest row when no cursor is given" do
     cursors = [] of Int64
     server = FakeWatchServer.new([->(c : UNIXSocket) { c.puts ack; nil }])

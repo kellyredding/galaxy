@@ -119,6 +119,13 @@ describe "galaxy session" do
     stdout.should contain("not\n  session:ended")
   end
 
+  it "tells a driver to read before resending unconfirmed input, under a new id" do
+    _, stdout, _ = galaxy(["session", "help"])
+    stdout.should contain(%(session.input:unconfirmed\n  with {"input_id","sent_event_id"}))
+    stdout.should contain("galaxy session read <id> --after <sent_event_id>")
+    stdout.should contain("send it again under a new id")
+  end
+
   describe "new" do
     it "sends session.create with the absolute directory and prints the reply" do
       fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","name":"Worker","owner":"Atlas lead"}) }
@@ -498,6 +505,17 @@ describe "galaxy session" do
       event["occurred_at"].as_s.should eq("2026-11-20T19:39:20Z")
       event["detail"]["assistant_response"].as_s.should eq("done")
       File.read(args_log).should contain("--ledger-session-id 830 --after-id 11")
+    end
+
+    it "shows which message an unconfirmed input was" do
+      timeline = fake_timeline(%({"id":44,"event_type":"session.input:unconfirmed","occurred_at":"2026-12-08 22:59:24","source":"galaxy-app/driven","detail_data":"{\\"input_id\\":\\"lead-7\\",\\"sent_event_id\\":41}"}))
+
+      _, stdout, _ = galaxy(["session", "read", "ABC00000-0000-4000-8000-000000000ABC", "--after", "43", "--ledger-session-id", "830"],
+        {"GALAXY_TIMELINE_BIN" => timeline})
+
+      event = JSON.parse(stdout)["events"][0]
+      event["type"].as_s.should eq("session.input:unconfirmed")
+      event["detail"].should eq(JSON.parse(%({"input_id":"lead-7","sent_event_id":41})))
     end
 
     it "refuses a limit that is not a positive number" do

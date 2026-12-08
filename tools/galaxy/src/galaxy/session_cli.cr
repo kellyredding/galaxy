@@ -22,8 +22,10 @@ module Galaxy
   #       Answered on acceptance (token, lock, input, id checked); recording
   #       and delivery follow, reported on the watch stream as
   #       session.input:sent (detail carries input_id) or
-  #       session.input:failed {input_id}. A resent id with the same content
-  #       is a duplicate (nothing happens); with different content, refused.
+  #       session.input:failed {input_id}. A sent one the session never seems
+  #       to take records session.input:unconfirmed {input_id, sent_event_id}.
+  #       A resent id with the same content is a duplicate (nothing happens);
+  #       with different content, refused.
   #   session.clear   {id, token}               -> {ok, id}
   #   session.resume  {id, token, stop_holder}  -> {ok, id, accepted:true}
   #       held elsewhere, no stop_holder -> {ok:false, error, holder_pid}
@@ -572,6 +574,17 @@ module Galaxy
       and handed to the session, or session.input:failed with
       {"input_id"} if it could not be, after which the id may be sent again.
       The session reads it through a short pointer, never typed raw.
+
+      UNCONFIRMED INPUT:
+        sent means handed to the session, not read by it. Galaxy types the
+        pointer in and looks for Claude Code to take it; after three tries
+        with no sign of that it stops and records session.input:unconfirmed
+        with {"input_id","sent_event_id"}. The session may have the message
+        all the same, so see what it did before sending it again:
+          galaxy session read <id> --after <sent_event_id>
+        A turn whose user_message names `galaxy-timeline message
+        <sent_event_id>` got it. Otherwise send it again under a new id: the
+        old one only answers "duplicate". Messages sent since still go out.
 
       RESUME:
         resume is refused with holder_pid when another process holds the
