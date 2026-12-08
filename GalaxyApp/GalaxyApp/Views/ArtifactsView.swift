@@ -1459,7 +1459,7 @@ struct ArtifactsView: View {
         if (!isGdiff && kind.isUnhandled)
             || artifact.fileSize > sizeLimit
         {
-            openExternally(artifact: artifact)
+            openExternally(artifact: artifact, limit: sizeLimit)
             return
         }
 
@@ -1613,20 +1613,6 @@ struct ArtifactsView: View {
         )
     }
 
-    /// Hand an artifact to whichever application owns its type.
-    ///
-    /// Two paths are tried, in order. The source is preferred because it is
-    /// the file the user still works in, and opening the stored copy would
-    /// invite edits that go nowhere. The stored copy is the fallback because
-    /// it is the one Galaxy can be sure of: an artifact saved from a pipe has
-    /// no source at all, and a source recorded relative to some long-gone
-    /// working directory resolves to nothing.
-    ///
-    /// Both of those used to end the same way. Only the source was tried, the
-    /// result of trying was discarded, and a failure was indistinguishable
-    /// from a click that never landed — no window, no error, nothing in the
-    /// log. The comment here promised the fallback that the code did not
-    /// have.
     /// Say why an oversized diff will not open, and offer the
     /// one action that actually succeeds.
     ///
@@ -1648,17 +1634,56 @@ struct ArtifactsView: View {
             fromByteCount: limit,
             countStyle: .file
         )
-        let path = artifact.storedPath ?? artifact.sourcePath
-
-        guard let window = SheetAlert.hostWindow() else { return }
-        SheetAlert.confirm(
-            in: window,
+        presentRevealNotice(
             message: "This diff is too large to open",
             detail: "\(artifact.originalFilename) is \(size), "
                 + "above the \(cap) the diff reader will "
                 + "render. Capture a narrower range with "
                 + "'galaxy-diff capture -- <path>' and save "
                 + "the pieces as separate artifacts.",
+            path: artifact.storedPath ?? artifact.sourcePath
+        )
+    }
+
+    private func presentNoAppNotice(
+        artifact: ArtifactSummary,
+        limit: Int64,
+        path: String
+    ) {
+        let name = artifact.originalFilename
+        let why: String
+        if artifact.fileSize > limit {
+            let size = ByteCountFormatter.string(
+                fromByteCount: artifact.fileSize,
+                countStyle: .file
+            )
+            let cap = ByteCountFormatter.string(
+                fromByteCount: limit,
+                countStyle: .file
+            )
+            why = "\(name) is \(size), above the \(cap) Galaxy "
+                + "will show"
+        } else {
+            why = "Galaxy has no reader for \(name)"
+        }
+        presentRevealNotice(
+            message: "No app can open this artifact",
+            detail: "\(why), and no app on this Mac is set to "
+                + "open files like it.",
+            path: path
+        )
+    }
+
+    private func presentRevealNotice(
+        message: String,
+        detail: String,
+        path: String?
+    ) {
+        guard let window = SheetAlert.hostWindow() else { return }
+        SheetAlert.confirm(
+            in: window,
+            message: message,
+            detail: detail,
             confirm: "Reveal in Finder",
             onConfirm: {
                 guard let path else { return }
@@ -1670,30 +1695,40 @@ struct ArtifactsView: View {
         )
     }
 
+    /// Hand an artifact to whichever application owns its type: the source
+    /// first, since edits to the stored copy would go nowhere.
     private func openExternally(
-        artifact: ArtifactSummary
+        artifact: ArtifactSummary,
+        limit: Int64
     ) {
-        let candidates = [
-            artifact.sourcePath, artifact.storedPath,
-        ].compactMap { $0 }
-
-        var opened = false
-        for path in candidates {
-            if NSWorkspace.shared.open(
-                URL(fileURLWithPath: path)
-            ) {
-                opened = true
-                break
+        let workspace = NSWorkspace.shared
+        let choice = ExternalOpen.decide(
+            paths: [artifact.sourcePath, artifact.storedPath]
+                .compactMap { $0 },
+            exists: { FileManager.default.fileExists(atPath: $0) },
+            hasApp: {
+                workspace.urlForApplication(
+                    toOpen: URL(fileURLWithPath: $0)
+                ) != nil
             }
-        }
+        )
 
-        if !opened {
+        switch choice {
+        case .open(let path)
+        where workspace.open(URL(fileURLWithPath: path)):
+            break
+        case .noApp(let path):
+            presentNoAppNotice(
+                artifact: artifact, limit: limit, path: path
+            )
+            return
+        case .open, .missing:
             GalaxyLog.dbg(
                 "artifacts",
                 "external open failed for #\(artifact.number) "
-                    + "(\(artifact.originalFilename)); tried "
-                    + "\(candidates.count) path(s)"
+                    + "(\(artifact.originalFilename)): \(choice)"
             )
+            return
         }
 
         // Fire a point event for external opens

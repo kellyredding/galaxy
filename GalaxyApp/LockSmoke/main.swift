@@ -748,6 +748,33 @@ check("releasing by hand ends the wait and says so in the event") {
 
 // MARK: - Result
 
+// MARK: - Opening a file in another app
+
+check("a file an app can open is opened, from the first path that exists") {
+    ExternalOpen.decide(paths: ["source", "stored"], exists: { _ in true }, hasApp: { _ in true })
+        == .open("source")
+        && ExternalOpen.decide(
+            paths: ["source", "stored"], exists: { $0 == "stored" }, hasApp: { _ in true })
+            == .open("stored")
+}
+
+check("a file no app can open is tried once, not again as its copy") {
+    var asked: [String] = []
+    let choice = ExternalOpen.decide(
+        paths: ["source", "stored"], exists: { _ in true },
+        hasApp: {
+            asked.append($0)
+            return false
+        })
+    return choice == .noApp("source") && asked == ["source"]
+}
+
+check("a file that's gone is neither opened nor blamed on having no app") {
+    ExternalOpen.decide(paths: ["source"], exists: { _ in false }, hasApp: { _ in false })
+        == .missing
+        && ExternalOpen.decide(paths: [], exists: { _ in true }, hasApp: { _ in true }) == .missing
+}
+
 if failures == 0 {
     print("\nAll checks passed.")
     exit(0)
