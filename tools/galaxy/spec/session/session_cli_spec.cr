@@ -417,6 +417,62 @@ describe "galaxy session" do
     end
   end
 
+  describe "discard" do
+    it "sends the input id with the token, and prints the reply" do
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","input_id":"lead-7"}) }
+      code, stdout, err = galaxy(["session", "discard", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--input", "lead-7"],
+        {"GALAXY_SOCKET_PATH" => fake.path})
+
+      err.should eq("")
+      code.should eq(0)
+      fake.requests.map(&.["event"].as_s).should eq(["session.discard"])
+      detail_of(fake).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t","input_id":"lead-7"})))
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","input_id":"lead-7"})))
+    ensure
+      fake.try(&.close)
+    end
+
+    it "takes the token from the environment" do
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","input_id":"lead-7"}) }
+      code, _, _ = galaxy(["session", "discard", "ABC00000-0000-4000-8000-000000000ABC", "--input", "lead-7"],
+        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_SESSION_TOKEN" => "env-token"})
+      code.should eq(0)
+      detail_of(fake)["token"].as_s.should eq("env-token")
+    ensure
+      fake.try(&.close)
+    end
+
+    it "refuses a missing input id or token before asking Galaxy" do
+      code, _, err = galaxy(["session", "discard", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t"])
+      code.should eq(1)
+      err.should contain("discard needs --input")
+      code, _, err = galaxy(["session", "discard", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--input", "  "])
+      code.should eq(1)
+      err.should contain("discard needs --input")
+      code, _, err = galaxy(["session", "discard", "ABC00000-0000-4000-8000-000000000ABC", "--input", "lead-7"])
+      code.should eq(1)
+      err.should contain("discard needs --token")
+    end
+
+    it "reports Galaxy's refusal on stderr with exit 1" do
+      refusal = "input lead-7 is still waiting to be delivered; only an unconfirmed message can be discarded"
+      fake = FakeGalaxy.new { |_e| {"ok" => false, "error" => refusal}.to_json }
+      code, stdout, err = galaxy(["session", "discard", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--input", "lead-7"],
+        {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(1)
+      stdout.should eq("")
+      err.should eq("Error: #{refusal}\n")
+    ensure
+      fake.try(&.close)
+    end
+
+    it "is documented with what it won't undo" do
+      _, stdout, _ = galaxy(["session", "help"])
+      stdout.should contain("galaxy session discard <id> --token T --input INPUT_ID")
+      stdout.should contain("It doesn't recall a message the session did take.")
+    end
+  end
+
   describe "status and list" do
     it "prints the session object" do
       fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","owner":"L","locked":true,"ledger_session_id":830}}) }

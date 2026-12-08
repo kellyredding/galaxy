@@ -719,9 +719,23 @@ class Session: Identifiable, ObservableObject {
         inputStalls.track(input, entry: entry)
     }
 
+    /// Takes an unconfirmed message of the owner's out of the inbox.
+    @MainActor
+    func discardUnconfirmedInput(_ inputID: String) -> Result<DrivenInputStalls.Input, DrivenFailure> {
+        inputStalls.discardable(inputID: inputID, in: Self.stallQueue(inbox.entries))
+            .map { entry, input in
+                inbox.remove(id: entry)
+                SessionSubmit.log("driver input \(inputID) discarded session=\(sessionRef)")
+                return input
+            }
+    }
+
+    private static func stallQueue(_ entries: [AgentInboxEntry]) -> [(id: UUID, isStalled: Bool)] {
+        entries.map { (id: $0.id, isStalled: $0.state == .stalled) }
+    }
+
     private func reportStalledInputs(_ entries: [AgentInboxEntry]) {
-        let queue = entries.map { (id: $0.id, isStalled: $0.state == .stalled) }
-        for input in inputStalls.newlyStalled(in: queue) {
+        for input in inputStalls.newlyStalled(in: Self.stallQueue(entries)) {
             SessionSubmit.log(
                 "driver input \(input.inputID) unconfirmed session=\(sessionRef)")
             whenLedgerSessionKnown { ledgerSessionId in

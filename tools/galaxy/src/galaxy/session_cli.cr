@@ -26,6 +26,10 @@ module Galaxy
   #       to take records session.input:unconfirmed {input_id, sent_event_id}.
   #       A resent id with the same content is a duplicate (nothing happens);
   #       with different content, refused.
+  #   session.discard {id, token, input_id}     -> {ok, id, input_id}
+  #       Needs the lock. Takes an unconfirmed message the owner sent out of
+  #       the session's inbox; any other is refused. Recorded as
+  #       session.input:discarded {input_id, sent_event_id}.
   #   session.clear   {id, token}               -> {ok, id}
   #   session.resume  {id, token, stop_holder}  -> {ok, id, accepted:true}
   #       held elsewhere, no stop_holder -> {ok:false, error, holder_pid}
@@ -103,6 +107,7 @@ module Galaxy
       when "rename"                    then cmd_rename(rest)
       when "resume"                    then cmd_resume(rest)
       when "send"                      then cmd_send(rest)
+      when "discard"                   then cmd_discard(rest)
       when "status"                    then cmd_status(rest)
       when "whoami"                    then cmd_whoami(rest)
       when "list"                      then cmd_list(rest)
@@ -205,6 +210,18 @@ module Galaxy
         detail["input"] = JSON::Any.new(parsed.to_detail)
         print_reply(request("session.send", detail))
       end
+    end
+
+    private def self.cmd_discard(args : Array(String))
+      input : String? = nil
+      id, token = id_and_token(args, "discard") do |p|
+        p.on("--input=INPUT_ID", "The unconfirmed message's input id (required)") { |v| input = v }
+      end
+      input_id = input.try(&.strip)
+      fail("discard needs --input") if input_id.nil? || input_id.empty?
+      detail = token_detail(id, token)
+      detail["input_id"] = JSON::Any.new(input_id)
+      print_reply(request("session.discard", detail))
     end
 
     private def self.cmd_status(args : Array(String))
@@ -517,6 +534,7 @@ module Galaxy
         galaxy session new --as OWNER [--dir DIR] [--persona NAME] [--name NAME]
                                [--no-wait] [--timeout SECONDS]
         galaxy session send    <id> --token T <file.json>
+        galaxy session discard <id> --token T --input INPUT_ID
         galaxy session lock    <id> --token T
         galaxy session release <id> --token T
         galaxy session clear   <id> --token T
@@ -535,11 +553,11 @@ module Galaxy
       A session made by `new` is driven: it is locked to its owner from the
       start, launches in vibe mode with no permission prompts, question UI or
       plan mode, and keeps that through /clear, handoff and resume. Only the
-      owner, holding the token `new` printed, can lock, release, send, clear,
-      resume, stop, dismiss, restore or rename it, and send, clear, resume,
-      stop and dismiss also need the lock. --dir must be a folder Claude
-      Code already trusts: nobody can answer the trust dialog in a locked
-      session, so `new` refuses any other.
+      owner, holding the token `new` printed, can lock, release, send, discard,
+      clear, resume, stop, dismiss, restore or rename it, and send, discard,
+      clear, resume, stop and dismiss also need the lock. --dir must be a
+      folder Claude Code already trusts: nobody can answer the trust dialog in
+      a locked session, so `new` refuses any other.
       Kelly can force the lock open from Galaxy's Ledger tab; lock again with
       the same token afterwards. --token may come from GALAXY_SESSION_TOKEN.
       <id> is the full id `new` printed, or a unique head or tail of it of
@@ -585,6 +603,14 @@ module Galaxy
         A turn whose user_message names `galaxy-timeline message
         <sent_event_id>` got it. Otherwise send it again under a new id: the
         old one only answers "duplicate". Messages sent since still go out.
+
+        An unconfirmed message stays in the session's inbox, where Kelly can't
+        delete it while you hold the lock. Take it out yourself:
+          galaxy session discard <id> --token T --input <input_id>
+        Only a message you sent, and only once it's unconfirmed: one still
+        waiting to go out is refused. It answers {"id","input_id"} and is
+        recorded as session.input:discarded with {"input_id","sent_event_id"}.
+        It doesn't recall a message the session did take.
 
       RESUME:
         resume is refused with holder_pid when another process holds the

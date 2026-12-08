@@ -7,6 +7,7 @@ struct DrivenInputStalls {
     /// Unconfirmed, not failed: the agent may hold the message, with only its
     /// acceptance unseen.
     static let eventType = "session.input:unconfirmed"
+    static let discardedEventType = "session.input:discarded"
 
     struct Input: Equatable {
         let inputID: String
@@ -35,5 +36,25 @@ struct DrivenInputStalls {
         let fresh = stalled.filter { !reported.contains($0) }
         reported = Set(stalled)
         return fresh.compactMap { inputs[$0] }
+    }
+
+    /// The queue entry the owner may take out: a message of its own that the
+    /// inbox has given up on. One still in line may yet go out, so it stays.
+    func discardable(
+        inputID: String, in queue: [(id: UUID, isStalled: Bool)]
+    ) -> Result<(entry: UUID, input: Input), DrivenFailure> {
+        guard let queued = queue.first(where: { inputs[$0.id]?.inputID == inputID }),
+            let input = inputs[queued.id]
+        else {
+            return .failure(
+                .init(message: "no message you sent as \(inputID) is in the session's inbox"))
+        }
+        guard queued.isStalled else {
+            return .failure(
+                .init(
+                    message: "input \(inputID) is still waiting to be delivered; "
+                        + "only an unconfirmed message can be discarded"))
+        }
+        return .success((queued.id, input))
     }
 }

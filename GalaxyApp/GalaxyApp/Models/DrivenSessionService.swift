@@ -195,6 +195,20 @@ final class DrivenSessionService {
         await learning.value
     }
 
+    /// Takes a message of the owner's that went unconfirmed out of the inbox.
+    /// Its id stays accepted, so a resend still needs a new one.
+    func discard(id: String, token: String, inputID: Any?) -> DrivenReply {
+        authorize(id: id, token: token, requireLock: true).flatMap { session, _ in
+            guard let inputID = inputID as? String, !inputID.isEmpty else {
+                return .failure(.init(message: "discard needs an input id"))
+            }
+            return session.discardUnconfirmedInput(inputID).map { input in
+                record(DrivenInputStalls.discardedEventType, on: session, detail: input.detail)
+                return ["id": session.id.uuidString, "input_id": inputID]
+            }
+        }
+    }
+
     /// The same reset the menu's Clear session issues, queued the way
     /// auto-clear queues it so it cannot overtake a message sent just before.
     /// The post-reset handoff follows on its own.
@@ -361,6 +375,7 @@ final class DrivenSessionService {
         case "session.lock": return lock(id: id, token: token)
         case "session.release": return release(id: id, token: token)
         case "session.send": return await send(id: id, token: token, input: detail["input"])
+        case "session.discard": return discard(id: id, token: token, inputID: detail["input_id"])
         case "session.clear": return clear(id: id, token: token)
         case "session.resume":
             return await resume(

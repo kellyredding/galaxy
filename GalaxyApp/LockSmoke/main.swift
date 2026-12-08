@@ -481,6 +481,68 @@ check("an unconfirmed input's row names the input and the message it was sent as
         && line["type"] as? String == "session.input:unconfirmed" && line["event_id"] as? Int == 44
 }
 
+func refusal(_ result: Result<(entry: UUID, input: Stalls.Input), DrivenFailure>) -> String? {
+    if case .failure(let failure) = result { return failure.message }
+    return nil
+}
+
+check("an owner may discard its own unconfirmed message, and only that one") {
+    var stalls = Stalls()
+    let first = UUID(), second = UUID()
+    let one = Stalls.Input(inputID: "lead-1", sentEventID: 1)
+    stalls.track(one, entry: first)
+    stalls.track(.init(inputID: "lead-2", sentEventID: 2), entry: second)
+    guard
+        case .success(let found) = stalls.discardable(
+            inputID: "lead-1", in: [(UUID(), true), (second, true), (first, true)])
+    else { return false }
+    return found.entry == first && found.input == one
+}
+
+check("a message still waiting to go out can't be discarded") {
+    var stalls = Stalls()
+    let entry = UUID()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: entry)
+    return refusal(stalls.discardable(inputID: "lead-7", in: [(entry, false)]))
+        == "input lead-7 is still waiting to be delivered; only an unconfirmed message can be discarded"
+}
+
+check("a message put back in line can't be discarded until it stalls again") {
+    var stalls = Stalls()
+    let entry = UUID()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: entry)
+    _ = stalls.newlyStalled(in: [(entry, true)])
+    _ = stalls.newlyStalled(in: [(entry, false)])
+    return refusal(stalls.discardable(inputID: "lead-7", in: [(entry, false)])) != nil
+        && refusal(stalls.discardable(inputID: "lead-7", in: [(entry, true)])) == nil
+}
+
+check("a person's unconfirmed message, or Galaxy's own, can't be discarded") {
+    var stalls = Stalls()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: UUID())
+    let theirs = UUID()
+    return refusal(stalls.discardable(inputID: theirs.uuidString, in: [(theirs, true)]))
+        == "no message you sent as \(theirs.uuidString) is in the session's inbox"
+        && refusal(stalls.discardable(inputID: "lead-7", in: [(theirs, true)])) != nil
+}
+
+check("a delivered or discarded message, or an unknown id, can't be discarded") {
+    var stalls = Stalls()
+    let entry = UUID()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: entry)
+    _ = stalls.newlyStalled(in: [])
+    let gone = "no message you sent as lead-7 is in the session's inbox"
+    return refusal(stalls.discardable(inputID: "lead-7", in: [])) == gone
+        && refusal(stalls.discardable(inputID: "lead-7", in: [(entry, true)])) == gone
+        && refusal(stalls.discardable(inputID: "lead-9", in: [])) != nil
+}
+
+check("a discard is a request, and its event reaches watchers by its row") {
+    let line = try watchLine("timeline." + Stalls.discardedEventType, ref: "45")
+    return DrivenReplyCoding.requests.contains("session.discard")
+        && line["type"] as? String == "session.input:discarded" && line["event_id"] as? Int == 45
+}
+
 // MARK: - Watch lines
 
 func watchLine(_ event: String, ref: String?, detail: [String: Any]? = nil) throws -> [String: Any] {
