@@ -133,7 +133,7 @@ smoke-release: generate
 	cat $(DERIVED_DATA)/canary/report.log; \
 	exit $$status
 
-# Whether this Swift still miscompiles the shape Canary/main.swift holds.
+# For each shape Canary/main.swift holds, whether this Swift is affected or fixed.
 canary:
 	scripts/canary.sh $(DERIVED_DATA)/canary
 
@@ -141,10 +141,12 @@ canary:
 lint-log:
 	scripts/lint-log.sh
 
-# What the log lint and the Metal toolchain check refuse and let through.
+# What the log lint and the Metal toolchain check refuse and let through, and
+# what the canary calls affected, fixed or broken.
 test-scripts:
 	scripts/test-lint-log.sh
 	scripts/test-metal-toolchain.sh
+	scripts/test-canary.sh
 
 # The pre-commit gate: everything that can fail without launching the app.
 #
