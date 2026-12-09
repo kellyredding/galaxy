@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse smoke-release canary lint-log check
+.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse smoke-release canary lint-log test-scripts metal-toolchain check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -33,11 +33,19 @@ generate:
 validate-js:
 	node scripts/validate-js.mjs
 
-build: generate validate-js
+# SwiftTerm, through Galactic, compiles a Metal shader: without Xcode's Metal
+# toolchain a fresh build fails partway with "missing Metal Toolchain".
+metal-toolchain:
+	@xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -q 'Status: installed' || { \
+	  echo "Xcode's Metal toolchain is missing (SwiftTerm compiles a shader). Run:" >&2; \
+	  echo "  xcodebuild -downloadComponent MetalToolchain" >&2; \
+	  exit 1; }
+
+build: metal-toolchain generate validate-js
 	$(call build_app,Debug)
 
 # Releases run on Apple Silicon and Intel; development builds stay native.
-release: generate validate-js
+release: metal-toolchain generate validate-js
 	$(call build_app,Release,ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
 
 # Sandboxed smoke checks: build the standalone tools and run them. No app
@@ -113,11 +121,14 @@ smoke-release: generate
 canary:
 	scripts/canary.sh $(DERIVED_DATA)/canary
 
-# No NSLog, print or GalaxyLog.dbg in the app's sources, and the lint's own
-# test first.
+# No NSLog, print or GalaxyLog.dbg in the app's sources.
 lint-log:
-	scripts/test-lint-log.sh
 	scripts/lint-log.sh
+
+# What the log lint and the Metal toolchain check refuse and let through.
+test-scripts:
+	scripts/test-lint-log.sh
+	scripts/test-metal-toolchain.sh
 
 # The pre-commit gate: everything that can fail without launching the app.
 #
@@ -126,7 +137,7 @@ lint-log:
 # are asserted against a single fixture in a single process by `swift test`
 # there. What `smoke` checks is this app's own ⌘/ catalog and the availability
 # gates it restates from MainMenu, which nothing outside this repo can see.
-check: lint-log build smoke
+check: test-scripts lint-log build smoke
 
 clean:
 	xcodebuild -scheme GalaxyApp -derivedDataPath $(DERIVED_DATA) clean
