@@ -19,11 +19,14 @@ private MALFORMED_ITEMS = ["Example Vault/Example Signing", "op://Example Vault"
 # `op`, so a check that let a run through fails rather than reaching 1Password,
 # and a stand-in `uname` reports Intel, so bin/package stops at its first
 # preflight check instead of building.
-private def run_script(path : String, args : Array(String), signing : Hash(String, String)) : {Int32, String, String}
+private def run_script(path : String, args : Array(String), signing : Hash(String, String),
+                       stand_ins = {} of String => String) : {Int32, String, String}
   fakes = Path.new(Dir.tempdir) / "galaxy-signing-spec-#{Random.rand(100000)}"
   Dir.mkdir_p(fakes)
-  File.write(fakes / "uname", "#!/bin/sh\necho x86_64\n")
-  File.chmod(fakes / "uname", 0o755)
+  {"uname" => "echo x86_64"}.merge(stand_ins).each do |name, body|
+    File.write(fakes / name, "#!/bin/sh\n#{body}\n")
+    File.chmod(fakes / name, 0o755)
+  end
   stdout = IO::Memory.new
   stderr = IO::Memory.new
   env = {"PATH" => "#{fakes}:/usr/bin:/bin", "HOME" => fakes.to_s}.merge(signing)
@@ -85,6 +88,25 @@ describe "the signing scripts" do
       {} of String => String)
     code.should eq(1)
     stderr.should eq("bin/package: Galaxy releases are built on Apple Silicon (arm64) only.\n")
+  end
+
+  it "sign-app.sh op says to relaunch Galaxy when op isn't signed in, and never signs ad hoc" do
+    scratch = Path.new(Dir.tempdir) / "galaxy-signing-spec-op-#{Random.rand(100000)}"
+    Dir.mkdir_p(scratch / "Galaxy.app")
+    calls = scratch / "calls"
+    begin
+      code, _, stderr = run_script("bin/lib/sign-app.sh", ["op", (scratch / "Galaxy.app").to_s], account.merge(item), {
+        "op" => "echo op >> '#{calls}'\n" \
+                "echo '[ERROR] You are not currently signed in. Please run `op signin --help`' >&2\nexit 1",
+        "codesign" => "echo codesign >> '#{calls}'",
+        "security" => "echo security >> '#{calls}'",
+      })
+      code.should eq(1)
+      stderr.should contain("relaunch Galaxy, then run again")
+      File.read(calls).lines.should eq(["op", "op"])
+    ensure
+      FileUtils.rm_rf(scratch.to_s)
+    end
   end
 
   # A missing bundle stops it before codesign, so nothing is signed.

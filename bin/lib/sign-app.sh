@@ -37,29 +37,25 @@ OP_ITEM="$GALAXY_SIGNING_OP_ITEM"
 command -v op >/dev/null || { echo "sign-app.sh: the 1Password CLI (op) is not installed; it holds the signing identity" >&2; exit 1; }
 
 work="$(mktemp -d)"
-kc="$work/galaxy-signing.keychain-db"
-kcpass="$(/usr/bin/openssl rand -hex 24)"
-
-orig_list=()
-while IFS= read -r line; do
-  line="${line#"${line%%[![:space:]]*}"}"; line="${line%\"}"; line="${line#\"}"
-  [[ -n "$line" ]] && orig_list+=("$line")
-done < <(security list-keychains -d user)
-
-gx_cleanup() {
-  security list-keychains -d user -s "${orig_list[@]}" || true
-  security delete-keychain "$kc" 2>/dev/null || true
-  rm -rf "${work:?}"
-}
-trap gx_cleanup EXIT
+# shellcheck disable=SC2329 # run by the trap below
+gx_remove_work() { rm -rf "${work:?}"; }
+trap gx_remove_work EXIT
 
 # op gives up on the desktop app within a few seconds, often while its
 # approval prompt is still on screen, so retry until the approval lands.
+# MEASURED: op run from a Galaxy whose bundle was just replaced fails at once
+# with "not currently signed in", and works once Galaxy is relaunched.
 last_error=""
 for attempt in $(seq 1 20); do
   # bin/signing-identity stores the file as field `p12` in section `signing`.
   if last_error="$(op read --account "$OP_ACCOUNT" --out-file "$work/signing.p12" --force "$OP_ITEM/signing/p12" 2>&1 >/dev/null)"; then
     break
+  fi
+  if [[ "$last_error" == *"not currently signed in"* ]] && (( attempt >= 2 )); then
+    echo "1Password's CLI says it is not signed in (op said: $last_error)" >&2
+    echo "Run from Galaxy right after installing it, op fails this way until Galaxy is relaunched: relaunch Galaxy, then run again." >&2
+    echo "Otherwise, check that the 1Password app is running and unlocked." >&2
+    exit 1
   fi
   if (( attempt == 1 )); then
     echo "Approve the 1Password prompt to sign Galaxy.app (op said: $last_error)" >&2
@@ -73,6 +69,22 @@ for attempt in $(seq 1 20); do
 done
 p12pass="$(op read --account "$OP_ACCOUNT" "$OP_ITEM/password")"
 identity="$(op read --account "$OP_ACCOUNT" "$OP_ITEM/sha1")"
+
+# The search list is saved and changed only once the identity is in hand.
+kc="$work/galaxy-signing.keychain-db"
+kcpass="$(/usr/bin/openssl rand -hex 24)"
+orig_list=()
+while IFS= read -r line; do
+  line="${line#"${line%%[![:space:]]*}"}"; line="${line%\"}"; line="${line#\"}"
+  [[ -n "$line" ]] && orig_list+=("$line")
+done < <(security list-keychains -d user)
+
+gx_cleanup() {
+  security list-keychains -d user -s "${orig_list[@]}" || true
+  security delete-keychain "$kc" 2>/dev/null || true
+  gx_remove_work
+}
+trap gx_cleanup EXIT
 
 security create-keychain -p "$kcpass" "$kc"
 # No auto-lock and no lock on sleep: a keychain that locks mid-run raises a
