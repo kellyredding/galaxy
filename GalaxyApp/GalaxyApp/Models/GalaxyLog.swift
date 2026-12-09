@@ -74,12 +74,67 @@ enum GalaxyLog {
         write("[Galaxy/submit] \(message)")
     }
 
-    /// Diagnostic logging for transient bug investigations.
-    /// Tag categorizes the subsystem (e.g. "resume", "cmd",
-    /// "switch", "active"). Remove call sites once the bug is
-    /// resolved; the dbg method itself can stay.
+    /// App launch, termination and the main window.
+    static func app(_ message: String) {
+        write("[Galaxy/app] \(message)")
+    }
+
+    /// Session processes: start, resume, stop, close and restore.
+    static func session(_ message: String) {
+        write("[Galaxy/session] \(message)")
+    }
+
+    /// Loading, migrating and saving settings.json, and what the settings
+    /// turn on: notifications and sounds.
+    static func settings(_ message: String) {
+        write("[Galaxy/settings] \(message)")
+    }
+
+    /// Syncing Galaxy's keystrokes into Claude Code's keybindings file.
+    static func keybindings(_ message: String) {
+        write("[Galaxy/keybindings] \(message)")
+    }
+
+    /// `MenuKeyEquivalentAudit`'s findings at launch: a key equivalent two
+    /// menu items claim. Silence means none.
+    static func menuAudit(_ message: String) {
+        write("[Galaxy/menu-audit] \(message)")
+    }
+
+    /// A periodic digest of each running session's turn state.
+    static func heartbeat(_ message: String) {
+        write("[Galaxy/heartbeat] \(message)")
+    }
+
+    /// The first event from each claude session Galaxy doesn't host.
+    static func route(_ message: String) {
+        write("[Galaxy/route] \(message)")
+    }
+
+    /// Timeline reads and writes.
+    static func timeline(_ message: String) {
+        write("[Galaxy/timeline] \(message)")
+    }
+
+    /// The Artifacts tab: loading, opening and saving artifacts.
+    static func artifacts(_ message: String) {
+        write("[Galaxy/artifacts] \(message)")
+    }
+
+    /// The Ledger tab's fetches.
+    static func ledger(_ message: String) {
+        write("[Galaxy/ledger] \(message)")
+    }
+
+    /// Galactic's own diagnostics, under the tag it gives them.
+    static func galactic(_ tag: String, _ message: String) {
+        write("[Galaxy/galactic/\(tag)] \(message)")
+    }
+
+    /// Diagnostic logging for one investigation. `make check` refuses a
+    /// committed call (scripts/lint-log.sh): a finding worth keeping becomes
+    /// a named channel above.
     ///
-    /// View live:  tail -f ~/.claude/galaxy/galaxy.log | grep dbg
     /// By tag:     grep "Galaxy/dbg/resume" ~/.claude/galaxy/galaxy.log
     static func dbg(_ tag: String, _ message: String) {
         write("[Galaxy/dbg/\(tag)] \(message)")

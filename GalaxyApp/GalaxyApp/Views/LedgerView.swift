@@ -420,7 +420,7 @@ struct LedgerView: View {
                     files = []
                     isLoading = false
                 }
-                NSLog("LedgerView: fetchFiles error: %@", error.localizedDescription)
+                GalaxyLog.ledger("fetchFiles error: \(error.localizedDescription)")
             }
         }
     }
@@ -484,7 +484,7 @@ struct LedgerView: View {
                     sessionDetail = nil
                     isLoading = false
                 }
-                NSLog("LedgerView: fetchSession error: %@", error.localizedDescription)
+                GalaxyLog.ledger("fetchSession error: \(error.localizedDescription)")
             }
         }
     }

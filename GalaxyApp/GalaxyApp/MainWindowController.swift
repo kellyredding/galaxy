@@ -235,7 +235,7 @@ extension MainWindowController: NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         // Window is closing - we could persist state here if needed
-        NSLog("MainWindowController: Window will close")
+        GalaxyLog.app("Window will close")
     }
 
     // MARK: - Live Resize Performance Optimization

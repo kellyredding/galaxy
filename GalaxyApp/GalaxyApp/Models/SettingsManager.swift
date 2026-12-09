@@ -331,10 +331,9 @@ struct AppSettings: Codable, Equatable {
                         rawValue: old.rawValue
                     ) ?? .system
                 }
-                NSLog(
-                    "SettingsManager: Migrated legacy"
-                    + " bellPreference '%@'",
-                    old.rawValue
+                GalaxyLog.settings(
+                    "Migrated legacy"
+                    + " bellPreference '\(old.rawValue)'"
                 )
             }
         }
@@ -447,7 +446,7 @@ private extension KeyedDecodingContainer {
     /// initializer sits under one do/catch that answers nil for the entire
     /// settings file, so a single stale enum value silently reverts every
     /// setting the user has: their sidebar, their theme, their fonts, all of
-    /// it, with nothing but an NSLog to say why.
+    /// it, with nothing but a log line to say why.
     ///
     /// Reachable three ways, none exotic: running an older build after a newer
     /// one wrote a case it does not know, hand-editing the file, or a case
@@ -492,23 +491,21 @@ class SettingsManager: ObservableObject {
         do {
             let result = try ClaudeKeybindingsWriter.sync(settings.textEntry)
             if result.alreadyInSync {
-                GalaxyLog.dbg("keybindings", "already in sync")
+                GalaxyLog.keybindings("already in sync")
             } else {
-                GalaxyLog.dbg(
-                    "keybindings",
+                GalaxyLog.keybindings(
                     "wrote \(result.written.count) binding(s) to "
                         + ClaudeKeybindingsWriter.fileURL.path
                 )
             }
             for keystroke in result.unsupported {
-                GalaxyLog.dbg(
-                    "keybindings",
+                GalaxyLog.keybindings(
                     "\(keystroke.displayLabel) has no Claude Code spelling — "
                         + "it works in the composers but not the session pane"
                 )
             }
         } catch {
-            GalaxyLog.dbg("keybindings", "sync failed — \(error)")
+            GalaxyLog.keybindings("sync failed — \(error)")
         }
     }
 
@@ -530,8 +527,7 @@ class SettingsManager: ObservableObject {
     func adoptClaudeKeybindings() -> Bool {
         let state = ClaudeKeybindingsWriter.fileState(for: settings.textEntry)
         guard state.adoptable, let adopted = state.adopted else {
-            GalaxyLog.dbg(
-                "keybindings",
+            GalaxyLog.keybindings(
                 "adopt refused — \(state.adoptRefusal ?? "nothing to adopt")"
             )
             return false
@@ -550,7 +546,7 @@ class SettingsManager: ObservableObject {
         // binding written or the card would go on reporting a difference that
         // pressing the button appeared to ignore.
         syncClaudeKeybindings()
-        GalaxyLog.dbg("keybindings", "adopted the session pane's keystrokes")
+        GalaxyLog.keybindings("adopted the session pane's keystrokes")
         return true
     }
 
@@ -587,19 +583,17 @@ class SettingsManager: ObservableObject {
         // Load existing settings or use defaults
         self.settings = SettingsManager.load(from: settingsURL) ?? AppSettings.default
 
-        NSLog("SettingsManager: Settings loaded from %@", settingsURL.path)
+        GalaxyLog.settings("Settings loaded from \(settingsURL.path)")
 
         // Guarantee the reserved machine-submit chord before anything can send
         // a prompt. Only that one binding — never the user's keystrokes — so a
         // launch cannot stomp what assist-ant last wrote to this shared file.
         do {
             if try ClaudeKeybindingsWriter.ensureReservedBinding() {
-                GalaxyLog.dbg(
-                    "keybindings", "added the reserved machine-submit binding")
+                GalaxyLog.keybindings("added the reserved machine-submit binding")
             }
         } catch {
-            GalaxyLog.dbg(
-                "keybindings",
+            GalaxyLog.keybindings(
                 "could not ensure the reserved binding — \(error)"
             )
         }
@@ -616,7 +610,7 @@ class SettingsManager: ObservableObject {
             // Merge approach: read existing as dictionary, merge with defaults, then decode
             // This ensures existing settings are never lost when adding new fields
             guard var existingDict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                NSLog("SettingsManager: Settings file is not a valid JSON object")
+                GalaxyLog.settings("Settings file is not a valid JSON object")
                 return nil
             }
 
@@ -631,7 +625,7 @@ class SettingsManager: ObservableObject {
             for (key, value) in defaultDict {
                 if existingDict[key] == nil {
                     existingDict[key] = value
-                    NSLog("SettingsManager: Added missing setting '%@' with default value", key)
+                    GalaxyLog.settings("Added missing setting '\(key)' with default value")
                 }
             }
 
@@ -640,7 +634,7 @@ class SettingsManager: ObservableObject {
             let settings = try JSONDecoder().decode(AppSettings.self, from: mergedData)
             return settings
         } catch {
-            NSLog("SettingsManager: Failed to load settings: %@", error.localizedDescription)
+            GalaxyLog.settings("Failed to load settings: \(error.localizedDescription)")
             return nil
         }
     }
@@ -684,10 +678,9 @@ class SettingsManager: ObservableObject {
                     to: url, options: .atomic
                 )
             } catch {
-                NSLog(
-                    "SettingsManager: narrow persist "
-                    + "failed: %@",
-                    error.localizedDescription
+                GalaxyLog.settings(
+                    "narrow persist "
+                    + "failed: \(error.localizedDescription)"
                 )
             }
         }
@@ -713,9 +706,9 @@ class SettingsManager: ObservableObject {
         do {
             let data = try JSONEncoder().encode(settingsToSave)
             try data.write(to: settingsURL, options: .atomic)
-            NSLog("SettingsManager: Settings saved")
+            GalaxyLog.settings("Settings saved")
         } catch {
-            NSLog("SettingsManager: Failed to save settings: %@", error.localizedDescription)
+            GalaxyLog.settings("Failed to save settings: \(error.localizedDescription)")
         }
     }
 
@@ -748,9 +741,8 @@ class SettingsManager: ObservableObject {
                     )
                 return granted
             } catch {
-                NSLog(
-                    "SettingsManager: Authorization request failed: %@",
-                    error.localizedDescription
+                GalaxyLog.settings(
+                    "Authorization request failed: \(error.localizedDescription)"
                 )
                 return false
             }
@@ -787,10 +779,9 @@ class SettingsManager: ObservableObject {
                 )
                 audioPlayer?.play()
             } catch {
-                NSLog(
-                    "SettingsManager: Failed to play"
-                    + " sound: %@",
-                    error.localizedDescription
+                GalaxyLog.settings(
+                    "Failed to play"
+                    + " sound: \(error.localizedDescription)"
                 )
                 NSSound.beep()  // Fallback
             }

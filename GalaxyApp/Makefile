@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse smoke-release canary check
+.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse smoke-release canary lint-log check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -113,6 +113,12 @@ smoke-release: generate
 canary:
 	scripts/canary.sh $(DERIVED_DATA)/canary
 
+# No NSLog, print or GalaxyLog.dbg in the app's sources, and the lint's own
+# test first.
+lint-log:
+	scripts/test-lint-log.sh
+	scripts/lint-log.sh
+
 # The pre-commit gate: everything that can fail without launching the app.
 #
 # The keystroke *matcher* is still not checked here, and must not be: both
@@ -120,7 +126,7 @@ canary:
 # are asserted against a single fixture in a single process by `swift test`
 # there. What `smoke` checks is this app's own ⌘/ catalog and the availability
 # gates it restates from MainMenu, which nothing outside this repo can see.
-check: build smoke
+check: lint-log build smoke
 
 clean:
 	xcodebuild -scheme GalaxyApp -derivedDataPath $(DERIVED_DATA) clean

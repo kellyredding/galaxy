@@ -867,10 +867,9 @@ class Session: Identifiable, ObservableObject {
             frame: NSRect(x: 0, y: 0, width: 800, height: 600)
         )
         configureTerminal()
-        NSLog(
-            "Session[%@]: Created terminal backend on demand "
-            + "(engine=%@)",
-            sessionRef, self.engine.rawValue
+        GalaxyLog.session(
+            "\(sessionRef): created terminal backend on demand "
+            + "(engine=\(self.engine.rawValue))"
         )
     }
 
@@ -909,7 +908,7 @@ class Session: Identifiable, ObservableObject {
         // cancellables are unaffected.
         terminalCancellables.removeAll()
 
-        NSLog("Session[%@]: Released terminal backend", sessionRef)
+        GalaxyLog.session("\(sessionRef): released terminal backend")
     }
 
     /// The zoom window this session's terminal obeys.
@@ -1830,7 +1829,7 @@ class Session: Identifiable, ObservableObject {
         // Start process directly (not via shell) so the backend can
         // properly monitor it. No backend means nothing to start.
         guard backend != nil else {
-            NSLog("Session: Cannot start process - no backend")
+            GalaxyLog.session("Cannot start process - no backend")
             return
         }
 
@@ -1879,11 +1878,16 @@ class Session: Identifiable, ObservableObject {
             if resume {
                 args.append("--resume")
                 args.append(claudeSessionId)
-                NSLog("Session: Resuming persona '%@' session %@ in %@", persona, claudeSessionId, workingDirectory)
+                GalaxyLog.session(
+                    "Resuming persona '\(persona)' session \(claudeSessionId)"
+                    + " in \(workingDirectory)"
+                )
             } else {
                 args.append("--session-id")
                 args.append(claudeSessionId)
-                NSLog("Session: Starting persona '%@' session with ID %@", persona, claudeSessionId)
+                GalaxyLog.session(
+                    "Starting persona '\(persona)' session with ID \(claudeSessionId)"
+                )
             }
 
             if isVibe {
@@ -1896,11 +1900,13 @@ class Session: Identifiable, ObservableObject {
             if resume {
                 args.append("--resume")
                 args.append(claudeSessionId)
-                NSLog("Session: Resuming Claude session %@ in %@", claudeSessionId, workingDirectory)
+                GalaxyLog.session(
+                    "Resuming Claude session \(claudeSessionId) in \(workingDirectory)"
+                )
             } else {
                 args.append("--session-id")
                 args.append(claudeSessionId)
-                NSLog("Session: Starting new Claude session with ID %@", claudeSessionId)
+                GalaxyLog.session("Starting new Claude session with ID \(claudeSessionId)")
             }
 
             if isVibe {
@@ -1936,7 +1942,7 @@ class Session: Identifiable, ObservableObject {
                     // and now (effectively impossible mid-start). Undo the
                     // optimistic running state rather than leave a phantom.
                     self.isRunning = false
-                    NSLog("Session: backend released before spawn for %@", self.sessionRef)
+                    GalaxyLog.session("backend released before spawn for \(self.sessionRef)")
                     return
                 }
                 backend.startProcess(
@@ -1946,7 +1952,9 @@ class Session: Identifiable, ObservableObject {
                     execName: execName,
                     currentDirectory: self.workingDirectory
                 )
-                NSLog("Session: Started process for %@ in %@", self.sessionRef, self.workingDirectory)
+                GalaxyLog.session(
+                    "Started process for \(self.sessionRef) in \(self.workingDirectory)"
+                )
             }
         }
     }
@@ -2127,7 +2135,7 @@ class Session: Identifiable, ObservableObject {
     /// within bounded grace periods.
     func terminateProcess() {
         guard let backend = backend else {
-            NSLog("Session: Cannot terminate - no backend")
+            GalaxyLog.session("Cannot terminate - no backend")
             return
         }
         backend.terminateProcess(signal: SIGHUP)

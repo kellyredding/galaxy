@@ -301,12 +301,10 @@ class SessionManager: ObservableObject {
             }
             // Restore closed session archive
             closedSessions = persisted.closedSessions
-            NSLog(
-                "SessionManager: Restored %d item(s) (%d session(s), %d marker(s)) and %d closed session(s) from disk",
-                sidebarItems.count,
-                sessions.count,
-                markers.count,
-                closedSessions.count
+            GalaxyLog.session(
+                "Restored \(sidebarItems.count) item(s)"
+                + " (\(sessions.count) session(s), \(markers.count) marker(s))"
+                + " and \(closedSessions.count) closed session(s) from disk"
             )
         }
 
@@ -453,7 +451,7 @@ class SessionManager: ObservableObject {
     }
 
     func handleSessionExited(sessionId: UUID) {
-        NSLog("SessionManager: handleSessionExited called for %@", sessionId.uuidString)
+        GalaxyLog.session("handleSessionExited called for \(sessionId.uuidString)")
 
         // Update menu state and persist
         DispatchQueue.main.async {
@@ -500,7 +498,7 @@ class SessionManager: ObservableObject {
             }
         }
 
-        NSLog("SessionManager: Session marked as exited, keeping in sidebar")
+        GalaxyLog.session("Session marked as exited, keeping in sidebar")
     }
 
     // MARK: - Stop Warning Reasons
@@ -765,16 +763,16 @@ class SessionManager: ObservableObject {
     /// owner, recorded on a driven session so its driver can tell the two apart.
     func stopSession(sessionId: UUID, initiatedBy: String = "user") {
         guard let session = sessions.first(where: { $0.id == sessionId }) else {
-            NSLog("SessionManager: Cannot stop - session not found")
+            GalaxyLog.session("Cannot stop - session not found")
             return
         }
 
         guard !session.hasExited else {
-            NSLog("SessionManager: Cannot stop - session already stopped")
+            GalaxyLog.session("Cannot stop - session already stopped")
             return
         }
 
-        NSLog("SessionManager: Stopping session %@", session.sessionRef)
+        GalaxyLog.session("Stopping session \(session.sessionRef)")
 
         if session.isDriven, let ledgerSessionId = session.ledgerSessionId {
             TimelineService.record(
@@ -802,12 +800,12 @@ class SessionManager: ObservableObject {
 
     func resumeSession(sessionId: UUID) {
         guard let session = sessions.first(where: { $0.id == sessionId }) else {
-            NSLog("SessionManager: Cannot resume - session not found")
+            GalaxyLog.session("Cannot resume - session not found")
             return
         }
 
         guard session.hasExited else {
-            NSLog("SessionManager: Cannot resume - session is still running")
+            GalaxyLog.session("Cannot resume - session is still running")
             return
         }
 
@@ -899,9 +897,11 @@ class SessionManager: ObservableObject {
         let canResume = claudeSessionExists(sessionId: session.claudeSessionId, workingDirectory: session.workingDirectory)
 
         if canResume {
-            NSLog("SessionManager: Resuming session %@ (found in Claude storage)", session.sessionRef)
+            GalaxyLog.session("Resuming session \(session.sessionRef) (found in Claude storage)")
         } else {
-            NSLog("SessionManager: Session %@ not found in Claude storage, starting fresh", session.sessionRef)
+            GalaxyLog.session(
+                "Session \(session.sessionRef) not found in Claude storage, starting fresh"
+            )
         }
 
         // Save outgoing session's view state and switch to terminal
@@ -1551,7 +1551,10 @@ class SessionManager: ObservableObject {
         let sessionFile = claudeDir.appendingPathComponent("\(sessionId).jsonl")
         let exists = FileManager.default.fileExists(atPath: sessionFile.path)
 
-        NSLog("SessionManager: Session file %@.jsonl %@ at %@", sessionId, exists ? "found" : "not found", claudeDir.path)
+        GalaxyLog.session(
+            "Session file \(sessionId).jsonl \(exists ? "found" : "not found")"
+            + " at \(claudeDir.path)"
+        )
         return exists
     }
 
@@ -1697,7 +1700,7 @@ class SessionManager: ObservableObject {
             $0.session?.id == sessionId
         }) else { return }
 
-        NSLog("SessionManager: closeSession called for session %@", sessionId.uuidString)
+        GalaxyLog.session("closeSession called for session \(sessionId.uuidString)")
 
         // Straight to the watchers rather than back through the timeline: the
         // recorded event returns after the session has left the sidebar, when
@@ -1785,7 +1788,7 @@ class SessionManager: ObservableObject {
             }
         }
 
-        NSLog("SessionManager: Session removed, remaining count: %d", sessions.count)
+        GalaxyLog.session("Session removed, remaining count: \(sessions.count)")
     }
 
     /// Present a confirmation dialog and dismiss the session if confirmed.
@@ -1795,7 +1798,7 @@ class SessionManager: ObservableObject {
 
         // Only allow dismissal of stopped sessions
         guard session.hasExited else {
-            NSLog("SessionManager: Cannot dismiss — session is still running")
+            GalaxyLog.session("Cannot dismiss — session is still running")
             return
         }
 
@@ -1854,11 +1857,9 @@ class SessionManager: ObservableObject {
 
         SessionPersistence.shared.markDirty()
 
-        NSLog(
-            "SessionManager: Restored session %@ (%@), closed sessions remaining: %d",
-            session.sessionRef,
-            session.displayName,
-            closedSessions.count
+        GalaxyLog.session(
+            "Restored session \(session.sessionRef) (\(session.displayName)),"
+            + " closed sessions remaining: \(closedSessions.count)"
         )
     }
 

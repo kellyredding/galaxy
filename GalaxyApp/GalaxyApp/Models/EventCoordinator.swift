@@ -283,8 +283,7 @@ final class EventCoordinator {
             if loggedUnmatchedSessions.insert(
                 envelope.ledgerSessionId
             ).inserted {
-                GalaxyLog.dbg(
-                    "route",
+                GalaxyLog.route(
                     "no app session for"
                     + " ledger_session_id=\(envelope.ledgerSessionId)"
                     + " (first miss; event=\(envelope.event),"
@@ -1065,8 +1064,7 @@ final class EventCoordinator {
             return "\(s.sessionRef)=idle"
         }
 
-        GalaxyLog.dbg(
-            "heartbeat",
+        GalaxyLog.heartbeat(
             "\(running.count) running:"
             + " \(parts.joined(separator: ", "))"
         )

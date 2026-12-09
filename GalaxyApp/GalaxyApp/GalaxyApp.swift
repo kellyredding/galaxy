@@ -17,7 +17,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // too early" — both of which look identical from the outside.
         GalacticLog.sink = GalacticLog.Sink(
             submit: { GalaxyLog.submit($0) },
-            debug: { GalaxyLog.dbg($0, $1) }
+            debug: { GalaxyLog.galactic($0, $1) }
         )
 
         // The find bar scales with the chrome-font setting like the rest of
@@ -142,7 +142,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // at launch instead.
         if let menu = NSApp.mainMenu {
             MenuKeyEquivalentAudit.report(menu) {
-                GalaxyLog.dbg("menu-audit", $0)
+                GalaxyLog.menuAudit($0)
             }
         }
 
@@ -287,7 +287,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Badge starts at nil (no sessions have unread state on fresh launch)
         NSApp.dockTile.badgeLabel = nil
 
-        NSLog("AppDelegate: Application launched")
+        GalaxyLog.app("Application launched")
     }
 
     func applicationShouldTerminate(
@@ -370,7 +370,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        NSLog("AppDelegate: Application will terminate")
+        GalaxyLog.app("Application will terminate")
         NSApp.dockTile.badgeLabel = nil
         // Every debounced store, or the ones left out lose up to their cap.
         // Adding a store means adding it here too — the omission is silent,

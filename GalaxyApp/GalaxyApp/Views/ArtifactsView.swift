@@ -1591,10 +1591,9 @@ struct ArtifactsView: View {
                 await MainActor.run {
                     isLoadingContent = false
                 }
-                NSLog(
-                    "ArtifactsView: openReader "
-                    + "error: %@",
-                    error.localizedDescription
+                GalaxyLog.artifacts(
+                    "openReader "
+                    + "error: \(error.localizedDescription)"
                 )
             }
         }
@@ -1723,8 +1722,7 @@ struct ArtifactsView: View {
             )
             return
         case .open, .missing:
-            GalaxyLog.dbg(
-                "artifacts",
+            GalaxyLog.artifacts(
                 "external open failed for #\(artifact.number) "
                     + "(\(artifact.originalFilename)): \(choice)"
             )
@@ -2113,10 +2111,9 @@ struct ArtifactsView: View {
                         recountPending(openAnnotations)
                     }
                 } catch {
-                    NSLog(
-                        "ArtifactsView: delete "
-                        + "annotation error: %@",
-                        error.localizedDescription
+                    GalaxyLog.artifacts(
+                        "delete "
+                        + "annotation error: \(error.localizedDescription)"
                     )
                 }
             }
@@ -2283,10 +2280,9 @@ struct ArtifactsView: View {
                     )
                 }
             } catch {
-                NSLog(
-                    "ArtifactsView: create "
-                    + "annotation error: %@",
-                    error.localizedDescription
+                GalaxyLog.artifacts(
+                    "create "
+                    + "annotation error: \(error.localizedDescription)"
                 )
             }
         }
@@ -2338,10 +2334,9 @@ struct ArtifactsView: View {
                     )
                 }
             } catch {
-                NSLog(
-                    "ArtifactsView: update "
-                    + "annotation error: %@",
-                    error.localizedDescription
+                GalaxyLog.artifacts(
+                    "update "
+                    + "annotation error: \(error.localizedDescription)"
                 )
             }
         }
@@ -2438,10 +2433,9 @@ struct ArtifactsView: View {
                     setPendingCount(pending)
                 }
             } catch {
-                NSLog(
-                    "ArtifactsView: checkReviewButton "
-                    + "error: %@",
-                    error.localizedDescription
+                GalaxyLog.artifacts(
+                    "checkReviewButton "
+                    + "error: \(error.localizedDescription)"
                 )
             }
         }
@@ -2476,8 +2470,8 @@ struct ArtifactsView: View {
                     )
                 }
                 guard dirExists else {
-                    NSLog(
-                        "ArtifactsView: submitReview "
+                    GalaxyLog.artifacts(
+                        "submitReview "
                         + "aborted — working directory "
                         + "gone"
                     )
@@ -2548,10 +2542,9 @@ struct ArtifactsView: View {
                 await MainActor.run {
                     recountPending(openAnnotations)
                 }
-                NSLog(
-                    "ArtifactsView: submitReview "
-                    + "error: %@",
-                    error.localizedDescription
+                GalaxyLog.artifacts(
+                    "submitReview "
+                    + "error: \(error.localizedDescription)"
                 )
             }
         }
@@ -2642,10 +2635,9 @@ struct ArtifactsView: View {
                 )
             }
         } catch {
-            NSLog(
-                "ArtifactsView: refresh annotations "
-                + "error: %@",
-                error.localizedDescription
+            GalaxyLog.artifacts(
+                "refresh annotations "
+                + "error: \(error.localizedDescription)"
             )
         }
     }

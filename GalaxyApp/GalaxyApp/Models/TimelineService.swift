@@ -74,10 +74,9 @@ enum TimelineService {
         guard let jsonData = try? JSONSerialization.data(
             withJSONObject: detailData
         ) else {
-            NSLog(
-                "TimelineService: failed to serialize "
-                + "detail data for %@",
-                eventType
+            GalaxyLog.timeline(
+                "failed to serialize "
+                + "detail data for \(eventType)"
             )
             return
         }
@@ -165,9 +164,8 @@ enum TimelineService {
                     pipe.fileHandleForWriting.closeFile()
                 }
             } catch {
-                NSLog(
-                    "TimelineService: launch failed: %@",
-                    error.localizedDescription
+                GalaxyLog.timeline(
+                    "launch failed: \(error.localizedDescription)"
                 )
                 // Nothing was recorded, so there is nothing left for
                 // the follow-up to arrive ahead of.
@@ -178,9 +176,8 @@ enum TimelineService {
             do {
                 try process.run()
             } catch {
-                NSLog(
-                    "TimelineService: launch failed: %@",
-                    error.localizedDescription
+                GalaxyLog.timeline(
+                    "launch failed: \(error.localizedDescription)"
                 )
                 onExit?()
             }
