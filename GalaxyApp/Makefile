@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-release canary lint-log test-scripts metal-toolchain check
+.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-release canary sweep lint-log test-scripts metal-toolchain check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -122,7 +122,7 @@ SMOKE_RELEASE_PRODUCTS = $(SMOKE_RELEASE_DATA)/Build/Products/Release
 
 # The canary compiles with swiftc into a folder of its own, so it runs while
 # xcodebuild builds; its report prints once both are done.
-smoke-release: generate
+smoke-release: sweep generate
 	@mkdir -p $(DERIVED_DATA)/canary
 	scripts/canary.sh $(DERIVED_DATA)/canary >$(DERIVED_DATA)/canary/report.log 2>&1 & canary=$$!; \
 	status=0; \
@@ -137,15 +137,26 @@ smoke-release: generate
 canary:
 	scripts/canary.sh $(DERIVED_DATA)/canary
 
+# Refuses both shapes the canary reproduces in every Swift file here
+# (Lint/rules), after the rules' own tests. The canary keeps them on purpose.
+sweep:
+	@command -v ast-grep >/dev/null || { \
+	  echo "ast-grep is missing (the sweep's structural rules for Swift). Run:" >&2; \
+	  echo "  brew install ast-grep" >&2; \
+	  exit 1; }
+	ast-grep test --skip-snapshot-tests
+	ast-grep scan
+
 # No NSLog, print or GalaxyLog.dbg in the app's sources.
 lint-log:
 	scripts/lint-log.sh
 
-# What the log lint and the Metal toolchain check refuse and let through, and
-# what the canary calls affected, fixed or broken.
+# What the log lint, the Metal toolchain check and the sweep's ast-grep check
+# refuse and let through, and what the canary calls affected, fixed or broken.
 test-scripts:
 	scripts/test-lint-log.sh
 	scripts/test-metal-toolchain.sh
+	scripts/test-sweep.sh
 	scripts/test-canary.sh
 
 # The pre-commit gate: everything that can fail without launching the app.
@@ -155,7 +166,7 @@ test-scripts:
 # are asserted against a single fixture in a single process by `swift test`
 # there. What `smoke` checks is this app's own ⌘/ catalog and the availability
 # gates it restates from MainMenu, which nothing outside this repo can see.
-check: test-scripts lint-log build smoke
+check: test-scripts lint-log sweep build smoke
 
 clean:
 	xcodebuild -scheme GalaxyApp -derivedDataPath $(DERIVED_DATA) clean

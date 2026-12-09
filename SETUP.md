@@ -23,6 +23,12 @@ installing your changes, and making releases.
   ```bash
   brew install xcodegen
   ```
+- **ast-grep** — the app's check, and the optimized smoke every install runs,
+  refuse Swift written in a shape the optimizer miscompiles
+  (`GalaxyApp/Lint/rules`):
+  ```bash
+  brew install ast-grep
+  ```
 - **Crystal** (`crystal` and `shards`) for the CLI tools, via
   [mise](https://mise.jdx.dev/):
   ```bash

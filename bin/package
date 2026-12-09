@@ -61,7 +61,7 @@ fi
 macos="$(sw_vers -productVersion)"
 (( ${macos%%.*} >= BUILD_MACOS )) || die "building needs macOS $BUILD_MACOS or later (this Mac runs $macos)."
 
-for cmd in git xcodebuild xcodegen crystal shards node tar shasum lipo vtool otool; do
+for cmd in git xcodebuild xcodegen ast-grep crystal shards node tar shasum lipo vtool otool; do
   command -v "$cmd" >/dev/null || die "'$cmd' is not installed. See SETUP.md."
 done
 if [[ "$sign" == "op" ]]; then
