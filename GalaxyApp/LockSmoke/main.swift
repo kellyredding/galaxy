@@ -298,6 +298,108 @@ check("an agent no longer waiting takes its work out of the list") {
         && WaitingAgentsReport.kept(tasks, waiting: []).isEmpty
 }
 
+// MARK: - Waiting agents in the window
+
+let makeCheck = WaitingTask(
+    agentId: "a0cd", taskId: "b1", description: "Wait until make check exits",
+    launchedAt: fixedTime.addingTimeInterval(-840))
+let monitor = WaitingTask(
+    agentId: "a0cd", taskId: "b2", description: "Monitor a-plus-d check",
+    launchedAt: fixedTime.addingTimeInterval(-840))
+let oneWorking = LiveAgents(live: 1, waiting: 0, tasks: [])
+let oneWaiting = LiveAgents(live: 1, waiting: 1, tasks: [makeCheck, monitor])
+let workingAndWaiting = LiveAgents(live: 2, waiting: 1, tasks: [makeCheck, monitor])
+
+check("the green count is working agents only, so a waiting-only session shows none") {
+    oneWorking.working == 1 && oneWaiting.working == 0 && workingAndWaiting.working == 1
+        && LiveAgents(live: 0, waiting: 0, tasks: []).working == 0
+        && LiveAgents(live: 1, waiting: 2, tasks: []).working == 0
+}
+
+check("a waiting task's age reads in minutes, then hours") {
+    [0, 59, 60, 840, 3599, 3600, 3720, -5].map { WaitingAgentsText.age(seconds: $0) }
+        == ["<1m", "<1m", "1m", "14m", "59m", "1h", "1h 2m", "<1m"]
+}
+
+check("a waiting row's line names each task and its age") {
+    let unnamed = WaitingTask(agentId: "a0cd", taskId: "bu39", description: nil, launchedAt: nil)
+    return WaitingAgentsText.rowLine([makeCheck, monitor], now: fixedTime)
+        == "Wait until make check exits, 14m · Monitor a-plus-d check, 14m"
+        && WaitingAgentsText.rowLine([unnamed], now: fixedTime) == "bu39"
+        && WaitingAgentsText.rowLine([], now: fixedTime) == "background tasks"
+}
+
+check("a long task name is clipped, and a long list of names says how many more") {
+    let long = WaitingTask(
+        agentId: "a", taskId: "t", description: String(repeating: "x", count: 100), launchedAt: nil)
+    return WaitingAgentsText.label(long).count == 60 && WaitingAgentsText.label(long).hasSuffix("…")
+        && WaitingAgentsText.nameList(["a", "b", "c"]) == "a, b, c"
+        && WaitingAgentsText.nameList(["a", "b", "c", "d", "e"]) == "a, b, c, and 2 more"
+}
+
+check("the sidebar hover says whether anything is working, then what waits") {
+    oneWaiting.hoverHeader == "No agents working. 1 waiting on:"
+        && workingAndWaiting.hoverHeader == "1 agent working. 1 waiting on:"
+        && LiveAgents(live: 1, waiting: 1, tasks: []).hoverHeader
+            == "No agents working. 1 waiting on background tasks."
+}
+
+check("the collapsed hover's line names the tasks beside the oldest one's age") {
+    let older = WaitingTask(
+        agentId: "b", taskId: "b3", description: "Poll CI",
+        launchedAt: fixedTime.addingTimeInterval(-7200))
+    let two = LiveAgents(live: 2, waiting: 2, tasks: [makeCheck, older])
+    return oneWaiting.collapsedLine == "Waiting: Wait until make check exits, Monitor a-plus-d check"
+        && oneWaiting.oldestAge(now: fixedTime) == "14m"
+        && two.collapsedLine == "2 waiting: Wait until make check exits, Poll CI"
+        && two.oldestAge(now: fixedTime) == "2h"
+        && LiveAgents(live: 1, waiting: 1, tasks: []).collapsedLine
+            == "Waiting on background tasks"
+}
+
+check("waiting tasks group by agent in the order agents first appear") {
+    let other = WaitingTask(agentId: "b", taskId: "b9", description: nil, launchedAt: nil)
+    let groups = LiveAgents(live: 2, waiting: 2, tasks: [makeCheck, other, monitor]).tasksByAgent
+    return groups.map(\.agentId) == ["a0cd", "b"]
+        && groups[0].tasks.map(\.taskId) == ["b1", "b2"]
+}
+
+check("Stop names running agents as today") {
+    oneWorking.stopMessage == "Stop session with running agents?"
+        && oneWorking.stopDetail == "1 running agent will be terminated."
+}
+
+let waitingSentence: String =
+    "1 agent finished but is waiting on 2 background tasks"
+    + " (Wait until make check exits, Monitor a-plus-d check). They will be killed."
+
+check("Stop names a waiting agent apart, with the tasks a stop would kill") {
+    oneWaiting.stopMessage == "Stop session with an agent waiting on background tasks?"
+        && oneWaiting.stopDetail == waitingSentence
+}
+
+check("Stop with one working and one waiting says both, as running") {
+    workingAndWaiting.stopMessage == "Stop session with running agents?"
+        && workingAndWaiting.stopDetail
+            == "1 running agent will be terminated. " + waitingSentence
+}
+
+check("Stop with waiting agents whose tasks are not known yet still says they die") {
+    let agents = LiveAgents(live: 2, waiting: 2, tasks: [])
+    return agents.stopMessage == "Stop session with agents waiting on background tasks?"
+        && agents.stopDetail
+            == "2 agents finished but are waiting on background tasks. They will be killed."
+}
+
+check("Quit's line for a session says running and waiting apart") {
+    oneWorking.quitLine == "1 agent running"
+        && LiveAgents(live: 2, waiting: 0, tasks: []).quitLine == "2 agents running"
+        && oneWaiting.quitLine == "1 agent waiting on 2 background tasks"
+        && workingAndWaiting.quitLine == "1 agent running, 1 waiting on 2 background tasks"
+        && LiveAgents(live: 1, waiting: 1, tasks: []).quitLine
+            == "1 agent waiting on background tasks"
+}
+
 // MARK: - Session links
 
 check("a session link names the session, whatever the id's case") {

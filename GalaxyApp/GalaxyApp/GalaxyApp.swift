@@ -327,9 +327,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 case .inTurn:
                     reasonText =
                         "Claude is responding"
-                case .runningAgents(let count):
-                    reasonText =
-                        "\(count) agent(s) running"
+                case .liveAgents(let agents):
+                    reasonText = agents.quitLine
                 }
                 return "• \(session.displayName): "
                     + reasonText

@@ -67,14 +67,18 @@ class TooltipPanel {
     private var panel: NSPanel?
     private var hostingView: NSHostingView<AnyView>?
     private var windowObservers: [NSObjectProtocol] = []
+    private var generation = 0
 
+    /// Returns which showing this is, for `hide(ifShowing:)`.
+    @discardableResult
     func show<Content: View>(
         content: Content,
         rowScreenFrame: NSRect,
         preferredSide: SidebarPosition,
         in window: NSWindow
-    ) {
+    ) -> Int {
         hide()
+        generation += 1
 
         let hosting = NSHostingView(
             rootView: AnyView(content)
@@ -164,6 +168,18 @@ class TooltipPanel {
             }
             windowObservers.append(token)
         }
+        return generation
+    }
+
+    /// Hide only the given showing: the next row's hover can begin before the
+    /// last one's ends.
+    func hide(ifShowing shown: Int) {
+        guard isShowing(shown) else { return }
+        hide()
+    }
+
+    func isShowing(_ shown: Int) -> Bool {
+        shown == generation && panel != nil
     }
 
     func hide() {
@@ -272,6 +288,8 @@ struct CollapsedSessionRow: View {
 
     @Environment(\.chromeFontSize) private var chromeFontSize
     @State private var frameAnchor = RowFrameAnchor()
+    /// The tooltip panel's showing this row put up, if it is still this row's.
+    @State private var tooltip: Int?
 
     /// Match expanded SessionRow height
     private var rowHeight: CGFloat {
@@ -307,7 +325,7 @@ struct CollapsedSessionRow: View {
             SessionStatusDot(session: session)
                 .overlay(alignment: .topTrailing) {
                     AgentCountSuperscript(
-                        count: session.runningAgentCount
+                        count: session.workingAgentCount
                     )
                 }
         }
@@ -329,11 +347,17 @@ struct CollapsedSessionRow: View {
             if hovering {
                 showTooltip()
             } else {
-                TooltipPanel.shared.hide()
+                hideTooltip()
+            }
+        }
+        // The waiting line comes and goes, and the panel is sized once.
+        .onChange(of: session.liveAgents) {
+            if let shown = tooltip, TooltipPanel.shared.isShowing(shown) {
+                showTooltip()
             }
         }
         .onDisappear {
-            TooltipPanel.shared.hide()
+            hideTooltip()
         }
         .animation(.easeInOut(duration: 0.08), value: session.visualBellActive)
         .attentionAutoClear(
@@ -356,12 +380,18 @@ struct CollapsedSessionRow: View {
             statusInfo: statusInfo
         )
 
-        TooltipPanel.shared.show(
+        tooltip = TooltipPanel.shared.show(
             content: tooltipContent,
             rowScreenFrame: rowScreenFrame,
             preferredSide: sidebarPosition,
             in: window
         )
+    }
+
+    private func hideTooltip() {
+        guard let shown = tooltip else { return }
+        tooltip = nil
+        TooltipPanel.shared.hide(ifShowing: shown)
     }
 }
 
@@ -369,7 +399,8 @@ struct CollapsedSessionRow: View {
 
 /// Rich tooltip content shown in a floating panel on hover.
 /// Renders the same 3-line content as an expanded SessionRow:
-/// session name, persona, CWD + git status.
+/// session name, persona, CWD + git status; and while an agent
+/// waits, what it waits on.
 struct CollapsedRowTooltip: View {
     @ObservedObject var session: Session
     let isSelected: Bool
@@ -421,6 +452,15 @@ struct CollapsedRowTooltip: View {
             buildCwdLine()
                 .lineLimit(1)
                 .frame(height: fontSize.tinyLineHeight)
+
+            // The dot's count leaves waiting agents out, so they show here.
+            if session.waitingAgentCount > 0 {
+                WaitingAgentsCollapsedLine(
+                    agents: session.liveAgents,
+                    size: fontSize.caption,
+                    ageSize: fontSize.tiny
+                )
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

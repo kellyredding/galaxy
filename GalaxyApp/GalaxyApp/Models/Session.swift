@@ -223,21 +223,30 @@ class Session: Identifiable, ObservableObject {
     }
 
     /// Of `runningAgentCount`, the agents whose turn ended with background work
-    /// they launched still open, and that work. Unpublished: only `galaxy
-    /// session` reports them, and nothing on screen should redraw for them.
-    private(set) var waitingAgentCount = 0
-    private(set) var waitingOn: [WaitingTask] = []
+    /// they launched still open, and that work. Guarded like the count: reconcile
+    /// reports the same list every minute.
+    @Published private(set) var waitingAgentCount = 0
+    @Published private(set) var waitingOn: [WaitingTask] = []
 
     /// Replace both with what reconcile just reported.
     func setWaitingAgents(count: Int, on tasks: [WaitingTask]) {
-        waitingAgentCount = max(0, count)
-        waitingOn = tasks
+        let next = max(0, count)
+        if next != waitingAgentCount { waitingAgentCount = next }
+        if tasks != waitingOn { waitingOn = tasks }
     }
 
     /// From the agents list, which names the waiting agents but not their work.
     func setWaitingAgents(_ agentIds: Set<String>) {
-        waitingAgentCount = agentIds.count
-        waitingOn = WaitingAgentsReport.kept(waitingOn, waiting: agentIds)
+        setWaitingAgents(
+            count: agentIds.count,
+            on: WaitingAgentsReport.kept(waitingOn, waiting: agentIds))
+    }
+
+    /// What the green count shows: live agents that are not waiting.
+    var workingAgentCount: Int { liveAgents.working }
+
+    var liveAgents: LiveAgents {
+        LiveAgents(live: runningAgentCount, waiting: waitingAgentCount, tasks: waitingOn)
     }
 
     /// When the current turn started (startTurn called).

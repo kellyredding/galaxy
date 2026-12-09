@@ -369,64 +369,13 @@ struct AgentsView: View {
             model.focusedId = agent.id
             selectedAgent = agent
         }) {
-            HStack(spacing: 0) {
-                Text(agent.agentType)
-                    .chromeFont(
-                        size: fontSize.caption2
-                    )
-                    .lineLimit(1)
-                    .frame(
-                        width: 120,
-                        alignment: .leading
-                    )
-
-                Text(agent.displayStartedAt)
-                    .chromeFont(
-                        size: fontSize.caption2
-                    )
-                    .lineLimit(1)
-                    .frame(
-                        width: 130,
-                        alignment: .leading
-                    )
-
-                Text(agent.displayDuration)
-                    .chromeFontMono(
-                        size: fontSize.caption2
-                    )
-                    .frame(
-                        width: 80,
-                        alignment: .trailing
-                    )
-
-                Text(
-                    agent.description
-                        ?? agent.agentId
-                )
-                .chromeFont(
-                    size: fontSize.caption2
-                )
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(
-                    maxWidth: .infinity,
-                    alignment: .leading
-                )
-                .padding(.leading, 8)
-
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(agent.statusColor)
-                        .frame(width: 6, height: 6)
-                    Text(agent.statusLabel)
-                        .chromeFont(
-                            size: fontSize.caption2
-                        )
+            VStack(alignment: .leading, spacing: 2) {
+                agentColumns(agent)
+                if agent.status == "waiting" {
+                    waitingLine(agent)
+                        // Under Description, past Type, Started and Duration.
+                        .padding(.leading, 120 + 130 + 80 + 8)
                 }
-                .frame(
-                    width: 90,
-                    alignment: .trailing
-                )
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -440,6 +389,113 @@ struct AgentsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func agentColumns(_ agent: AgentRun) -> some View {
+        HStack(spacing: 0) {
+            Text(agent.agentType)
+                .chromeFont(
+                    size: fontSize.caption2
+                )
+                .lineLimit(1)
+                .frame(
+                    width: 120,
+                    alignment: .leading
+                )
+
+            Text(agent.displayStartedAt)
+                .chromeFont(
+                    size: fontSize.caption2
+                )
+                .lineLimit(1)
+                .frame(
+                    width: 130,
+                    alignment: .leading
+                )
+
+            Text(agent.displayDuration)
+                .chromeFontMono(
+                    size: fontSize.caption2
+                )
+                .frame(
+                    width: 80,
+                    alignment: .trailing
+                )
+
+            Text(
+                agent.description
+                    ?? agent.agentId
+            )
+            .chromeFont(
+                size: fontSize.caption2
+            )
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(
+                maxWidth: .infinity,
+                alignment: .leading
+            )
+            .padding(.leading, 8)
+
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(agent.statusColor)
+                    .frame(width: 6, height: 6)
+                Text(agent.statusLabel)
+                    .chromeFont(
+                        size: fontSize.caption2
+                    )
+            }
+            .frame(
+                width: 90,
+                alignment: .trailing
+            )
+        }
+    }
+
+    /// Readable on both backgrounds, as the sidebar's path colour is.
+    private var waitingLabelColor: Color {
+        colorScheme == .dark ? .yellow : Color(red: 0.75, green: 0.5, blue: 0.0)
+    }
+
+    /// What a waiting agent's leftover tasks are, aged, under its row. Redrawn
+    /// each minute, since nothing else redraws the list while an agent waits.
+    private func waitingLine(_ agent: AgentRun) -> some View {
+        let tasks = session.waitingOn.filter { $0.agentId == agent.agentId }
+        return SwiftUI.TimelineView(.everyMinute) { context in
+            (Text("Waiting on: ")
+                .fontWeight(.semibold)
+                .foregroundColor(waitingLabelColor)
+                + Text(WaitingAgentsText.rowLine(tasks, now: context.date))
+                .foregroundColor(.secondary))
+                .chromeFont(size: fontSize.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The detail view's list of a waiting agent's leftover tasks.
+    private func waitingSection(_ agent: AgentRun) -> some View {
+        let tasks = session.waitingOn.filter { $0.agentId == agent.agentId }
+        return detailSection("Waiting on") {
+            SwiftUI.TimelineView(.everyMinute) { context in
+                VStack(alignment: .leading, spacing: 4) {
+                    if tasks.isEmpty {
+                        Text("Background tasks it launched (named within a minute)")
+                            .chromeFont(size: fontSize.caption)
+                    }
+                    ForEach(tasks, id: \.taskId) { task in
+                        WaitingTaskLine(
+                            task: task, now: context.date,
+                            size: fontSize.caption, ageSize: fontSize.caption)
+                    }
+                    Text("Stopping the session or restarting Galaxy kills these.")
+                        .chromeFont(size: fontSize.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
     }
 
     private func sortableHeader(
@@ -639,6 +695,10 @@ struct AgentsView: View {
                         )
                     }
                 }
+            }
+
+            if agent.status == "waiting" {
+                waitingSection(agent)
             }
 
             // Prompt
@@ -1140,14 +1200,14 @@ struct AgentsView: View {
 
 // MARK: - Agent Running Badge
 
-/// Small green badge showing running agent count.
-/// Observes session.runningAgentCount.
+/// Small green badge showing the working agent count, waiting ones left out.
 struct AgentRunningBadge: View {
     @ObservedObject var session: Session
 
     var body: some View {
-        if session.runningAgentCount > 0 {
-            Text("\(session.runningAgentCount)")
+        let working = session.workingAgentCount
+        if working > 0 {
+            Text("\(working)")
                 .font(
                     .system(
                         size: 12,

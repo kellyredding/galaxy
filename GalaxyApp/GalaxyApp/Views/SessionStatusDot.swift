@@ -66,8 +66,8 @@ struct SessionStatusDot: View {
     }
 }
 
-/// Lightweight superscript showing the running agent count.
-/// Accepts a plain Int so it doesn't carry an @ObservedObject —
+/// Lightweight superscript showing the working agent count, waiting ones left
+/// out. Accepts a plain Int so it doesn't carry an @ObservedObject —
 /// the parent view is responsible for observing session state.
 struct AgentCountSuperscript: View {
     let count: Int

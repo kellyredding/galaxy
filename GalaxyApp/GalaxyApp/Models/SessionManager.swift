@@ -505,7 +505,7 @@ class SessionManager: ObservableObject {
     // MARK: - Stop Warning Reasons
 
     /// Reasons a session might need confirmation before stopping.
-    /// Priority order: unsavedScrollback > inTurn > runningAgents.
+    /// Priority order: unsavedScrollback > inTurn > liveAgents.
     enum StopWarningReason {
         case unsavedScrollback
         /// Messages queued for this session that have not gone yet.
@@ -517,7 +517,8 @@ class SessionManager: ObservableObject {
         /// naming something unrecoverable.
         case undeliveredInbox(count: Int)
         case inTurn
-        case runningAgents(count: Int)
+        /// Waiting agents count too: stopping kills the tasks they wait on.
+        case liveAgents(LiveAgents)
 
         var message: String {
             switch self {
@@ -530,9 +531,8 @@ class SessionManager: ObservableObject {
             case .inTurn:
                 return "Stop session while Claude "
                     + "is responding?"
-            case .runningAgents:
-                return "Stop session with running "
-                    + "agents?"
+            case .liveAgents(let agents):
+                return agents.stopMessage
             }
         }
 
@@ -548,10 +548,8 @@ class SessionManager: ObservableObject {
             case .inTurn:
                 return "Claude's current response "
                     + "will be interrupted."
-            case .runningAgents(let count):
-                return "\(count) background "
-                    + "agent(s) will be "
-                    + "terminated."
+            case .liveAgents(let agents):
+                return agents.stopDetail
             }
         }
     }
@@ -569,7 +567,7 @@ class SessionManager: ObservableObject {
         }
 
         let inTurn = session.isInTurn
-        let agentCount = session.runningAgentCount
+        let agents = session.liveAgents
         let queued = session.inbox.entries.count
 
         // Stop-session only consults the SESSION pane's
@@ -587,10 +585,8 @@ class SessionManager: ObservableObject {
                 )
             } else if inTurn {
                 completion(.inTurn)
-            } else if agentCount > 0 {
-                completion(
-                    .runningAgents(count: agentCount)
-                )
+            } else if agents.live > 0 {
+                completion(.liveAgents(agents))
             } else {
                 completion(nil)
             }
@@ -676,17 +672,10 @@ class SessionManager: ObservableObject {
                             (session, .inTurn)
                         )
                         lock.unlock()
-                    } else if session.runningAgentCount
-                        > 0 {
+                    } else if session.runningAgentCount > 0 {
                         lock.lock()
                         warnings.append(
-                            (
-                                session,
-                                .runningAgents(
-                                    count: session
-                                        .runningAgentCount
-                                )
-                            )
+                            (session, .liveAgents(session.liveAgents))
                         )
                         lock.unlock()
                     }

@@ -283,6 +283,9 @@ struct SessionRow: View {
     @Environment(\.chromeFontSize) private var chromeFontSize
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
+    @State private var frameAnchor = RowFrameAnchor()
+    /// The tooltip panel's showing this row put up, if it is still this row's.
+    @State private var waitingTooltip: Int?
     @State private var isEditingName = false
     @State private var editingNameText = ""
 
@@ -329,7 +332,7 @@ struct SessionRow: View {
             SessionStatusDot(session: session)
                 .overlay(alignment: .topTrailing) {
                     AgentCountSuperscript(
-                        count: session.runningAgentCount
+                        count: session.workingAgentCount
                     )
                 }
 
@@ -451,6 +454,7 @@ struct SessionRow: View {
                 }
             }
         )
+        .background(FrameAnchorView(anchor: frameAnchor))
         // Force dark colorScheme on selected row so accent background + bright
         // colors render consistently regardless of app theme.
         .environment(\.colorScheme, isSelected ? .dark : colorScheme)
@@ -495,8 +499,18 @@ struct SessionRow: View {
             withAnimation(.easeInOut(duration: 0.15)) {
                 isHovered = hovering
             }
+            updateWaitingTooltip(hovering: hovering)
+        }
+        .onChange(of: session.liveAgents) {
+            updateWaitingTooltip(hovering: isHovered)
+        }
+        .onDisappear {
+            hideWaitingTooltip()
         }
         .onChange(of: isDragging) { oldValue, newValue in
+            if newValue {
+                hideWaitingTooltip()
+            }
             if newValue && !isPlaceholder {
                 // Drag started: clear hover on non-dragged rows
                 isHovered = false
@@ -655,6 +669,34 @@ struct SessionRow: View {
         abbreviated.append(String(parts.last!))
 
         return abbreviated.joined(separator: "/")
+    }
+
+    // MARK: - Waiting Agents Hover
+
+    /// Shown beside the sidebar while the pointer is on a row with a waiting
+    /// agent, and redrawn at its new size whenever the waiting work changes.
+    private func updateWaitingTooltip(hovering: Bool) {
+        guard hovering, !isDragging, !isPlaceholder,
+              session.waitingAgentCount > 0,
+              let window = NSApp.mainWindow ?? NSApp.keyWindow,
+              let rowScreenFrame = frameAnchor.currentScreenFrame()
+        else {
+            hideWaitingTooltip()
+            return
+        }
+        waitingTooltip = TooltipPanel.shared.show(
+            content: WaitingAgentsTooltip(session: session)
+                .environment(\.chromeFontSize, chromeFontSize),
+            rowScreenFrame: rowScreenFrame,
+            preferredSide: SettingsManager.shared.settings.sidebarPosition,
+            in: window
+        )
+    }
+
+    private func hideWaitingTooltip() {
+        guard let shown = waitingTooltip else { return }
+        waitingTooltip = nil
+        TooltipPanel.shared.hide(ifShowing: shown)
     }
 
     // MARK: - Name Editing
