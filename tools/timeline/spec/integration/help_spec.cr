@@ -53,7 +53,7 @@ describe "CLI help and version", tags: "integration" do
   end
 
   it "shows subcommand help with --help flag" do
-    ["record", "list", "show", "message", "update", "delete", "stats", "backup"].each do |cmd|
+    ["record", "list", "conversation", "show", "message", "update", "delete", "stats", "backup"].each do |cmd|
       result = run_binary([cmd, "--help"])
 
       result[:status].should eq(0)

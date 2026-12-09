@@ -182,17 +182,16 @@ describe GalaxyLedger::SkillsManager do
   end
 
   describe "handoff skill content" do
-    it "includes Read Recent Turns as Step 3" do
+    it "reads the recent conversation as Step 3" do
       content = GalaxyLedger::SkillsManager::HANDOFF_SKILL
-      content.should contain("Step 3")
-      content.should contain("Read Recent Turns")
-      content.should contain("galaxy-timeline list")
-      content.should contain("turn:completed")
+      content.should contain("## Step 3 — Read the Recent Conversation")
+      content.should contain("    galaxy-timeline conversation --pid PID\n")
+      content.should_not contain("galaxy-timeline list")
     end
 
     it "instructs agent to continue incomplete work" do
       content = GalaxyLedger::SkillsManager::HANDOFF_SKILL
-      content.should contain("continue that\nwork immediately")
+      content.should contain("continue that work immediately")
     end
 
     it "includes Present the Summary as Step 4" do

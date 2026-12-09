@@ -42,31 +42,28 @@ module GalaxyLedger
     Read them now, silently. Do not narrate each file read to the
     user.
 
-    ## Step 3 — Read Recent Turns
+    ## Step 3 — Read the Recent Conversation
 
-    Run this command to retrieve the last 5 turn events (replace
-    PID with the Ledger PID from the handoff context):
+    Run this command (replace PID with the Ledger PID from the
+    handoff context), unless you already have in this context:
 
-        galaxy-timeline list --pid PID \
-          --event-type turn:completed,turn:failed,turn:abandoned,turn:interrupted \
-          --limit 5 --reverse --json
+        galaxy-timeline conversation --pid PID
 
-    Parse each event's `detail_data` JSON for:
-    - `user_message`: what the user asked
-    - `assistant_response`: what was accomplished (may be absent
-      on failed/abandoned turns)
-    - `follow_up_messages`: mid-turn user messages
+    It prints the latest messages to this session, then the last
+    exchanges in full, then your latest reply. Each message says
+    whose it is: the user's, the owner's when another program
+    drives this session, or another agent's.
 
-    Read each `assistant_response` in full — do not skim or
-    summarize from the first sentence. The critical details are
-    often in the middle or end of the response.
+    Read each reply in full — do not skim or summarize from the
+    first sentence. The critical details are often in the middle
+    or end of the response.
 
     Read the full sequence to understand the narrative arc of
     recent work — what the user was doing, what was accomplished,
-    and where they left off. If work was incomplete or the
-    previous agent left next-step instructions, continue that
-    work immediately. If all work was completed, proceed to the
-    summary.
+    and where they left off. Directions in the earlier messages
+    may still stand. If work was incomplete or the previous agent
+    left next-step instructions, continue that work immediately.
+    If all work was completed, proceed to the summary.
 
     ## Step 4 — Present the Summary
 
@@ -77,7 +74,7 @@ module GalaxyLedger
     Then briefly note:
     - Guideline files restored (count + file paths, not full
       rules)
-    - Any key decisions captured (with importance level)
+    - Any decisions or directions that still stand
     - Session file counts (how many edited/written vs read)
 
     End with a brief confirmation that context has been handed
@@ -93,7 +90,7 @@ module GalaxyLedger
 
     Keep the summary output concise — this is a quick confirmation
     the user can scan in 5 seconds, not a data dump. The file reads
-    in Step 2 and turn queries in Step 3 are silent background
+    in Step 2 and the conversation in Step 3 are silent background
     work, not part of the output.
     SKILL
 

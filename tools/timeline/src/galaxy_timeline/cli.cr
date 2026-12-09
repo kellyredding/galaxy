@@ -42,6 +42,12 @@ module GalaxyTimeline
         else
           handle_message(rest)
         end
+      when "conversation"
+        if rest.includes?("-h") || rest.includes?("--help")
+          show_conversation_help
+        else
+          handle_conversation(rest)
+        end
       when "update"
         if rest.includes?("-h") || rest.includes?("--help")
           show_update_help
@@ -675,6 +681,63 @@ module GalaxyTimeline
     end
 
     # ========================================================
+    # conversation
+    # ========================================================
+
+    private def self.handle_conversation(args : Array(String))
+      selector = nil.as({String, String}?)
+      exchanges = 5
+      messages = 15
+      max_chars = ConversationReport::DEFAULT_MAX
+
+      args.each_slice(2) do |pair|
+        flag = pair[0]
+        unless flag.in?("--pid", "--session", "--ledger-session-id", "--exchanges", "--messages", "--max-chars")
+          STDERR.puts "Error: Unknown option '#{flag}'"
+          STDERR.puts "Run 'galaxy-timeline conversation --help' for usage"
+          exit(1)
+        end
+        value = pair[1]?
+        unless value
+          STDERR.puts "Error: #{flag} requires a value"
+          exit(1)
+        end
+
+        case flag
+        when "--exchanges" then exchanges = whole_number(flag, value)
+        when "--messages"  then messages = whole_number(flag, value)
+        when "--max-chars" then max_chars = whole_number(flag, value)
+        else                    selector = {flag, value}
+        end
+      end
+
+      ledger_session_id =
+        case selector.try(&.[0])
+        when "--pid"               then resolve_pid_to_ledger_session_id(selector.not_nil![1])
+        when "--session"           then resolve_session_to_ledger_session_id(selector.not_nil![1])
+        when "--ledger-session-id" then resolve_ledger_session_id_str(selector.not_nil![1])
+        else
+          STDERR.puts "Error: --pid, --session, or --ledger-session-id is required"
+          exit(1)
+        end
+
+      puts ConversationReport.new(
+        Conversation.read(ledger_session_id, exchanges, messages),
+        exchanges: exchanges,
+        messages: messages,
+        max: max_chars,
+        selector: selector.not_nil!.join(" "),
+      )
+    end
+
+    private def self.whole_number(flag : String, value : String) : Int32
+      number = value.to_i?
+      return number if number && number >= 0
+      STDERR.puts "Error: #{flag} requires a whole number"
+      exit(1)
+    end
+
+    # ========================================================
     # update
     # ========================================================
 
@@ -1173,16 +1236,17 @@ module GalaxyTimeline
         galaxy-timeline <command> [options]
 
       COMMANDS:
-        record    Record a new timeline event
-        marker    Add a timeline marker
-        list      List events for a session
-        show      Show event details by ID
-        message   Print an event's stored message
-        update    Update detail_data on an event
-        delete    Delete an event
-        stats     Get event count (JSON)
-        backup    Manage database backups
-        version   Show version
+        record        Record a new timeline event
+        marker        Add a timeline marker
+        list          List events for a session
+        conversation  Print a session's recent conversation
+        show          Show event details by ID
+        message       Print an event's stored message
+        update        Update detail_data on an event
+        delete        Delete an event
+        stats         Get event count (JSON)
+        backup        Manage database backups
+        version       Show version
 
       Run 'galaxy-timeline <command> --help' for details.
       HELP
@@ -1317,6 +1381,42 @@ module GalaxyTimeline
       prompt that was cut off on its way to the agent.
       Exits non-zero when the event does not exist or
       carries no message.
+      HELP
+    end
+
+    private def self.show_conversation_help
+      puts <<-HELP
+      galaxy-timeline conversation - Print a session's recent
+      conversation
+
+      USAGE:
+        galaxy-timeline conversation [options]
+
+      REQUIRED (one of):
+        --pid PID               Claude Code process ID
+        --session ID            Session identifier
+        --ledger-session-id ID  Direct ledger session ID
+
+      OPTIONS:
+        --exchanges N   Exchanges to print in full (default: 5)
+        --messages N    How many of the latest messages to
+                        include (default: 15)
+        --max-chars N   Longest the output may be (default:
+                        #{ConversationReport::DEFAULT_MAX}; 0 for no limit)
+
+      Prints the last messages to the session, then its last
+      exchanges (what was said and the reply), then the latest
+      reply when no exchange holds it. Background notices and
+      slash commands don't count as messages.
+
+      Each message says whose it is: the user's, the owner's in
+      a session another program drives, or another agent's. A
+      message sent as "Read it with galaxy-timeline message N"
+      is printed itself.
+
+      When it would be too long, the oldest messages are
+      shortened, then left out, then the exchanges are
+      shortened; the last lines say what was cut.
       HELP
     end
 

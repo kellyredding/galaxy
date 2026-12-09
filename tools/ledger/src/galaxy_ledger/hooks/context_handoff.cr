@@ -7,9 +7,6 @@ module GalaxyLedger
     # Stateless — receives all inputs as parameters, outputs result
     # directly to stdout.
     module ContextHandoff
-      # Read-only cap on session files in the manifest
-      READ_ONLY_FILES_CAP = 15
-
       # Runs the full context handoff flow. Called by OnClear and
       # OnCompact with the parsed hook input. Returns the resolved
       # ledger_session_id (used by the caller to publish a
@@ -68,15 +65,14 @@ module GalaxyLedger
           artifact_count: artifact_count,
         )
 
-        context = build_additional_context(
+        context = HandoffText.new(
           claude_pid: claude_pid,
-          ledger_session_id: ledger_session_id,
-          restoration: restoration,
-          files: files,
           cwd: handoff_cwd(session_record),
           git_branch: session_record.try(&.git_branch),
-          artifact_count: artifact_count,
-        )
+          files: files,
+          artifacts: artifact_count > 0 ? query_artifacts_metadata(ledger_session_id) : [] of JSON::Any,
+          restoration: restoration,
+        ).to_s
 
         # Enrich timeline event with full handoff data
         if tl_id = timeline_event_id
@@ -104,229 +100,6 @@ module GalaxyLedger
         session_record : Database::SessionRecord?,
       ) : String?
         Helpers.best_cwd(session_record)
-      end
-
-      private def self.build_additional_context(
-        claude_pid : Int64,
-        ledger_session_id : Int64,
-        restoration : Database::RestorationResult,
-        files : Array(Database::SessionFile),
-        cwd : String? = nil,
-        git_branch : String? = nil,
-        artifact_count : Int32 = 0,
-      ) : String
-        lines = [] of String
-        lines << "## Session Context Handoff"
-        lines << ""
-        lines << "**Ledger PID**: `#{claude_pid}`"
-        if cwd_val = cwd
-          lines << "**Working directory**: `#{Helpers.shorten_home_path(cwd_val)}`" unless cwd_val.empty?
-        end
-        if branch = git_branch
-          lines << "**Git branch**: `#{branch}`" unless branch.empty?
-        end
-        lines << ""
-
-        has_any_data = restoration.total_count > 0 || files.size > 0 || artifact_count > 0
-
-        unless has_any_data
-          lines << "No previous context available."
-          lines << ""
-          lines << "---"
-          lines << "\u{1f4da} Search this session: `galaxy-ledger search --query \"QUERY\" --pid #{claude_pid}`"
-          lines << "\u{1f4cb} List this session: `galaxy-ledger list-entries --pid #{claude_pid}`"
-          return lines.join("\n")
-        end
-
-        # Orientation paragraph
-        lines << "Your context was just reset. Everything below was captured during the"
-        lines << "session before the reset. The user will continue interacting as if"
-        lines << "the reset never happened \u2014 they expect you to have full awareness of"
-        lines << "all progress, decisions, and context from this session."
-        lines << ""
-        lines << "The Claude session ID may change on /clear. The ledger tracks your"
-        lines << "session by process ID."
-        lines << ""
-
-        # Required Reading — guideline files (from file types)
-        guideline_files = files
-          .select { |f| f.file_type == "guideline" }
-          .map(&.file_path)
-          .uniq
-          .sort
-        has_guidelines = guideline_files.any?
-
-        if has_guidelines
-          lines << "### Required Reading"
-          lines << ""
-          lines << "You MUST re-read every file below using the Read tool before"
-          lines << "responding. Summaries and memory are not substitutes for reading"
-          lines << "the source files \u2014 they contain rules, conventions, and constraints"
-          lines << "you are expected to follow exactly."
-          lines << ""
-          guideline_files.each do |path|
-            lines << "- `#{Helpers.shorten_home_path(path)}`"
-          end
-          lines << ""
-        end
-
-        # Proactive directives
-        lines << "### Before Your Next Response"
-        lines << ""
-        if has_guidelines
-          lines << "1. **Re-read all guideline files** listed in Required Reading above \u2014 this is not optional"
-        else
-          lines << "1. **Check for guideline files** in the session file manifest below"
-        end
-        lines << "2. **Check recent code changes**: `git diff` and `git log --oneline -20`"
-        lines << "3. **Review the session file manifest** below \u2014 these are the"
-        lines << "   files actively worked on this session"
-        lines << ""
-
-        # Fallback recovery directives
-        lines << "If you hit something unfamiliar during the session:"
-        lines << ""
-        lines << "1. **List session files**: `galaxy-ledger list-files --pid #{claude_pid}`"
-        lines << "2. **Session recall**: invoke the `galaxy:recall` skill for"
-        lines << "   tiered recipes \u2014 ledger FTS, paired turn dialogue,"
-        lines << "   time-range windows, surrounding-context queries, keyword scans"
-        lines << "3. **Normal exploration**: Grep, Glob, Read as usual"
-
-        # Implementation plans section — list by discovery order.
-        # Deduplicate on file_path (same file can have multiple rows
-        # if both Read and Grep'd — keep the earliest first_seen_at).
-        impl_plan_files = files
-          .select { |f| f.file_type == "implementation_plan" }
-          .sort_by { |f| f.first_seen_at || "" }
-          .uniq(&.file_path)
-        has_impl_plans = impl_plan_files.any?
-
-        if has_impl_plans
-          lines << "---"
-          lines << ""
-          lines << "### Implementation Plans"
-          lines << ""
-          lines << "The following implementation plans were referenced this"
-          lines << "session (oldest first):"
-          lines << ""
-          impl_plan_files.each_with_index do |f, idx|
-            lines << "#{idx + 1}. `#{Helpers.shorten_home_path(f.file_path)}`"
-          end
-          lines << ""
-        end
-
-        # Session artifacts section (metadata only — files can be large/binary)
-        if artifact_count > 0
-          artifacts_json = query_artifacts_metadata(ledger_session_id)
-          lines << "---"
-          lines << ""
-          lines << "### Session Artifacts (#{artifacts_json.size} saved)"
-          lines << ""
-          lines << "| # | Type | Title | Size |"
-          lines << "|---|------|-------|------|"
-          artifacts_json.each do |art|
-            size_formatted = format_file_size(art["file_size"].as_i64)
-            lines << "| #{art["number"].as_i} " \
-                     "| #{art["artifact_type"].as_s} " \
-                     "| #{art["title"].as_s} " \
-                     "| #{size_formatted} |"
-          end
-          lines << ""
-          lines << "View: `galaxy-artifacts view --pid #{claude_pid} N`"
-          lines << "Open: `galaxy-artifacts open --pid #{claude_pid} N`"
-          lines << ""
-        end
-
-        # Artifact capture directive — behavioral reminder so the agent
-        # continues registering Bash-produced files after context reset.
-        lines << "### Artifact Capture"
-        lines << ""
-        lines << "**Bash-created artifacts** (pandoc, mermaid-cli, python scripts,"
-        lines << "curl downloads) need manual registration:"
-        lines << ""
-        lines << "    galaxy-artifacts save --pid #{claude_pid} \\\\"
-        lines << "      --title \"Title\" --source-path /path/to/file \\\\"
-        lines << "      --description \"Brief context\""
-        lines << ""
-        lines << "Do this silently after Bash commands that produce document files."
-        lines << "Write tool artifacts are captured automatically."
-        lines << ""
-
-        # Key decisions section (high + medium, labeled)
-        high_decisions = restoration.tier1.high_importance_decisions
-        medium_decisions = restoration.tier2.medium_decisions
-        if high_decisions.any? || medium_decisions.any?
-          lines << "---"
-          lines << ""
-          lines << "### Key Decisions"
-          lines << ""
-          high_decisions.each do |entry|
-            lines << "- #{entry.content} (high)"
-          end
-          medium_decisions.each do |entry|
-            lines << "- #{entry.content} (medium)"
-          end
-          lines << ""
-        end
-
-        # Learnings section
-        learnings = restoration.tier2.learnings
-        if learnings.any?
-          lines << "---"
-          lines << ""
-          lines << "### Recent Learnings"
-          lines << ""
-          # Chronological order (oldest first) — reverse since DB returns DESC
-          learnings.reverse_each do |entry|
-            lines << "- #{entry.content}"
-          end
-          lines << ""
-        end
-
-        # Session file manifest
-        if files.any?
-          edited_written = files.select { |f| f.is_edited || f.is_written }
-          read_only = files.select { |f| f.is_read && !f.is_edited && !f.is_written && !f.is_searched }
-
-          lines << "---"
-          lines << ""
-          lines << "### Session File Manifest"
-          lines << ""
-
-          if edited_written.any?
-            lines << "**Edited/Written:**"
-            edited_written.each do |f|
-              lines << "- `#{Helpers.shorten_home_path(f.file_path)}`"
-            end
-            lines << ""
-          end
-
-          if read_only.any?
-            capped = read_only.size > READ_ONLY_FILES_CAP
-            display = capped ? read_only[0, READ_ONLY_FILES_CAP] : read_only
-            lines << "**Read:**"
-            display.each do |f|
-              lines << "- `#{Helpers.shorten_home_path(f.file_path)}`"
-            end
-            if capped
-              lines << "- *(#{read_only.size - READ_ONLY_FILES_CAP} more \u2014 run `galaxy-ledger list-files --pid #{claude_pid}` to see all)*"
-            end
-            lines << ""
-          end
-        end
-
-        lines.join("\n")
-      end
-
-      # Format file size for display (e.g., 1024 -> "1.0k", 1048576 -> "1.0M")
-      private def self.format_file_size(bytes : Int64) : String
-        if bytes >= 1_048_576
-          "#{"%.1f" % (bytes / 1_048_576.0)}M"
-        elsif bytes >= 1024
-          "#{"%.1f" % (bytes / 1024.0)}k"
-        else
-          "#{bytes}B"
-        end
       end
 
       private def self.query_artifact_count(

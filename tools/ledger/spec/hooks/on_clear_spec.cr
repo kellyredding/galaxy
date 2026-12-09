@@ -250,13 +250,20 @@ describe "OnClear additionalContext" do
     result = run_binary(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
+    pid = ctx.match!(/\*\*Ledger PID\*\*: `(\d+)`/)[1]
     ctx.should contain("### Before Your Next Response")
+    ctx.should contain("    galaxy-timeline conversation --pid #{pid}\n")
     ctx.should contain("git diff")
-    ctx.should contain("Review the session file manifest")
-    ctx.should contain("If you hit something unfamiliar")
-    ctx.should contain("galaxy-ledger list-files")
+    ctx.should contain("galaxy-ledger list-files --pid #{pid}")
     ctx.should contain("galaxy:recall")
-    ctx.should contain("Normal exploration")
+  end
+
+  it "gives the conversation command even when nothing else was recorded" do
+    hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
+
+    result = run_binary(["on-clear"], stdin: hook_input)
+    ctx = JSON.parse(result[:output])["hookSpecificOutput"]["additionalContext"].as_s
+    ctx.should contain("galaxy-timeline conversation --pid")
   end
 
   it "includes guideline re-read directives with file paths" do
