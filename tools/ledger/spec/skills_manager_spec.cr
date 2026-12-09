@@ -111,8 +111,9 @@ describe GalaxyLedger::SkillsManager do
     it "does not remove non-Galaxy symlinks" do
       # Create a non-Galaxy symlink
       Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
-      Dir.mkdir_p("/tmp/other-handoff-skill")
-      File.symlink("/tmp/other-handoff-skill", (GalaxyLedger::CLAUDE_SKILLS_DIR / "handoff").to_s)
+      other = Path.new(Dir.tempdir) / "other-handoff-skill"
+      Dir.mkdir_p(other)
+      File.symlink(other.to_s, (GalaxyLedger::CLAUDE_SKILLS_DIR / "handoff").to_s)
 
       GalaxyLedger::SkillsManager.uninstall
 
@@ -121,7 +122,7 @@ describe GalaxyLedger::SkillsManager do
 
       # Clean up
       File.delete(GalaxyLedger::CLAUDE_SKILLS_DIR / "handoff")
-      FileUtils.rm_rf("/tmp/other-handoff-skill")
+      FileUtils.rm_rf(other.to_s)
     end
   end
 

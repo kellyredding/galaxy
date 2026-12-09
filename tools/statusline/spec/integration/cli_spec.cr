@@ -90,6 +90,8 @@ describe "CLI Integration" do
         # Verify it was set
         result = run_binary(["config", "get", "branch_style"])
         result[:output].strip.should eq("arrows")
+      ensure
+        run_binary(["config", "reset"])
       end
 
       it "handles nested keys" do
@@ -98,6 +100,8 @@ describe "CLI Integration" do
 
         result = run_binary(["config", "get", "colors.branch"])
         result[:output].strip.should eq("cyan")
+      ensure
+        run_binary(["config", "reset"])
       end
 
       it "outputs error for invalid value" do
@@ -201,12 +205,16 @@ describe "CLI Integration" do
       run_binary(["config", "set", "layout.show_cost", "false"])
       result = run_binary(["preview"])
       result[:output].should_not contain("$0.42")
+    ensure
+      run_binary(["config", "reset"])
     end
 
     it "drops the model segment when layout.show_model is false" do
       run_binary(["config", "set", "layout.show_model", "false"])
       result = run_binary(["preview"])
       result[:output].should_not contain("Sonnet")
+    ensure
+      run_binary(["config", "reset"])
     end
   end
 end

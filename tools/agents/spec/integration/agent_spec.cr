@@ -63,24 +63,44 @@ private def read_timeline_log(
   File.read_lines(log_path).reject(&.empty?)
 end
 
-# Wait until the stub log holds at least `count` lines, or
-# the deadline passes. The CLI publishes through a detached
-# process, so how long a record takes to land is not bounded
-# by how long the CLI itself ran — a fixed sleep either
-# flakes or reads the log before anything has been written.
+# Wait until the stub log holds at least `count` lines for
+# `agent_id`, or the deadline passes. The CLI publishes
+# through a detached process, so how long a record takes to
+# land is not bounded by how long the CLI itself ran — a
+# fixed sleep either flakes or reads the log before anything
+# has been written. Only that agent's lines count: an earlier
+# example's detached record can land in the same log late.
 private def wait_for_timeline_calls(
   log_path : Path,
+  agent_id : String,
   count : Int32,
   timeout : Time::Span = 5.seconds,
 ) : Array(String)
   deadline = Time.monotonic + timeout
   loop do
     calls = read_timeline_log(log_path)
-    return calls if calls.size >= count
+    return calls if calls.count(&.includes?("agent--#{agent_id}")) >= count
     break if Time.monotonic > deadline
     sleep 25.milliseconds
   end
   read_timeline_log(log_path)
+end
+
+# The first line after the first `skip` of a stub log that the block accepts,
+# waiting for it as `wait_for_timeline_calls` does; nil once the deadline
+# passes.
+private def wait_for_log_line(
+  log_path : Path,
+  skip : Int32 = 0,
+  timeout : Time::Span = 5.seconds,
+  & : String -> Bool
+) : String?
+  deadline = Time.monotonic + timeout
+  loop do
+    found = read_timeline_log(log_path).skip(skip).find { |line| yield line }
+    return found if found || Time.monotonic > deadline
+    sleep 25.milliseconds
+  end
 end
 
 # Count stub invocations for one agent and event type.
@@ -303,9 +323,11 @@ describe "CLI agent commands", tags: "integration" do
         "--agent-type", "Explore",
       ])
 
-      # Snapshot the log just before the second start so we
-      # can isolate which timeline records came from it.
-      sleep 100.milliseconds
+      # Snapshot the log just before the second start, once the first start's
+      # own record has landed, so we can isolate which records came from it.
+      wait_for_log_line(log_path) do |line|
+        line.includes?("agent:started") && line.includes?("agent--sd1")
+      end.should_not be_nil
       pre_start = read_timeline_log(log_path).size
 
       result = run_binary([
@@ -326,9 +348,7 @@ describe "CLI agent commands", tags: "integration" do
       post_start = read_timeline_log(log_path)
       start_calls = post_start.skip(pre_start)
 
-      start_calls.any? do |line|
-        line.includes?("agent:started")
-      end.should be_false
+      count_calls(start_calls, "sd1", "agent:started").should eq(0)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -348,13 +368,9 @@ describe "CLI agent commands", tags: "integration" do
         "--agent-type", "Explore",
       ])
 
-      sleep 200.milliseconds
-      post_start = read_timeline_log(log_path)
-      start_calls = post_start.skip(pre_start)
-
-      start_calls.any? do |line|
-        line.includes?("agent:started")
-      end.should be_true
+      wait_for_log_line(log_path, skip: pre_start) do |line|
+        line.includes?("agent:started") && line.includes?("agent--sd2")
+      end.should_not be_nil
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -401,7 +417,7 @@ describe "CLI agent commands", tags: "integration" do
         stdin: "Second run done",
       )
 
-      calls = wait_for_timeline_calls(log_path, 4)
+      calls = wait_for_timeline_calls(log_path, "sd4", 4)
       count_calls(calls, "sd4", "agent:started").should eq(2)
       count_calls(calls, "sd4", "agent:stopped").should eq(2)
     ensure
@@ -445,7 +461,7 @@ describe "CLI agent commands", tags: "integration" do
         "was already running",
       )
 
-      calls = wait_for_timeline_calls(log_path, 3)
+      calls = wait_for_timeline_calls(log_path, "sd5", 3)
       count_calls(calls, "sd5", "agent:started").should eq(2)
     ensure
       File.delete(log_path) if log_path &&
@@ -818,16 +834,10 @@ describe "CLI agent commands", tags: "integration" do
 
       result[:status].should eq(0)
 
-      # save_transcript_artifact is fire-and-forget —
-      # give the subprocess time to log before reading.
-      sleep 200.milliseconds
-
-      # Find the save call for OUR transcript specifically.
-      # Earlier tests in this describe block fire the same
-      # fire-and-forget save path; their subprocesses can
-      # race with ours after the logging stub is installed.
-      lines = read_artifacts_log(log_path)
-      save_call = lines.find do |line|
+      # The save for OUR transcript specifically: earlier tests in this
+      # describe block fire the same detached save, which can land after the
+      # logging stub is installed.
+      save_call = wait_for_log_line(log_path) do |line|
         line.includes?("save") &&
           line.includes?(transcript.to_s)
       end
@@ -925,12 +935,8 @@ describe "CLI agent commands", tags: "integration" do
       post_stop = read_timeline_log(log_path)
       stop_calls = post_stop.skip(pre_stop)
 
-      stop_calls.any? do |line|
-        line.includes?("agent:stopped")
-      end.should be_false
-      stop_calls.any? do |line|
-        line.includes?("agent:failed")
-      end.should be_false
+      count_calls(stop_calls, "sa2", "agent:stopped").should eq(0)
+      count_calls(stop_calls, "sa2", "agent:failed").should eq(0)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -960,13 +966,9 @@ describe "CLI agent commands", tags: "integration" do
         stdin: "Finished cleanly",
       )
 
-      sleep 200.milliseconds
-      post_stop = read_timeline_log(log_path)
-      stop_calls = post_stop.skip(pre_stop)
-
-      stop_calls.any? do |line|
-        line.includes?("agent:stopped")
-      end.should be_true
+      wait_for_log_line(log_path, skip: pre_stop) do |line|
+        line.includes?("agent:stopped") && line.includes?("agent--sa3")
+      end.should_not be_nil
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -1008,7 +1010,7 @@ describe "CLI agent commands", tags: "integration" do
         done[:output].should contain("Agent w1 stopped")
         agent_status("w1").should eq("stopped")
 
-        calls = wait_for_timeline_calls(log_path, 2)
+        calls = wait_for_timeline_calls(log_path, "w1", 2)
         count_calls(calls, "w1", "agent:started").should eq(1)
         count_calls(calls, "w1", "agent:stopped").should eq(1)
       ensure

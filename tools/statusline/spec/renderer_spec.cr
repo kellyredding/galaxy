@@ -126,6 +126,7 @@ describe GalaxyStatusline::Renderer do
     # 40-char session-line budget. Shrink bar bounds so model+bar+cost+
     # time all fit and we can verify ordering and presence.
     narrow_session = -> {
+      run_binary(["config", "reset"])
       run_binary(["config", "set", "layout.context_bar_max_width", "8"])
       run_binary(["config", "set", "layout.context_bar_min_width", "4"])
     }

@@ -25,7 +25,7 @@ module ConfigTestHelper
     env = {
       "GALAXY_DIR"         => SPEC_GALAXY_DIR.to_s,
       "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s,
-      "HOME"               => "/tmp/galaxy-spec-no-cp",
+      "HOME"               => SPEC_EMPTY_HOME.to_s,
       "PATH"               => "",
     }
 

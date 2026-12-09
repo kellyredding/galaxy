@@ -16,7 +16,7 @@ module CLITestHelper
     args : Array(String) = [] of String,
     env_overrides : Hash(String, String) = {} of String => String,
   ) : {Int32, String, String}
-    env = {"HOME" => "/tmp/galaxy-spec-no-cp", "PATH" => ""}
+    env = {"HOME" => SPEC_EMPTY_HOME.to_s, "PATH" => ""}
     env_overrides.each { |k, v| env[k] = v }
     run_binary(args, env)
   end

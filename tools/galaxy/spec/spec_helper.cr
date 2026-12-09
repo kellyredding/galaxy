@@ -11,6 +11,10 @@ ENV["GALAXY_DIR"] = SPEC_GALAXY_DIR.to_s
 
 Dir.mkdir_p(SPEC_GALAXY_DIR)
 
+# A HOME holding nothing, so no claude-persona is found under it. Never
+# created, and per run, so specs run side by side never share one.
+SPEC_EMPTY_HOME = SPEC_GALAXY_DIR / "empty-home"
+
 # Fixtures are copied into the temp directory and used from there. The
 # delegation specs run the real claude-persona, which migrates any persona
 # whose version is older than its own and so rewrote the committed fixture.
