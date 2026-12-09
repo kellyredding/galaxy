@@ -23,12 +23,14 @@ describe GalaxyLedger::Database do
       Dir.exists?(SPEC_DATA_DIR).should be_true
     end
 
-    it "creates database file with schema" do
+    it "leaves the file for .open to create under the write lock" do
       db_path = GalaxyLedger::Database.database_path
       File.exists?(db_path).should be_false
 
       GalaxyLedger::Database.ensure_database_exists
+      File.exists?(db_path).should be_false
 
+      GalaxyLedger::Database.open { }
       File.exists?(db_path).should be_true
     end
   end

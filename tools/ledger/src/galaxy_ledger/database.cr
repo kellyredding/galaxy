@@ -28,187 +28,203 @@ module GalaxyLedger
     # Open a database connection (creates database and schema if needed)
     def self.open(&)
       ensure_database_exists
-      DB.open("sqlite3://#{database_path}") do |db|
-        # Set busy timeout FIRST — before any write operations that could
-        # encounter a lock from concurrent processes (e.g., hook subprocesses).
-        db.exec("PRAGMA busy_timeout=5000")
-        db.exec("PRAGMA journal_mode=WAL")
-        db.exec("PRAGMA foreign_keys=ON")
-        # Run migrations if needed (checks version, runs migrations, updates version)
+      DB.open(connection_uri) do |db|
         Migrations.migrate_database(db)
         yield db
       end
     end
 
-    # Ensure database file and schema exist
+    # Settings every pooled connection opens with, the one that creates the
+    # file included: crystal-sqlite3 sets no busy timeout, so without one the
+    # first lock clash between hooks fails rather than waits.
+    def self.connection_uri : String
+      "sqlite3://#{database_path}?busy_timeout=5000&journal_mode=wal&foreign_keys=on"
+    end
+
+    # Ensure the database's directory exists. The file and its schema are made
+    # by Database.open, under the write lock.
     def self.ensure_database_exists
-      db_path = database_path
-      data_dir = db_path.parent
-
-      # Create data directory if needed
+      data_dir = database_path.parent
       Dir.mkdir_p(data_dir) unless Dir.exists?(data_dir)
+    end
 
-      # Create database and schema if file doesn't exist
-      unless File.exists?(db_path)
-        create_schema
+    # Run the block in a transaction that takes the write lock up front. SQLite
+    # fails a deferred transaction's first write at once, without the busy
+    # timeout, when another connection is writing or has written since it read.
+    def self.write_transaction(db : DB::Database, &)
+      db.using_connection do |cnn|
+        cnn.exec("BEGIN IMMEDIATE")
+        committed = false
+        begin
+          result = yield cnn
+          cnn.exec("COMMIT")
+          committed = true
+          result
+        ensure
+          # SQLite ends the transaction itself on some errors; raise the
+          # original rather than ROLLBACK's complaint.
+          (cnn.exec("ROLLBACK") rescue nil) unless committed
+        end
       end
     end
 
-    # Create database schema
-    # This creates a fresh database with the latest schema and stamps it with the current version.
-    # For migrations from older versions, see the Migrations module.
+    # Create a database with the latest schema, stamped with the current
+    # version. For migrations from older versions, see the Migrations module.
     def self.create_schema
-      db_path = database_path
-      data_dir = db_path.parent
-      Dir.mkdir_p(data_dir) unless Dir.exists?(data_dir)
-
-      DB.open("sqlite3://#{db_path}") do |db|
-        # Schema version tracking table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS schema_info (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-          )
-        SQL
-
-        # Session records table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_sessions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            suggested_name TEXT,
-            suggested_name_data TEXT NOT NULL DEFAULT '{}',
-            current_session_identifier TEXT,
-            current_claude_pid INTEGER,
-            started_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now')),
-            cwd TEXT,
-            project_dir TEXT,
-            git_branch TEXT,
-            model_id TEXT,
-            model_display_name TEXT,
-            claude_version TEXT,
-            context_percentage REAL DEFAULT 0.0,
-            tokens_used INTEGER DEFAULT 0,
-            tokens_max INTEGER DEFAULT 0,
-            cost_usd REAL DEFAULT 0.0,
-            lines_added INTEGER DEFAULT 0,
-            lines_removed INTEGER DEFAULT 0,
-            context TEXT NOT NULL DEFAULT '{}'
-          )
-        SQL
-
-        # Session identifier mapping table (many-to-one: identifiers → session)
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_session_identifiers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            session_identifier TEXT NOT NULL UNIQUE,
-            registered_at TEXT DEFAULT (datetime('now')),
-            FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
-          )
-        SQL
-
-        # Session PID mapping table (many-to-one: PIDs → session)
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_session_pids (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            claude_pid INTEGER NOT NULL UNIQUE,
-            registered_at TEXT DEFAULT (datetime('now')),
-            FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
-          )
-        SQL
-
-        # Session file access tracking table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_session_files (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            file_path TEXT NOT NULL,
-            search_pattern TEXT NOT NULL DEFAULT '',
-            is_read INTEGER DEFAULT 0,
-            is_edited INTEGER DEFAULT 0,
-            is_written INTEGER DEFAULT 0,
-            is_searched INTEGER DEFAULT 0,
-            first_seen_at TEXT DEFAULT (datetime('now')),
-            last_seen_at TEXT DEFAULT (datetime('now')),
-            access_count INTEGER DEFAULT 1,
-            metadata TEXT,
-            file_type TEXT NOT NULL DEFAULT 'other',
-            UNIQUE(ledger_session_id, file_path, search_pattern),
-            FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
-          )
-        SQL
-
-        # Daily usage tracking table (one record per session per reporting
-        # process per local day). Partitioning on process_key keeps each
-        # Claude process's cost and token baselines isolated — without it,
-        # a process reporting a low counter resets the baseline a second
-        # process is diffing against, and that second process re-adds its
-        # entire accumulated total on its next tick.
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_session_daily_usages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            date TEXT NOT NULL,
-            process_key TEXT NOT NULL DEFAULT 'legacy',
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            baseline_cost_usd REAL NOT NULL DEFAULT 0.0,
-            current_cost_usd REAL NOT NULL DEFAULT 0.0,
-            cumulative_cost_usd REAL NOT NULL DEFAULT 0.0,
-            baseline_tokens INTEGER NOT NULL DEFAULT 0,
-            current_tokens INTEGER NOT NULL DEFAULT 0,
-            cumulative_tokens INTEGER NOT NULL DEFAULT 0,
-            oneshot_cost_usd REAL NOT NULL DEFAULT 0.0,
-            oneshot_tokens INTEGER NOT NULL DEFAULT 0,
-            FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE,
-            UNIQUE(ledger_session_id, date, process_key)
-          )
-        SQL
-
-        # Indexes for mapping tables
-        db.exec("CREATE INDEX IF NOT EXISTS idx_session_ids_session ON ledger_session_identifiers(ledger_session_id)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_session_pids_session ON ledger_session_pids(ledger_session_id)")
-
-        # Artifact table for session-produced documents
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_artifacts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            number INTEGER NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            title TEXT NOT NULL,
-            artifact_type TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            original_filename TEXT NOT NULL,
-            stored_path TEXT NOT NULL,
-            source_path TEXT,
-            file_size INTEGER NOT NULL DEFAULT 0,
-            content_hash TEXT NOT NULL,
-            description TEXT,
-            metadata TEXT,
-            UNIQUE(ledger_session_id, number),
-            FOREIGN KEY (ledger_session_id)
-              REFERENCES ledger_sessions(id) ON DELETE CASCADE
-          )
-        SQL
-
-        # Indexes for ledger_session_daily_usages
-        db.exec("CREATE INDEX IF NOT EXISTS idx_daily_usages_date ON ledger_session_daily_usages(date)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_daily_usages_session ON ledger_session_daily_usages(ledger_session_id)")
-
-        # Indexes for ledger_artifacts
-        db.exec("CREATE INDEX IF NOT EXISTS idx_artifacts_session ON ledger_artifacts(ledger_session_id)")
-        db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_source_path ON ledger_artifacts(ledger_session_id, source_path) WHERE source_path IS NOT NULL")
-
-        # Indexes for ledger_session_files
-        db.exec("CREATE INDEX IF NOT EXISTS idx_files_session ON ledger_session_files(ledger_session_id)")
-
-        # Stamp with current version (fresh installs get latest schema)
-        Migrations.set_database_version(db, GalaxyLedger::VERSION)
+      ensure_database_exists
+      DB.open(connection_uri) do |db|
+        write_transaction(db) { |cnn| create_schema(cnn) }
       end
+    end
+
+    # The latest schema, every statement IF NOT EXISTS, stamped with the
+    # current version, inside the caller's transaction.
+    def self.create_schema(db : DB::Connection)
+      # Schema version tracking table
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS schema_info (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      SQL
+
+      # Session records table
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS ledger_sessions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          suggested_name TEXT,
+          suggested_name_data TEXT NOT NULL DEFAULT '{}',
+          current_session_identifier TEXT,
+          current_claude_pid INTEGER,
+          started_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          cwd TEXT,
+          project_dir TEXT,
+          git_branch TEXT,
+          model_id TEXT,
+          model_display_name TEXT,
+          claude_version TEXT,
+          context_percentage REAL DEFAULT 0.0,
+          tokens_used INTEGER DEFAULT 0,
+          tokens_max INTEGER DEFAULT 0,
+          cost_usd REAL DEFAULT 0.0,
+          lines_added INTEGER DEFAULT 0,
+          lines_removed INTEGER DEFAULT 0,
+          context TEXT NOT NULL DEFAULT '{}'
+        )
+      SQL
+
+      # Session identifier mapping table (many-to-one: identifiers → session)
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS ledger_session_identifiers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          session_identifier TEXT NOT NULL UNIQUE,
+          registered_at TEXT DEFAULT (datetime('now')),
+          FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
+        )
+      SQL
+
+      # Session PID mapping table (many-to-one: PIDs → session)
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS ledger_session_pids (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          claude_pid INTEGER NOT NULL UNIQUE,
+          registered_at TEXT DEFAULT (datetime('now')),
+          FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
+        )
+      SQL
+
+      # Session file access tracking table
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS ledger_session_files (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          file_path TEXT NOT NULL,
+          search_pattern TEXT NOT NULL DEFAULT '',
+          is_read INTEGER DEFAULT 0,
+          is_edited INTEGER DEFAULT 0,
+          is_written INTEGER DEFAULT 0,
+          is_searched INTEGER DEFAULT 0,
+          first_seen_at TEXT DEFAULT (datetime('now')),
+          last_seen_at TEXT DEFAULT (datetime('now')),
+          access_count INTEGER DEFAULT 1,
+          metadata TEXT,
+          file_type TEXT NOT NULL DEFAULT 'other',
+          UNIQUE(ledger_session_id, file_path, search_pattern),
+          FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
+        )
+      SQL
+
+      # Daily usage tracking table (one record per session per reporting
+      # process per local day). Partitioning on process_key keeps each
+      # Claude process's cost and token baselines isolated — without it,
+      # a process reporting a low counter resets the baseline a second
+      # process is diffing against, and that second process re-adds its
+      # entire accumulated total on its next tick.
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS ledger_session_daily_usages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          date TEXT NOT NULL,
+          process_key TEXT NOT NULL DEFAULT 'legacy',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          baseline_cost_usd REAL NOT NULL DEFAULT 0.0,
+          current_cost_usd REAL NOT NULL DEFAULT 0.0,
+          cumulative_cost_usd REAL NOT NULL DEFAULT 0.0,
+          baseline_tokens INTEGER NOT NULL DEFAULT 0,
+          current_tokens INTEGER NOT NULL DEFAULT 0,
+          cumulative_tokens INTEGER NOT NULL DEFAULT 0,
+          oneshot_cost_usd REAL NOT NULL DEFAULT 0.0,
+          oneshot_tokens INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE,
+          UNIQUE(ledger_session_id, date, process_key)
+        )
+      SQL
+
+      # Indexes for mapping tables
+      db.exec("CREATE INDEX IF NOT EXISTS idx_session_ids_session ON ledger_session_identifiers(ledger_session_id)")
+      db.exec("CREATE INDEX IF NOT EXISTS idx_session_pids_session ON ledger_session_pids(ledger_session_id)")
+
+      # Artifact table for session-produced documents
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS ledger_artifacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          number INTEGER NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          title TEXT NOT NULL,
+          artifact_type TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          original_filename TEXT NOT NULL,
+          stored_path TEXT NOT NULL,
+          source_path TEXT,
+          file_size INTEGER NOT NULL DEFAULT 0,
+          content_hash TEXT NOT NULL,
+          description TEXT,
+          metadata TEXT,
+          UNIQUE(ledger_session_id, number),
+          FOREIGN KEY (ledger_session_id)
+            REFERENCES ledger_sessions(id) ON DELETE CASCADE
+        )
+      SQL
+
+      # Indexes for ledger_session_daily_usages
+      db.exec("CREATE INDEX IF NOT EXISTS idx_daily_usages_date ON ledger_session_daily_usages(date)")
+      db.exec("CREATE INDEX IF NOT EXISTS idx_daily_usages_session ON ledger_session_daily_usages(ledger_session_id)")
+
+      # Indexes for ledger_artifacts
+      db.exec("CREATE INDEX IF NOT EXISTS idx_artifacts_session ON ledger_artifacts(ledger_session_id)")
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_source_path ON ledger_artifacts(ledger_session_id, source_path) WHERE source_path IS NOT NULL")
+
+      # Indexes for ledger_session_files
+      db.exec("CREATE INDEX IF NOT EXISTS idx_files_session ON ledger_session_files(ledger_session_id)")
+
+      # Stamp with current version (fresh installs get latest schema)
+      Migrations.set_database_version(db, GalaxyLedger::VERSION)
     end
 
     # ============================================================
@@ -276,15 +292,14 @@ module GalaxyLedger
     end
 
     # Internal: register session identifier within an existing connection.
-    # Wrapped in a transaction to make the check-then-write atomic,
+    # Wrapped in a write transaction to make the check-then-write atomic,
     # preventing TOCTOU races when hooks and statusline fire concurrently.
     # Queries first to avoid burning autoincrement IDs on redundant
     # re-registrations (SQLite bumps the counter even on ON CONFLICT
     # no-ops).  Only INSERTs for genuinely new identifiers, UPDATEs
     # when an identifier moves to a different session.
     private def self.register_session_identifier_in(db, ledger_session_id : Int64, session_identifier : String)
-      db.transaction do |tx|
-        c = tx.connection
+      write_transaction(db) do |c|
         existing = c.query_one?(
           "SELECT ledger_session_id FROM ledger_session_identifiers WHERE session_identifier = ?",
           session_identifier,
@@ -311,15 +326,14 @@ module GalaxyLedger
     end
 
     # Internal: register PID within an existing connection.
-    # Wrapped in a transaction to make the check-then-write atomic,
+    # Wrapped in a write transaction to make the check-then-write atomic,
     # preventing TOCTOU races when hooks and statusline fire concurrently.
     # Queries first to avoid burning autoincrement IDs on redundant
     # re-registrations (SQLite bumps the counter even on ON CONFLICT
     # no-ops).  Only INSERTs for genuinely new PIDs, UPDATEs when a
     # PID moves to a different session (stale PID recycling).
     private def self.register_claude_pid_in(db, ledger_session_id : Int64, claude_pid : Int64)
-      db.transaction do |tx|
-        c = tx.connection
+      write_transaction(db) do |c|
         existing = c.query_one?(
           "SELECT ledger_session_id FROM ledger_session_pids WHERE claude_pid = ?",
           claude_pid,

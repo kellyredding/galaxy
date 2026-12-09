@@ -172,14 +172,8 @@ end
 # Uses a direct DB.open (bypassing Database.open's migration machinery)
 # to avoid "database is locked" flakes caused by pool connections not
 # fully releasing before the next Database.open call.
-#
-# A missing database is created here, in this process. Left to the example,
-# its CLI child and a detached process the child starts can both find no
-# database and both create it, and the second then migrates a current schema:
-# "duplicate column name".
 Spec.before_each do
   db_path = SPEC_DATABASE_PATH.to_s
-  GalaxyLedger::Database.open { } unless File.exists?(db_path)
 
   begin
     db = DB.open("sqlite3://#{db_path}")

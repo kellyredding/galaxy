@@ -21,12 +21,12 @@
 #
 #    ```
 # DATABASE_MIGRATIONS = {
-#   "0.2.0" => ->(db : DB::Database) {
+#   "0.2.0" => ->(db : DB::Connection) {
 #     # Add your migration SQL here
 #     # This runs when upgrading TO version 0.2.0
 #     db.exec("ALTER TABLE ledger_sessions ADD COLUMN new_field TEXT")
 #   },
-# }
+# } of String => Proc(DB::Connection, Nil)
 #    ```
 #
 # 3. For CONFIG changes, add an entry to CONFIG_MIGRATIONS:
@@ -55,7 +55,10 @@
 # ## Important Notes
 #
 # - Migrations must be idempotent where possible (use IF NOT EXISTS, etc.)
-# - Database migrations receive a DB::Database connection
+# - Database migrations receive the DB::Connection that holds the write lock,
+#   inside one transaction with the version stamp. Run every statement on it
+#   and open no transaction of your own: another pooled connection would wait
+#   on that same lock.
 # - Config migrations receive JSON::Any and must return transformed JSON::Any
 # - Never remove old migrations - they may be needed for users upgrading from old versions
 #
@@ -70,15 +73,15 @@ module GalaxyLedger
     # ==========================================================================
     #
     # Add database schema migrations here, keyed by the version they upgrade TO.
-    # Each migration receives a DB::Database connection.
+    # Each migration receives the DB::Connection holding the write lock.
     #
     # Example:
-    #   "0.2.0" => ->(db : DB::Database) {
+    #   "0.2.0" => ->(db : DB::Connection) {
     #     db.exec("ALTER TABLE ledger_sessions ADD COLUMN new_field TEXT")
     #   },
     #
     DATABASE_MIGRATIONS = {
-      "0.2.0" => ->(db : DB::Database) {
+      "0.2.0" => ->(db : DB::Connection) {
         db.exec(<<-SQL)
           CREATE TABLE IF NOT EXISTS ledger_snapshots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,11 +101,11 @@ module GalaxyLedger
         SQL
         db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_session ON ledger_snapshots(ledger_session_id)")
       },
-      "0.3.2" => ->(db : DB::Database) {
+      "0.3.2" => ->(db : DB::Connection) {
         db.exec("ALTER TABLE ledger_session_daily_usages ADD COLUMN oneshot_cost_usd REAL NOT NULL DEFAULT 0.0")
         db.exec("ALTER TABLE ledger_session_daily_usages ADD COLUMN oneshot_tokens INTEGER NOT NULL DEFAULT 0")
       },
-      "0.3.3" => ->(db : DB::Database) {
+      "0.3.3" => ->(db : DB::Connection) {
         db.exec(<<-SQL)
           CREATE TABLE IF NOT EXISTS ledger_artifacts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,7 +130,7 @@ module GalaxyLedger
         SQL
         db.exec("CREATE INDEX IF NOT EXISTS idx_artifacts_session ON ledger_artifacts(ledger_session_id)")
       },
-      "0.3.4" => ->(db : DB::Database) {
+      "0.3.4" => ->(db : DB::Connection) {
         # Clean up pre-existing duplicate (session_id, source_path) pairs before
         # creating the unique index. Keep the row with the highest number (latest).
         db.exec(<<-SQL)
@@ -142,11 +145,11 @@ module GalaxyLedger
         SQL
         db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_source_path ON ledger_artifacts(ledger_session_id, source_path) WHERE source_path IS NOT NULL")
       },
-      "0.3.5" => ->(db : DB::Database) {
+      "0.3.5" => ->(db : DB::Connection) {
         db.exec("ALTER TABLE ledger_sessions RENAME COLUMN title TO suggested_name")
         db.exec("ALTER TABLE ledger_sessions ADD COLUMN suggested_name_data TEXT NOT NULL DEFAULT '{}'")
       },
-      "0.3.6" => ->(db : DB::Database) {
+      "0.3.6" => ->(db : DB::Connection) {
         db.exec(<<-SQL)
           CREATE TABLE IF NOT EXISTS ledger_snapshot_annotations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,7 +167,7 @@ module GalaxyLedger
         SQL
         db.exec("CREATE INDEX IF NOT EXISTS idx_snapshot_annotations_snapshot ON ledger_snapshot_annotations(ledger_snapshot_id)")
       },
-      "0.3.7" => ->(db : DB::Database) {
+      "0.3.7" => ->(db : DB::Connection) {
         db.exec(<<-SQL)
           CREATE TABLE IF NOT EXISTS ledger_snapshot_reviews (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,7 +192,7 @@ module GalaxyLedger
           # Column already exists — ignore
         end
       },
-      "0.3.9" => ->(db : DB::Database) {
+      "0.3.9" => ->(db : DB::Connection) {
         begin
           db.exec(
             "ALTER TABLE ledger_session_files " \
@@ -224,7 +227,7 @@ module GalaxyLedger
           # Table doesn't exist yet (partial DB in migration tests) — skip
         end
       },
-      "0.4.1" => ->(db : DB::Database) {
+      "0.4.1" => ->(db : DB::Connection) {
         # Migrate snapshots to standalone galaxy-snapshots tool.
         #
         # Belt-and-suspenders: if tables are already gone, short-circuit.
@@ -523,7 +526,7 @@ module GalaxyLedger
           end
         end
       },
-      "0.5.0" => ->(db : DB::Database) {
+      "0.5.0" => ->(db : DB::Connection) {
         # Migrate artifacts to standalone galaxy-artifacts tool.
         #
         # Belt-and-suspenders: if table is already gone, short-circuit.
@@ -682,7 +685,7 @@ module GalaxyLedger
           end
         end
       },
-      "0.5.1" => ->(db : DB::Database) {
+      "0.5.1" => ->(db : DB::Connection) {
         # Drop the vestigial last_interaction column.
         # No code reads or writes it since 0.5.0 removed the
         # exchange/summary pipeline.
@@ -695,7 +698,7 @@ module GalaxyLedger
           # Column already gone — ignore
         end
       },
-      "0.6.0" => ->(db : DB::Database) {
+      "0.6.0" => ->(db : DB::Connection) {
         # Partition daily usage by the Claude process that reported it.
         #
         # Usage was keyed on (ledger_session_id, date), so every process
@@ -777,7 +780,7 @@ module GalaxyLedger
           db.exec("PRAGMA foreign_keys=ON")
         end
       },
-      "0.9.0" => ->(db : DB::Database) {
+      "0.9.0" => ->(db : DB::Connection) {
         # Drop the notes: background Claude runs saved decisions, learnings
         # and directions here, and nothing writes or reads them any more.
         had_notes = (db.query_one?(
@@ -785,20 +788,22 @@ module GalaxyLedger
           as: Int64,
         ) || 0_i64) > 0
 
-        db.transaction do |tx|
-          cnn = tx.connection
-          %w(ledger_ai ledger_ad ledger_au).each { |t| cnn.exec("DROP TRIGGER IF EXISTS #{t}") }
-          cnn.exec("DROP TABLE IF EXISTS ledger_fts")
-          cnn.exec("DROP TABLE IF EXISTS ledger_entries")
-          %w(
-            idx_entries_session idx_entries_session_type idx_entries_source
-            idx_entries_created idx_entries_importance idx_entries_category
-            idx_content_dedup
-          ).each { |i| cnn.exec("DROP INDEX IF EXISTS #{i}") }
-          mark_vacuum_pending(cnn) if had_notes
-        end
+        %w(ledger_ai ledger_ad ledger_au).each { |t| db.exec("DROP TRIGGER IF EXISTS #{t}") }
+        db.exec("DROP TABLE IF EXISTS ledger_fts")
+        db.exec("DROP TABLE IF EXISTS ledger_entries")
+        %w(
+          idx_entries_session idx_entries_session_type idx_entries_source
+          idx_entries_created idx_entries_importance idx_entries_category
+          idx_content_dedup
+        ).each { |i| db.exec("DROP INDEX IF EXISTS #{i}") }
+        mark_vacuum_pending(db) if had_notes
       },
-    }
+    } of String => Proc(DB::Connection, Nil)
+
+    # Swappable so specs can run migrations of their own, and act between the
+    # version check and the write lock.
+    class_property migrations : Hash(String, Proc(DB::Connection, Nil)) = DATABASE_MIGRATIONS
+    class_property before_lock : Proc(Nil) = -> { }
 
     # ==========================================================================
     # CONFIG MIGRATIONS
@@ -964,47 +969,98 @@ module GalaxyLedger
     # DATABASE MIGRATION
     # ==========================================================================
 
-    # Migrate database schema if needed
-    # Called from Database.open after connection is established
+    # Create, migrate or repair the database, called from Database.open.
+    # Hooks often open it several at once, so the work happens under the write
+    # lock, decided again once it is held: another opener may have done it.
     def self.migrate_database(db : DB::Database)
-      ensure_schema_info_table(db)
+      return unless migration_due?(stored_version(db))
 
-      stored_version = get_database_version(db)
-      current_version = GalaxyLedger::VERSION
-
-      # If no version stored, this is either:
-      # - A fresh install (version will be set after schema creation)
-      # - An existing database from before versioning (treat as 0.0.1)
-      if stored_version.nil?
-        # Existing database without version tracking - stamp as 0.0.1
-        # (the version when we introduced this system)
-        set_database_version(db, "0.0.1")
-        stored_version = "0.0.1"
-      end
-
-      # Check for downgrade
-      if version_greater_than?(stored_version, current_version)
-        STDERR.puts "[galaxy-ledger] Warning: Database schema version (#{stored_version}) is newer than CLI version (#{current_version})"
-        return
-      end
-
-      # Run any needed migrations
-      if version_less_than?(stored_version, current_version)
-        versions_to_run = migrations_between(DATABASE_MIGRATIONS, stored_version, current_version)
-
-        versions_to_run.each do |version|
-          if migration = DATABASE_MIGRATIONS[version]?
-            migration.call(db)
-          end
-        end
-
-        # Update to current version
-        set_database_version(db, current_version)
+      before_lock.call
+      Database.write_transaction(db) do |cnn|
+        migrate_under_lock(cnn) if migration_due?(stored_version(cnn))
       end
     end
 
+    # No version (a new database) is due; one newer than this binary is left
+    # to the binary that wrote it.
+    private def self.migration_due?(stored : String?) : Bool
+      return true if stored.nil?
+
+      if version_greater_than?(stored, GalaxyLedger::VERSION)
+        STDERR.puts "[galaxy-ledger] Warning: Database schema version (#{stored}) is newer than CLI version (#{GalaxyLedger::VERSION})"
+        return false
+      end
+
+      stored != GalaxyLedger::VERSION
+    end
+
+    private def self.migrate_under_lock(cnn : DB::Connection)
+      unless table?(cnn, "ledger_sessions")
+        complete_schema(cnn)
+        return
+      end
+
+      ensure_schema_info_table(cnn)
+      # Tables without a version are from before versioning began at 0.0.1.
+      stored = get_database_version(cnn) || "0.0.1"
+
+      if stored == "0.0.1" && broken_by_open_race?(cnn)
+        complete_schema(cnn)
+        return
+      end
+
+      migrations_between(migrations, stored, GalaxyLedger::VERSION).each do |version|
+        migrations[version].call(cnn)
+      end
+      set_database_version(cnn, GalaxyLedger::VERSION)
+    end
+
+    # Openers racing on a new database without the write lock could stamp it
+    # 0.0.1 over a partly made current schema, and every open after failed
+    # replaying migrations. A real 0.0.1 database has no column a later
+    # migration adds, nor 0.2.0's snapshots table.
+    private def self.broken_by_open_race?(cnn : DB::Connection) : Bool
+      table?(cnn, "ledger_snapshots") ||
+        column?(cnn, "ledger_sessions", "suggested_name") ||
+        column?(cnn, "ledger_session_files", "file_type") ||
+        column?(cnn, "ledger_session_daily_usages", "oneshot_cost_usd")
+    end
+
+    # Build the current schema around whatever is there, keeping its rows: a
+    # new database, or one the race left half made. A snapshots table there
+    # came from a replayed 0.2.0, which nothing wrote to after.
+    private def self.complete_schema(cnn : DB::Connection)
+      if table?(cnn, "ledger_snapshots") &&
+         cnn.scalar("SELECT COUNT(*) FROM ledger_snapshots").as(Int64) == 0
+        cnn.exec("DROP TABLE ledger_snapshots")
+      end
+      Database.create_schema(cnn)
+    end
+
+    # The stored version, or nil for a database with none yet.
+    def self.stored_version(db : DB::Database | DB::Connection) : String?
+      return nil unless table?(db, "schema_info")
+
+      get_database_version(db)
+    end
+
+    private def self.table?(db : DB::Database | DB::Connection, name : String) : Bool
+      db.scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        name,
+      ).as(Int64) > 0
+    end
+
+    private def self.column?(db : DB::Connection, table : String, column : String) : Bool
+      db.scalar(
+        "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
+        table,
+        column,
+      ).as(Int64) > 0
+    end
+
     # Ensure schema_info table exists
-    private def self.ensure_schema_info_table(db : DB::Database)
+    private def self.ensure_schema_info_table(db : DB::Connection)
       db.exec(<<-SQL)
         CREATE TABLE IF NOT EXISTS schema_info (
           key TEXT PRIMARY KEY,
@@ -1014,7 +1070,7 @@ module GalaxyLedger
     end
 
     # Get the current database schema version
-    def self.get_database_version(db : DB::Database) : String?
+    def self.get_database_version(db : DB::Database | DB::Connection) : String?
       result = db.query_one?(
         "SELECT value FROM schema_info WHERE key = 'version'",
         as: String
@@ -1023,7 +1079,7 @@ module GalaxyLedger
     end
 
     # Set the database schema version
-    def self.set_database_version(db : DB::Database, version : String)
+    def self.set_database_version(db : DB::Database | DB::Connection, version : String)
       db.exec(
         "INSERT OR REPLACE INTO schema_info (key, value) VALUES ('version', ?)",
         version
