@@ -576,11 +576,8 @@ end
 # Helper: build a complete config JSON with overrides for on_stop tests.
 # Partial JSONs fall back to Config.default,
 # so tests that need to change features must write a full config.
-def build_on_stop_config(extraction_on_stop : Bool, suggested_name_enabled : Bool) : String
+def build_on_stop_config(suggested_name_enabled : Bool) : String
   config = GalaxyLedger::Config.new
-  config.extraction.enabled = true
-  config.extraction.on_stop = extraction_on_stop
-  config.extraction.on_guideline_read = false
   config.suggested_name.enabled = suggested_name_enabled
   config.to_pretty_json
 end
@@ -598,9 +595,8 @@ describe "OnStop background task count in systemMessage" do
     GalaxyLedger::Database.delete_session(test_session_id)
   end
 
-  it "shows no background tasks when both extraction and suggestion are disabled" do
+  it "shows no background tasks when suggestion is disabled" do
     File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      extraction_on_stop: false,
       suggested_name_enabled: false,
     ))
 
@@ -625,10 +621,9 @@ describe "OnStop background task count in systemMessage" do
     File.delete(transcript_file.path)
   end
 
-  it "shows singular 'task' when exactly one background task spawns" do
+  it "shows the name suggestion as one background task" do
     File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      extraction_on_stop: true,
-      suggested_name_enabled: false,
+      suggested_name_enabled: true,
     ))
 
     transcript_file = File.tempfile("transcript", ".jsonl")
@@ -653,38 +648,8 @@ describe "OnStop background task count in systemMessage" do
     File.delete(transcript_file.path)
   end
 
-  it "shows plural 'tasks' when multiple background tasks spawn" do
-    File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      extraction_on_stop: true,
-      suggested_name_enabled: true,
-    ))
-
-    transcript_file = File.tempfile("transcript", ".jsonl")
-    transcript_file.print(%|{"type": "user", "timestamp": "2026-02-01T10:00:00Z", "message": {"role": "user", "content": "Test message"}}\n|)
-    transcript_file.print(%|{"type": "assistant", "timestamp": "2026-02-01T10:01:00Z", "message": {"role": "assistant", "content": "Test response"}}\n|)
-    transcript_file.close
-
-    hook_input = {
-      "session_id"       => test_session_id,
-      "transcript_path"  => transcript_file.path,
-      "stop_hook_active" => false,
-    }.to_json
-
-    result = run_binary(["on-stop"], stdin: hook_input)
-    result[:status].should eq(0)
-
-    json = JSON.parse(result[:output])
-    msg = json["systemMessage"].as_s
-    msg.should contain("background tasks spawned")
-    # Should be at least 2 (extraction + name suggestion)
-    msg.should_not contain("1 background")
-
-    File.delete(transcript_file.path)
-  end
-
   it "skips name suggestion when already finalized" do
     File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      extraction_on_stop: false,
       suggested_name_enabled: true,
     ))
 
@@ -713,7 +678,7 @@ describe "OnStop background task count in systemMessage" do
 
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
-    # No background tasks — extraction disabled, name already finalized
+    # No background tasks — name already finalized
     msg.should_not contain("background")
 
     File.delete(transcript_file.path)

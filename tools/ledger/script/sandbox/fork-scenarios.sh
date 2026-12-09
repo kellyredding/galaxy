@@ -37,8 +37,7 @@ export CLI SB
 echo "binary:     $CLI"
 echo "sandbox DB: $GALAXY_LEDGER_DATABASE_PATH"
 
-# Stop and name extraction would call Claude; keep them off.
-"$CLI" config set extraction.on_stop false >/dev/null
+# The name suggestion would call Claude; keep it off.
 "$CLI" config set suggested_name.enabled false >/dev/null
 
 cat > "$SB/bin/timeline-stub" <<'STUB'

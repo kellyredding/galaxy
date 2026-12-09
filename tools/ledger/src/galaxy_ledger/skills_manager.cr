@@ -330,15 +330,11 @@ module GalaxyLedger
     Times are UTC. Useful for what happened around a turn of
     interest.
 
-    ## Tier 3 — Files and older notes
+    ## Tier 3 — Files
 
     ```bash
     # Every file read/edited/written/searched this session
     galaxy-ledger list-files --pid PID
-
-    # Notes, if this session has any: Galaxy can save decisions
-    # and learnings as it goes, but often doesn't
-    galaxy-ledger search --query "KEYWORD" --pid PID
     ```
     SKILL
 

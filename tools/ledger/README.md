@@ -6,8 +6,8 @@ A context continuity system for Claude Code that tracks what a session says and 
 
 - **Context restoration** - After `/clear` or auto-compact, points the agent at what to reread and what was said
 - **File operation tracking** - Records reads, edits, and writes
-- **SQLite storage** - Full-text search across all sessions
-- **Notes** (off by default) - Saves decisions, learnings and directions with a background Claude run after each message and reply: `galaxy-ledger config set extraction.enabled true`
+- **SQLite storage** - Sessions, their files and their usage
+- **Session names** - Suggests a name for each session with a Claude one-shot
 
 ## Installation
 
@@ -30,17 +30,16 @@ galaxy-ledger hooks uninstall # Remove hooks
 ## Commands
 
 ```bash
-galaxy-ledger list-entries             # List recent entries
-galaxy-ledger search "query"          # Search the ledger (FTS)
-galaxy-ledger session list            # List all sessions
-galaxy-ledger session show SESSION_ID # Show session details
-galaxy-ledger buffer show             # Show pending buffer entries
+galaxy-ledger list-files --pid PID    # Files a session read, edited or searched
+galaxy-ledger sessions --json         # Session state
+galaxy-ledger spend                   # Token and cost usage over time
+galaxy-ledger prune --summary         # What old sessions' file records hold
 galaxy-ledger config                  # Show current config
 ```
 
 ## Hook Recursion Prevention
 
-Ledger suggests session names, and extracts notes when that's on, by spawning `claude -p` one-shot subprocesses. Without safeguards, this would cause infinite recursion: the subprocess triggers hooks → hooks spawn extraction → extraction triggers hooks → ∞
+Ledger suggests session names by spawning `claude -p` one-shot subprocesses. Without safeguards, this would cause infinite recursion: the subprocess triggers hooks → hooks spawn a one-shot → the one-shot triggers hooks → ∞
 
 **Solution:** The `GALAXY_SKIP_HOOKS` environment variable.
 

@@ -1,28 +1,9 @@
 require "../spec_helper"
 
-# Seed a session with entries, files, and a daily usage.
+# Seed a session with files and a daily usage.
 # Sets updated_at to the given timestamp. Returns the session ID.
 private def seed_prune_db_session(identifier : String, updated_at : String) : Int64
   session_id = GalaxyLedger::Database.create_session(identifier)
-
-  # Add entries
-  entry = GalaxyLedger::Entry.new(
-    entry_type: "decision",
-    content: "Test decision for #{identifier}",
-    importance: "medium",
-    source: "assistant",
-    created_at: Time.utc.to_s("%Y-%m-%dT%H:%M:%S"),
-  )
-  GalaxyLedger::Database.insert(session_id, entry)
-
-  learning = GalaxyLedger::Entry.new(
-    entry_type: "learning",
-    content: "Test learning for #{identifier}",
-    importance: "medium",
-    source: "assistant",
-    created_at: Time.utc.to_s("%Y-%m-%dT%H:%M:%S"),
-  )
-  GalaxyLedger::Database.insert(session_id, learning)
 
   # Add a file access record
   GalaxyLedger::Database.upsert_session_file(session_id, "/tmp/test-#{identifier}.cr", :read)
@@ -74,11 +55,10 @@ describe GalaxyLedger::Database do
 
       # Old session (100 days) should appear in 3m (90 days) but not 6m (180 days)
       summary["3m"].sessions.should eq(1)
-      summary["3m"].entries.should eq(2)
       summary["3m"].files.should eq(1)
 
       summary["6m"].sessions.should eq(0)
-      summary["6m"].entries.should eq(0)
+      summary["6m"].files.should eq(0)
 
       # 1w should include the old session (100 days > 7 days) but not the recent one (1 day < 7 days)
       summary["1w"].sessions.should eq(1)
@@ -89,7 +69,6 @@ describe GalaxyLedger::Database do
 
       summary.each_value do |counts|
         counts.sessions.should eq(0)
-        counts.entries.should eq(0)
         counts.files.should eq(0)
       end
     end
@@ -108,8 +87,7 @@ describe GalaxyLedger::Database do
       counts = GalaxyLedger::Database.count_prunable_data(cutoff)
 
       counts.sessions.should eq(2)
-      counts.entries.should eq(4) # 2 entries per session × 2 sessions
-      counts.files.should eq(2)   # 1 file per session × 2 sessions
+      counts.files.should eq(2) # 1 file per session × 2 sessions
 
       # Preserved data counts
       counts.daily_usages.should eq(2)
@@ -117,19 +95,14 @@ describe GalaxyLedger::Database do
   end
 
   describe ".prune_session_data" do
-    it "deletes entries and files for old sessions" do
+    it "deletes files for old sessions" do
       old_date = (Time.utc - 60.days).to_s("%Y-%m-%d %H:%M:%S")
       old_id = seed_prune_db_session("prune-old", old_date)
 
       cutoff = (Time.utc - 30.days).to_s("%Y-%m-%d %H:%M:%S")
-      result = GalaxyLedger::Database.prune_session_data(cutoff)
+      GalaxyLedger::Database.prune_session_data(cutoff).should eq(1)
 
-      result[:entries].should eq(2)
-      result[:files].should eq(1)
-
-      # Verify entries are gone
-      remaining = GalaxyLedger::Database.query_by_session(old_id, 100)
-      remaining.size.should eq(0)
+      GalaxyLedger::Database.session_files(old_id).should be_empty
     end
 
     it "preserves session records for pruned sessions" do
@@ -172,9 +145,8 @@ describe GalaxyLedger::Database do
       cutoff = (Time.utc - 30.days).to_s("%Y-%m-%d %H:%M:%S")
       GalaxyLedger::Database.prune_session_data(cutoff)
 
-      # Recent session entries should be untouched
-      remaining = GalaxyLedger::Database.query_by_session(recent_id, 100)
-      remaining.size.should eq(2)
+      # Recent session files should be untouched
+      GalaxyLedger::Database.session_files(recent_id).size.should eq(1)
     end
   end
 

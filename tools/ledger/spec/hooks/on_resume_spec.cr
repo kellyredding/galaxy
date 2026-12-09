@@ -55,17 +55,11 @@ describe "OnResume systemMessage" do
   end
 
   it "shows data counts when session has data" do
-    with_notes_on
     test_session_id = "resume-sm-data-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
     2.times do |i|
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Resume learning #{i + 1}",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(ledger_id, entry)
+      GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/resume-#{i}.cr", :read)
     end
 
     hook_input = {"session_id" => test_session_id}.to_json
@@ -74,7 +68,7 @@ describe "OnResume systemMessage" do
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("Resumed")
-    msg.should contain("2 learnings")
+    msg.should contain("2 session files")
   end
 end
 
@@ -119,11 +113,9 @@ describe "OnResume additionalContext" do
     ctx.should contain("action needed for any of these")
   end
 
-  it "mentions no decisions or learnings while notes are off" do
+  it "mentions no decisions or learnings" do
     test_session_id = "resume-ctx-notes-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
-    GalaxyLedger::Database.insert(ledger_id, GalaxyLedger::Entry.new(
-      entry_type: "decision", content: "Use SQLite", importance: "high"))
     GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
 
     result = run_binary(["on-resume"], stdin: {"session_id" => test_session_id}.to_json)
@@ -148,16 +140,10 @@ describe "OnResume additionalContext" do
   end
 
   it "includes resumed session note when data exists" do
-    with_notes_on
     test_session_id = "resume-ctx-note-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Test learning for resume",
-      importance: "medium",
-    )
-    GalaxyLedger::Database.insert(ledger_id, entry)
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
 
     hook_input = {"session_id" => test_session_id}.to_json
 
@@ -166,33 +152,18 @@ describe "OnResume additionalContext" do
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("resumed session")
     ctx.should contain("conversation history is already")
-    ctx.should contain("1 learning")
+    ctx.should contain("1 session files tracked")
   end
 
   it "includes condensed counts for accumulated data" do
-    with_notes_on
     test_session_id = "resume-ctx-counts-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
-    # Add guideline file (counted from file_type, not entry_type)
+    # Add guideline file (counted from file_type)
     GalaxyLedger::Database.upsert_session_file(
       ledger_id, "/home/user/guidelines/ruby.md", :read,
       file_type: "guideline",
     )
-
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "decision",
-      content: "Use SQLite",
-      importance: "high"
-    )
-    GalaxyLedger::Database.insert(ledger_id, entry)
-
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "SQLite WAL mode is fast",
-      importance: "medium"
-    )
-    GalaxyLedger::Database.insert(ledger_id, entry)
 
     GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
 
@@ -202,8 +173,6 @@ describe "OnResume additionalContext" do
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("1 guideline")
-    ctx.should contain("1 decision")
-    ctx.should contain("1 learning")
     ctx.should contain("2 session files tracked")
   end
 end
@@ -322,7 +291,6 @@ end
 
 describe "OnResume resolves to original session via env var" do
   it "resolves existing session and registers new hook session_id" do
-    with_notes_on
     # Setup: create original session with env var
     original_hook_id = "resume-resolve-orig-#{Random.rand(10000)}"
     env_id = "resume-resolve-env-#{Random.rand(10000)}"
@@ -330,12 +298,7 @@ describe "OnResume resolves to original session via env var" do
     GalaxyLedger::Database.register_session_identifier(original_ledger_id, env_id)
 
     # Add data to verify we resolve to the right session
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "This is the original session data",
-      importance: "medium"
-    )
-    GalaxyLedger::Database.insert(original_ledger_id, entry)
+    GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/original/session.cr", :read)
 
     # Resume: new hook session_id, same env var
     new_hook_id = "resume-resolve-new-#{Random.rand(10000)}"
@@ -354,7 +317,7 @@ describe "OnResume resolves to original session via env var" do
     # Context should mention the data
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("1 learnings")
+    ctx.should contain("1 session files tracked")
   end
 end
 
@@ -366,12 +329,7 @@ describe "OnResume with stale PID collision" do
     ledger_a = GalaxyLedger::Database.create_session(session_a_id)
     GalaxyLedger::Database.register_session_identifier(ledger_a, env_id)
 
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Session A data",
-      importance: "medium"
-    )
-    GalaxyLedger::Database.insert(ledger_a, entry)
+    GalaxyLedger::Database.upsert_session_file(ledger_a, "/session-a/data.cr", :read)
 
     new_hook_id = "resume-stale-new-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_hook_id}.to_json
@@ -390,17 +348,11 @@ end
 
 describe "OnResume resolves via stdin session_id when no env var" do
   it "finds original session by hook session_id" do
-    with_notes_on
     # Setup: create session with session_id registered
     original_id = "resume-stdin-orig-#{Random.rand(10000)}"
     original_ledger_id = GalaxyLedger::Database.create_session(original_id)
 
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Original session data via stdin",
-      importance: "medium"
-    )
-    GalaxyLedger::Database.insert(original_ledger_id, entry)
+    GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/original/stdin.cr", :read)
 
     # Resume: stdin = original session_id, no env var
     hook_input = {"session_id" => original_id}.to_json
@@ -411,7 +363,7 @@ describe "OnResume resolves via stdin session_id when no env var" do
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("Resumed")
-    msg.should contain("1 learning")
+    msg.should contain("1 session file")
   end
 end
 
@@ -503,26 +455,19 @@ describe "OnResume orphan cleanup" do
     GalaxyLedger::Database.resolve_claude_pid(spec_runner_pid).should eq(original_ledger_id)
   end
 
-  it "preserves a session with accumulated entries (guardrail)" do
-    # An OnStartup-created orphan never has entries — entries come
-    # from Stop/UserPromptSubmit/PostToolUse hooks running during real
-    # work. A session with entries whose PID happens to match ours is
-    # almost certainly a real long-running session whose PID got
-    # recycled by the OS, not an orphan. The guardrail must refuse
-    # to CASCADE-delete it.
-    resolved_id = "resume-guardrail-entries-resolved-#{Random.rand(10000)}"
+  it "preserves a session with accumulated files (guardrail)" do
+    # An OnStartup-created orphan never has files — they come from
+    # PostToolUse hooks running during real work. A session with files
+    # whose PID happens to match ours is almost certainly a real
+    # long-running session whose PID got recycled by the OS, not an
+    # orphan. The guardrail must refuse to CASCADE-delete it.
+    resolved_id = "resume-guardrail-files-resolved-#{Random.rand(10000)}"
     resolved_ledger_id = GalaxyLedger::Database.create_session(resolved_id)
 
-    stale_id = "resume-guardrail-entries-stale-#{Random.rand(10000)}"
+    stale_id = "resume-guardrail-files-stale-#{Random.rand(10000)}"
     spec_runner_pid = Process.pid.to_i64
     stale_ledger_id = GalaxyLedger::Database.create_session(stale_id, claude_pid: spec_runner_pid)
 
-    stale_entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Real session's data must survive",
-      importance: "medium",
-    )
-    GalaxyLedger::Database.insert(stale_ledger_id, stale_entry)
     GalaxyLedger::Database.upsert_session_file(stale_ledger_id, "/real/file.cr", :read)
 
     hook_input = {"session_id" => resolved_id}.to_json
@@ -530,10 +475,8 @@ describe "OnResume orphan cleanup" do
     result = run_binary(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
-    # The "stale" session must be untouched — row still present,
-    # entries and files preserved.
+    # The "stale" session must be untouched — row and files preserved.
     GalaxyLedger::Database.get_session_by_id(stale_ledger_id).should_not be_nil
-    GalaxyLedger::Database.count_by_session(stale_ledger_id).should eq(1)
     GalaxyLedger::Database.session_files(stale_ledger_id).size.should eq(1)
 
     # The recycled PID should now point at the resolved session
@@ -706,17 +649,11 @@ describe "OnResume timeline recording" do
     ctx.should contain("## Galaxy Ledger")
   end
 
-  it "does not affect restoration data output" do
-    with_notes_on
+  it "does not affect session data output" do
     test_session_id = "resume-timeline-data-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Timeline test learning",
-      importance: "medium",
-    )
-    GalaxyLedger::Database.insert(ledger_id, entry)
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/timeline/test.cr", :read)
 
     hook_input = {"session_id" => test_session_id}.to_json
 
@@ -725,7 +662,7 @@ describe "OnResume timeline recording" do
 
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
-    msg.should contain("1 learning")
+    msg.should contain("1 session file")
   end
 end
 

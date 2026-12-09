@@ -9,8 +9,8 @@ module GalaxyLedger
     #   notifications (no timeline record, no TurnState)
     # - Records turn:initiated timeline event and writes
     #   TurnState for ALL user prompts (including short)
-    # - Persists initial message and spawns extraction
-    #   only for prompts >= 10 chars
+    # - Persists the initial message only for prompts
+    #   >= 10 chars
     # - Async, non-blocking
     class OnUserPromptSubmit
       @stdin_session_identifier : String?
@@ -18,7 +18,7 @@ module GalaxyLedger
 
       def run
         # Skip if GALAXY_SKIP_HOOKS is set (prevents
-        # recursion from extraction subprocesses)
+        # recursion from claude -p one-shots)
         return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
         # Parse hook input from stdin
@@ -43,8 +43,6 @@ module GalaxyLedger
         is_task_notification =
           prompt.starts_with?("<task-notification>")
 
-        # Get current session_identifier for extraction
-        # subprocess --session flag
         session_record = Database.get_session_by_id(
           ledger_session_id,
         )
@@ -81,15 +79,15 @@ module GalaxyLedger
         )
 
         # Task-notifications are auto-injected agent results,
-        # not user-authored prompts. Skip extraction +
-        # initial-message persistence (which interpret the
-        # prompt as something the user wrote).
+        # not user-authored prompts. Skip initial-message
+        # persistence (which interprets the prompt as
+        # something the user wrote).
         return if is_task_notification
 
-        # Short prompts: skip extraction + persistence.
-        # Turn tracking above still runs — Galaxy needs
-        # the turn:initiated signal for short answers
-        # like "yes", "ok", "continue".
+        # Short prompts: skip persistence. Turn tracking
+        # above still runs — Galaxy needs the
+        # turn:initiated signal for short answers like
+        # "yes", "ok", "continue".
         return if prompt.strip.size < 10
 
         # Persist the initial message to session context
@@ -100,14 +98,6 @@ module GalaxyLedger
           prompt,
           write_once: true,
         )
-
-        return unless Config.load.extraction.enabled
-
-        # Spawn async extraction for user directions.
-        # NOTE: extraction subprocesses use --session
-        # (not --pid) because their PPID is the hook
-        # process, not Claude Code.
-        spawn_extraction_async(current_sid, prompt)
       end
 
       private def record_turn_initiated(
@@ -120,7 +110,7 @@ module GalaxyLedger
         return unless stdin_sid
 
         # Filter: session_id must match the ledger's
-        # current session identifier (skip extraction
+        # current session identifier (skip one-shot
         # sub-sessions)
         return unless stdin_sid == current_sid
 
@@ -183,31 +173,6 @@ module GalaxyLedger
       rescue
         # Best-effort — turn tracking failure is not
         # fatal
-      end
-
-      private def spawn_extraction_async(
-        session_identifier : String,
-        prompt : String,
-      )
-        begin
-          binary = Process.executable_path ||
-                   "galaxy-ledger"
-
-          # Pass the prompt via stdin
-          Process.new(
-            binary,
-            args: [
-              "extract-user",
-              "--session",
-              session_identifier,
-            ],
-            input: IO::Memory.new(prompt),
-            output: Process::Redirect::Close,
-            error: Process::Redirect::Close,
-          )
-        rescue
-          # Silently fail - extraction is best-effort
-        end
       end
 
       private def parse_hook_input

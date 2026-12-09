@@ -1,10 +1,10 @@
 require "../spec_helper"
 
-describe GalaxyLedger::Extraction::ClaudeCLI do
+describe GalaxyLedger::ClaudeCLI do
   describe ".build_args" do
     describe "base invocation" do
       it "runs in print mode with JSON output" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
         )
@@ -15,7 +15,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "passes the prompt and content as the final argument" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
         )
@@ -24,7 +24,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "omits the model flag when no model is given" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
         )
@@ -35,7 +35,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
 
     describe "model override" do
       it "passes the model as a flag and value pair" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
           model: "sonnet",
@@ -46,7 +46,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "keeps the prompt last so the model flag cannot consume it" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
           model: "sonnet",
@@ -58,7 +58,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
 
     describe "structured output schema" do
       it "passes the schema as a flag and value pair" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
           json_schema: %({"type":"object"}),
@@ -69,7 +69,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "omits the schema flag when no schema is given" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
         )
@@ -78,7 +78,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "keeps the prompt last so the schema flag cannot consume it" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
           model: "sonnet",
@@ -96,7 +96,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       # still pass on the day something started supplying a config, with
       # every server in it loading again.
       it "loads no MCP servers" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
         )
@@ -106,7 +106,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "loads none whatever else the caller asks for" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
           model: "sonnet",
@@ -118,7 +118,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       it "keeps the prompt last so the flag cannot consume it" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
         )
@@ -134,7 +134,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       # that works. --prefill was passed for months, did nothing, and the
       # malformed responses it was meant to prevent kept happening.
       it "does not pass a prefill flag" do
-        args = GalaxyLedger::Extraction::ClaudeCLI.build_args(
+        args = GalaxyLedger::ClaudeCLI.build_args(
           content: "some content",
           prompt: "some prompt",
           model: "sonnet",

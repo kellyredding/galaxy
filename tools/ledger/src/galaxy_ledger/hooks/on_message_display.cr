@@ -34,7 +34,7 @@ module GalaxyLedger
 
       def run
         # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from
-        # extraction subprocesses)
+        # claude -p one-shots)
         return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
         parse_hook_input

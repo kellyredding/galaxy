@@ -58,7 +58,7 @@ module GalaxyLedger
       rest = positional_args[1..]? || [] of String
 
       # Skip hooks early when GALAXY_SKIP_HOOKS is set (prevents recursion
-      # from extraction subprocesses), or when the `claude` firing them runs
+      # from claude -p one-shots), or when the `claude` firing them runs
       # inside a tracked session and so is not a session of its own.  Drain
       # stdin first so the parent process's copy fiber can complete without
       # a Broken pipe error.
@@ -71,12 +71,6 @@ module GalaxyLedger
       case command
       when "config"
         handle_config_command(rest)
-      when "search"
-        handle_search_command(rest)
-      when "list-entries"
-        handle_list_entries_command(rest)
-      when "add"
-        handle_add_command(rest)
       when "on-startup"
         handle_on_startup_command(rest)
       when "on-stop"
@@ -113,10 +107,6 @@ module GalaxyLedger
         handle_install_command(rest)
       when "uninstall"
         handle_uninstall_command(rest)
-      when "extract-user"
-        handle_extract_user_command(rest)
-      when "extract-assistant"
-        handle_extract_assistant_command(rest)
       when "list-files"
         handle_list_files_command(rest)
       when "update-session-metrics"
@@ -163,12 +153,9 @@ module GalaxyLedger
       Usage: galaxy-ledger [command] [options]
 
       Commands:
-        search              Search entries using full-text search
-        list-entries        List recent entries
         list-files          List session file access records
-        add                 Add an entry (learning, decision, direction, etc.)
         spend               Show token and cost usage over time
-        prune               Prune old session entries and files
+        prune               Prune old sessions' file access records
         backup              Manage database backups
         config              Manage configuration
         suggest-name        Generate/improve session name via LLM one-shot
@@ -193,7 +180,7 @@ module GalaxyLedger
         on-post-tool-use    Track file operations with type detection
         on-subagent-start      Dispatch agent start to galaxy-agents
         on-subagent-stop       Dispatch agent stop to galaxy-agents
-        on-user-prompt-submit  Capture user directions/preferences
+        on-user-prompt-submit  Open the turn a prompt starts
         allow-permission       Answer PermissionRequest with allow
                                (driven sessions only, passed inline)
 
@@ -287,19 +274,14 @@ module GalaxyLedger
           warnings.at_warning_threshold   Show warning at warning % (default: true)
           warnings.at_critical_threshold  Show critical at critical % (default: true)
 
-        extraction.*                 Notes saved by a background Claude run
-          extraction.enabled              Save notes after each message and reply (default: false)
-          extraction.on_stop              When enabled, after replies as well (default: true)
-          extraction.on_guideline_read    Extract from guideline files (default: true)
-
         storage.*                    Storage settings
           storage.postgres_enabled        Use PostgreSQL + pgvector (default: false)
           storage.postgres_host_port      Host port for Postgres (default: 5433)
           storage.embeddings_enabled      Generate embeddings (default: false)
           storage.openai_api_key_env_var  Env var for OpenAI key (default: GALAXY_OPENAI_API_KEY)
 
-        restoration.*                Context restoration settings
-          restoration.max_essential_tokens  Token budget for essentials (default: 2000)
+        suggested_name.*             Session names suggested by a Claude one-shot
+          suggested_name.enabled          Suggest a name after replies (default: true)
 
       EXAMPLES:
         galaxy-ledger config set thresholds.warning 75
@@ -417,20 +399,6 @@ module GalaxyLedger
       puts "  #{CONFIG_FILE}"
     end
 
-    private def self.build_filter_summary(
-      entry_type : String?,
-      importance : String?,
-      category : String?,
-      session_id : String? = nil,
-    ) : Array(String)
-      filters = [] of String
-      filters << "session=#{session_id[0, 8]}..." if session_id
-      filters << "type=#{entry_type}" if entry_type
-      filters << "importance=#{importance}" if importance
-      filters << "category=#{category}" if category
-      filters
-    end
-
     # Resolve a --pid or --session value to a ledger_session_id via database lookup.
     # Exits with error if not found.
     private def self.resolve_pid_to_ledger_session_id(pid_str : String) : Int64
@@ -467,350 +435,6 @@ module GalaxyLedger
       end
 
       id
-    end
-
-    private def self.output_entries_json(entries : Array(Database::StoredEntry))
-      JSON.build(STDOUT, indent: "  ") do |json|
-        json.object do
-          json.field "entries" do
-            json.array do
-              entries.each do |entry|
-                json.object do
-                  json.field "id", entry.id
-                  json.field "entry_type", entry.entry_type
-                  json.field "source", entry.source
-                  json.field "content", entry.content
-                  json.field "importance", entry.importance
-                  json.field "category", entry.category
-                  json.field "keywords", entry.keywords
-                  json.field "source_file", entry.source_file
-                  json.field "ledger_session_id", entry.ledger_session_id
-                  json.field "created_at", entry.created_at
-                end
-              end
-            end
-          end
-        end
-      end
-      puts ""
-    end
-
-    private def self.truncate(text : String, max_length : Int32) : String
-      if text.size <= max_length
-        text.gsub("\n", "\\n")
-      else
-        text[0, max_length - 3].gsub("\n", "\\n") + "..."
-      end
-    end
-
-    private def self.handle_search_command(args : Array(String))
-      # Check for help flag first (only if it's a standalone argument, not a value)
-      if args.empty? || args.first? == "-h" || args.first? == "--help"
-        show_search_help
-        return
-      end
-
-      # Parse options
-      entry_type : String? = nil
-      importance : String? = nil
-      category : String? = nil
-      session_id : String? = nil
-      pid_str : String? = nil
-      ledger_session_id_str : String? = nil
-      prefix_match = true
-      json_output = false
-      query : String? = nil
-
-      i = 0
-      while i < args.size
-        arg = args[i]
-        if arg == "--query" && i + 1 < args.size
-          query = args[i + 1]
-          i += 2
-        elsif arg == "--type" && i + 1 < args.size
-          entry_type = args[i + 1]
-          unless ENTRY_TYPES.includes?(entry_type)
-            STDERR.puts "Error: Invalid type '#{entry_type}'"
-            STDERR.puts "Valid types: #{ENTRY_TYPES.join(", ")}"
-            exit(1)
-          end
-          i += 2
-        elsif arg == "--importance" && i + 1 < args.size
-          importance = args[i + 1]
-          unless IMPORTANCE_LEVELS.includes?(importance)
-            STDERR.puts "Error: Invalid importance '#{importance}'"
-            STDERR.puts "Valid levels: #{IMPORTANCE_LEVELS.join(", ")}"
-            exit(1)
-          end
-          i += 2
-        elsif arg == "--category" && i + 1 < args.size
-          category = args[i + 1]
-          i += 2
-        elsif arg == "--session" && i + 1 < args.size
-          session_id = args[i + 1]
-          i += 2
-        elsif arg == "--pid" && i + 1 < args.size
-          pid_str = args[i + 1]
-          i += 2
-        elsif arg == "--ledger-session-id" && i + 1 < args.size
-          ledger_session_id_str = args[i + 1]
-          i += 2
-        elsif arg == "--json"
-          json_output = true
-          i += 1
-        elsif arg == "--exact"
-          prefix_match = false
-          i += 1
-        else
-          # Unknown argument
-          STDERR.puts "Error: Unknown option '#{arg}'"
-          STDERR.puts "Run 'galaxy-ledger search --help' for usage"
-          exit(1)
-        end
-      end
-
-      unless query
-        STDERR.puts "Error: --query is required"
-        STDERR.puts "Run 'galaxy-ledger search --help' for usage"
-        exit(1)
-      end
-
-      # Resolve --ledger-session-id, --pid, or --session to ledger_session_id
-      ledger_session_id : Int64? = nil
-      if lsid_str = ledger_session_id_str
-        ledger_session_id = resolve_ledger_session_id_str(lsid_str)
-      elsif ps = pid_str
-        ledger_session_id = resolve_pid_to_ledger_session_id(ps)
-      elsif sid = session_id
-        ledger_session_id = resolve_session_to_ledger_session_id(sid)
-      end
-
-      entries = if lsid = ledger_session_id
-                  Database.search_in_session(lsid, query, entry_type: entry_type, importance: importance, category: category, prefix_match: prefix_match)
-                else
-                  Database.search(query, entry_type: entry_type, importance: importance, category: category, prefix_match: prefix_match)
-                end
-
-      if json_output
-        output_entries_json(entries)
-        return
-      end
-
-      if entries.empty?
-        puts "No results found for: #{query}"
-        filters = build_filter_summary(entry_type, importance, category, session_id)
-        puts "  Filters: #{filters.join(", ")}" if filters.any?
-        return
-      end
-
-      puts "Search results for: #{query}"
-      filters = build_filter_summary(entry_type, importance, category, session_id)
-      puts "  Filters: #{filters.join(", ")}" if filters.any?
-      puts "  Found: #{entries.size} entries"
-      puts ""
-
-      entries.each_with_index do |entry, idx|
-        # Show category in header if present
-        header = "[#{idx + 1}] #{entry.entry_type} (#{entry.importance})"
-        header += " [#{entry.category}]" if entry.category
-        puts header
-        if source = entry.source
-          puts "    Source: #{source}"
-        end
-        if source_file = entry.source_file
-          puts "    File: #{source_file}"
-        end
-        puts "    Session: ##{entry.ledger_session_id}"
-        puts "    Content: #{truncate(entry.content, 100)}"
-        # Show keywords if present
-        keywords = entry.keywords_array
-        puts "    Keywords: #{keywords.join(", ")}" if keywords.any?
-        puts "    Created: #{entry.created_at}"
-        puts ""
-      end
-    end
-
-    private def self.show_search_help
-      puts <<-HELP
-      galaxy-ledger search - Search ledger entries
-
-      USAGE:
-        galaxy-ledger search --query "QUERY" [options]
-
-      REQUIRED:
-        --query QUERY         The search query (supports prefix matching by default)
-                              Searches across content, keywords, category, and source file
-
-      OPTIONS:
-        --pid PID             Scope search to session by Claude Code PID
-        --session ID          Scope search to a specific session (backward compat)
-        --ledger-session-id N Scope search by internal ledger session ID
-        --type TYPE           Filter by entry type
-        --importance LEVEL    Filter by importance (high, medium, low)
-        --category CATEGORY   Filter by category (e.g., ruby-style, rspec, git-workflow)
-        --exact               Disable prefix matching (exact word match only)
-        --json                Output as JSON
-        -h, --help            Show this help
-
-      ENTRY TYPES:
-        #{ENTRY_TYPES.join(", ")}
-
-      EXAMPLES:
-        galaxy-ledger search --query "JWT authentication"
-        galaxy-ledger search --query "database" --type learning
-        galaxy-ledger search --query "Redis" --importance high
-        galaxy-ledger search --query "trailing" --category ruby-style
-        galaxy-ledger search --query "trail"          # Finds "trailing" (prefix match)
-        galaxy-ledger search --query "trail" --exact  # No match (exact only)
-        galaxy-ledger search --query "--help"         # Search for literal "--help"
-        galaxy-ledger search --query "auth" --session abc123  # Session-scoped search
-        galaxy-ledger search --query "auth" --ledger-session-id 42
-      HELP
-    end
-
-    private def self.handle_list_entries_command(args : Array(String))
-      # Check for help flag first (only if it's a standalone argument, not a value)
-      if args.first? == "-h" || args.first? == "--help"
-        show_list_entries_help
-        return
-      end
-
-      # Parse options
-      limit = 20
-      entry_type : String? = nil
-      importance : String? = nil
-      session_id : String? = nil
-      pid_str : String? = nil
-      ledger_session_id_str : String? = nil
-      json_output = false
-
-      i = 0
-      while i < args.size
-        arg = args[i]
-        if arg == "--type" && i + 1 < args.size
-          entry_type = args[i + 1]
-          unless ENTRY_TYPES.includes?(entry_type)
-            STDERR.puts "Error: Invalid type '#{entry_type}'"
-            STDERR.puts "Valid types: #{ENTRY_TYPES.join(", ")}"
-            exit(1)
-          end
-          i += 2
-        elsif arg == "--importance" && i + 1 < args.size
-          importance = args[i + 1]
-          unless IMPORTANCE_LEVELS.includes?(importance)
-            STDERR.puts "Error: Invalid importance '#{importance}'"
-            STDERR.puts "Valid levels: #{IMPORTANCE_LEVELS.join(", ")}"
-            exit(1)
-          end
-          i += 2
-        elsif arg == "--session" && i + 1 < args.size
-          session_id = args[i + 1]
-          i += 2
-        elsif arg == "--pid" && i + 1 < args.size
-          pid_str = args[i + 1]
-          i += 2
-        elsif arg == "--ledger-session-id" && i + 1 < args.size
-          ledger_session_id_str = args[i + 1]
-          i += 2
-        elsif arg == "--json"
-          json_output = true
-          i += 1
-        elsif arg == "--limit" && i + 1 < args.size
-          limit = args[i + 1].to_i? || 20
-          i += 2
-        elsif arg.to_i? && arg.to_i > 0
-          limit = arg.to_i
-          i += 1
-        else
-          i += 1
-        end
-      end
-
-      # Resolve --ledger-session-id, --pid, or --session to ledger_session_id
-      ledger_session_id : Int64? = nil
-      if lsid_str = ledger_session_id_str
-        ledger_session_id = resolve_ledger_session_id_str(lsid_str)
-      elsif ps = pid_str
-        ledger_session_id = resolve_pid_to_ledger_session_id(ps)
-      elsif sid = session_id
-        ledger_session_id = resolve_session_to_ledger_session_id(sid)
-      end
-
-      entries = Database.query_recent_filtered(limit, entry_type, importance, ledger_session_id: ledger_session_id)
-
-      if json_output
-        output_entries_json(entries)
-        return
-      end
-
-      if entries.empty?
-        puts "No entries in ledger."
-        filters = build_filter_summary(entry_type, importance, nil, session_id)
-        puts "  Filters: #{filters.join(", ")}" if filters.any?
-        puts "  Database: #{Database.database_path}"
-        return
-      end
-
-      total = Database.count
-      header = "Recent ledger entries (showing #{entries.size}"
-      header += " of #{total}" unless entry_type || importance || ledger_session_id
-      header += "):"
-      puts header
-      filters = build_filter_summary(entry_type, importance, nil, session_id)
-      puts "  Filters: #{filters.join(", ")}" if filters.any?
-      puts ""
-
-      entries.each_with_index do |entry, idx|
-        # Show category in header if present
-        header = "[#{idx + 1}] #{entry.entry_type} (#{entry.importance})"
-        header += " [#{entry.category}]" if entry.category
-        puts header
-        if source = entry.source
-          puts "    Source: #{source}"
-        end
-        if source_file = entry.source_file
-          puts "    File: #{source_file}"
-        end
-        puts "    Session: ##{entry.ledger_session_id}"
-        puts "    Content: #{truncate(entry.content, 100)}"
-        # Show keywords if present
-        keywords = entry.keywords_array
-        puts "    Keywords: #{keywords.join(", ")}" if keywords.any?
-        puts "    Created: #{entry.created_at}"
-        puts ""
-      end
-    end
-
-    private def self.show_list_entries_help
-      puts <<-HELP
-      galaxy-ledger list-entries - List recent ledger entries
-
-      USAGE:
-        galaxy-ledger list-entries [options]
-
-      OPTIONS:
-        --pid PID               Scope listing to session by Claude Code PID
-        --session ID            Scope listing to a specific session (backward compat)
-        --ledger-session-id N   Scope listing by internal ledger session ID
-        --limit N               Number of entries to show (default: 20)
-        --type TYPE             Filter by entry type
-        --importance LEVEL      Filter by importance (high, medium, low)
-        --json                  Output as JSON
-        -h, --help              Show this help
-
-      ENTRY TYPES:
-        #{ENTRY_TYPES.join(", ")}
-
-      EXAMPLES:
-        galaxy-ledger list-entries
-        galaxy-ledger list-entries --limit 50
-        galaxy-ledger list-entries --type guideline
-        galaxy-ledger list-entries --importance high
-        galaxy-ledger list-entries --limit 10 --type learning --importance medium
-        galaxy-ledger list-entries --session abc123                    # Session-scoped listing
-        galaxy-ledger list-entries --session abc123 --type learning    # Session + type filter
-        galaxy-ledger list-entries --json --ledger-session-id 42
-      HELP
     end
 
     private def self.handle_list_files_command(args : Array(String))
@@ -966,128 +590,6 @@ module GalaxyLedger
       HELP
     end
 
-    private def self.handle_add_command(args : Array(String))
-      # Check for help flag first (only if it's a standalone argument, not a value)
-      if args.empty? || args.first? == "-h" || args.first? == "--help"
-        show_add_help
-        return
-      end
-
-      # Parse options
-      entry_type : String? = nil
-      content : String? = nil
-      importance = "medium"
-      session_id = "manual-#{Time.utc.to_unix}"
-
-      i = 0
-      while i < args.size
-        arg = args[i]
-        if arg == "--type" && i + 1 < args.size
-          entry_type = args[i + 1]
-          unless ENTRY_TYPES.includes?(entry_type)
-            STDERR.puts "Error: Invalid type '#{entry_type}'"
-            STDERR.puts "Valid types: #{ENTRY_TYPES.join(", ")}"
-            exit(1)
-          end
-          i += 2
-        elsif arg == "--content" && i + 1 < args.size
-          content = args[i + 1]
-          i += 2
-        elsif arg == "--importance" && i + 1 < args.size
-          importance = args[i + 1]
-          unless IMPORTANCE_LEVELS.includes?(importance)
-            STDERR.puts "Error: Invalid importance '#{importance}'"
-            STDERR.puts "Valid levels: #{IMPORTANCE_LEVELS.join(", ")}"
-            exit(1)
-          end
-          i += 2
-        elsif arg == "--session" && i + 1 < args.size
-          session_id = args[i + 1]
-          i += 2
-        else
-          # Unknown argument
-          STDERR.puts "Error: Unknown option '#{arg}'"
-          STDERR.puts "Run 'galaxy-ledger add --help' for usage"
-          exit(1)
-        end
-      end
-
-      unless entry_type
-        STDERR.puts "Error: --type is required"
-        STDERR.puts "Run 'galaxy-ledger add --help' for usage"
-        exit(1)
-      end
-
-      unless content
-        STDERR.puts "Error: --content is required"
-        STDERR.puts "Run 'galaxy-ledger add --help' for usage"
-        exit(1)
-      end
-
-      # Ensure session record exists (FK constraint)
-      ledger_session_id = Database.ensure_session(session_id)
-
-      if ledger_session_id <= 0
-        STDERR.puts "Error: failed to create or resolve session"
-        exit(1)
-      end
-
-      # Create entry and insert directly into database
-      entry = Entry.new(
-        entry_type: entry_type,
-        content: content,
-        importance: importance,
-        source: "user"
-      )
-
-      success = Database.insert(ledger_session_id, entry)
-
-      if success
-        puts "Added #{entry_type} to ledger"
-        puts "  Session: #{session_id}"
-        puts "  Importance: #{importance}"
-        puts "  Content: #{truncate(content, 80)}"
-      else
-        # May be a duplicate
-        puts "Entry already exists (duplicate content hash)"
-      end
-    end
-
-    private def self.show_add_help
-      puts <<-HELP
-      galaxy-ledger add - Add an entry to the ledger
-
-      USAGE:
-        galaxy-ledger add --type TYPE --content "CONTENT" [options]
-
-      REQUIRED:
-        --type TYPE           Entry type (see ENTRY TYPES below)
-        --content CONTENT     The content/text of the entry
-
-      OPTIONS:
-        --importance LEVEL    Importance level: high, medium, low (default: medium)
-        --session SESSION_ID  Session ID (default: manual-{timestamp})
-        -h, --help            Show this help
-
-      ENTRY TYPES:
-        learning              Key insight about the codebase
-        decision              Choice made with rationale
-        direction             Explicit instruction (always X, never Y)
-        preference            Stated preference about style/approach
-        discovery             Something learned during exploration
-        guideline             Extracted guideline rule
-        implementation_plan   Implementation plan context
-        constraint            Limitation or requirement
-        reference             URL/issue reference
-
-      EXAMPLES:
-        galaxy-ledger add --type learning --content "JWT tokens expire after 15 minutes"
-        galaxy-ledger add --type decision --content "Using Redis for caching" --importance high
-        galaxy-ledger add --type direction --content "Always use trailing commas"
-        galaxy-ledger add --type learning --content "Test content" --session my-session-id
-      HELP
-    end
-
     private def self.handle_on_startup_command(args : Array(String))
       if args.first? == "-h" || args.first? == "--help"
         show_on_startup_help
@@ -1169,7 +671,7 @@ module GalaxyLedger
         - Captures the last exchange (user message + assistant response)
         - Checks context percentage thresholds
         - Shows warnings at 70% and 85% context usage
-        - Spawns async extraction of learnings/decisions
+        - Spawns an async session name suggestion
 
       INPUT (stdin):
         JSON object with hook data:
@@ -1401,7 +903,7 @@ module GalaxyLedger
         Called by Claude Code's SessionStart hook after /clear.
         This hook:
         - Resolves session via env var / PID / hook session_id
-        - Queries tiered restoration data from SQLite
+        - Reads the session's guidelines, plans, files and artifacts
         - Builds systemMessage status line for user display
         - Returns additionalContext with full handoff markdown for agent restoration
 
@@ -1462,7 +964,7 @@ module GalaxyLedger
         Called by Claude Code's SessionStart hook after auto/manual compact.
         This hook:
         - Resolves session via env var / PID / hook session_id
-        - Queries tiered restoration data from SQLite
+        - Reads the session's guidelines, plans, files and artifacts
         - Builds systemMessage status line for user display
         - Returns additionalContext with full handoff markdown for agent restoration
 
@@ -1684,8 +1186,8 @@ module GalaxyLedger
       DESCRIPTION:
         Called by Claude Code's UserPromptSubmit hook when the user submits a prompt.
         This hook:
-        - Captures user messages for potential direction extraction
-        - Spawns async extraction process using Claude CLI
+        - Records turn:initiated and opens the turn the Stop hook closes
+        - Saves the session's first message
         - Runs async, non-blocking
 
       INPUT (stdin):
@@ -1703,13 +1205,8 @@ module GalaxyLedger
 
       BEHAVIOR:
         - Skips empty prompts
-        - Skips very short prompts (<10 chars) like "yes", "ok", "continue"
-        - Processes longer prompts through extraction
-        - Extraction uses Claude CLI to classify and persist learnings
-
-      ENTRY TYPES CREATED:
-        - direction: User prompt (source: user, importance: medium)
-          Note: Classified by extraction into specific types
+        - Tracks every other prompt's turn, short ones like "yes" included
+        - Saves only a first message of 10 characters or more
 
       HOOK CONFIGURATION:
         Add to ~/.claude/settings.json:
@@ -1923,11 +1420,12 @@ module GalaxyLedger
         - Hooks: Registered in Claude Code's settings.json
         - Skills: SKILL.md files symlinked into Claude Code's discovery path
 
+        It also reclaims, once, the disk space a database migration freed.
         Installation is idempotent — safe to run multiple times.
 
       WHAT GETS INSTALLED:
         Hooks (in #{SETTINGS_FILE}):
-          - UserPromptSubmit (async): Captures user messages
+          - UserPromptSubmit (async): Opens turns
           - PostToolUse (async): Tracks file operations
           - Stop: Captures last exchange, shows context warnings
           - SessionStart: Context restoration (startup, resume, clear, compact)
@@ -1994,6 +1492,11 @@ module GalaxyLedger
       else
         STDERR.puts ""
         STDERR.puts "❌ Failed to install skills"
+      end
+
+      if reclaimed = Database.reclaim_freed_space
+        puts ""
+        puts "✅ Reclaimed freed space: #{format_size(reclaimed[:before])} → #{format_size(reclaimed[:after])}"
       end
 
       if result.success?
@@ -2083,260 +1586,6 @@ module GalaxyLedger
         puts ""
         puts "Run 'galaxy-ledger install' to install missing components."
       end
-    end
-
-    # ========================================
-    # Extraction Commands (called by hooks)
-    # ========================================
-
-    private def self.handle_extract_user_command(args : Array(String))
-      if args.first? == "-h" || args.first? == "--help"
-        show_extract_user_help
-        return
-      end
-
-      # Parse args
-      session_id : String? = nil
-      i = 0
-      while i < args.size
-        arg = args[i]
-        if arg == "--session" && i + 1 < args.size
-          session_id = args[i + 1]
-          i += 2
-        else
-          i += 1
-        end
-      end
-
-      unless session_id
-        STDERR.puts "Error: --session is required"
-        exit(1)
-      end
-
-      # Resolve session_identifier to ledger_session_id
-      ledger_session_id = Database.resolve_session_identifier(session_id)
-      unless ledger_session_id
-        STDERR.puts "Error: no session found for identifier '#{session_id}'"
-        exit(1)
-      end
-
-      # Read prompt from stdin
-      prompt = STDIN.gets_to_end
-
-      if prompt.strip.empty?
-        return # Nothing to extract
-      end
-
-      # Run extraction
-      result = Extraction.extract_user_directions(prompt)
-
-      # Write extracted entries directly to database
-      if result.extractions.any?
-        entries = result.extractions.select(&.valid?).map do |e|
-          e.to_entry(source: "user")
-        end
-        inserted = Database.insert_many(ledger_session_id, entries)
-        if inserted > 0
-          STDERR.puts "[galaxy-ledger] Extracted #{inserted} user directions for session ##{ledger_session_id}"
-        end
-      end
-
-      # Record one-shot usage
-      if result.cost_usd > 0.0 || result.total_tokens > 0
-        Database.record_oneshot_usage(ledger_session_id, result.cost_usd, result.total_tokens)
-      end
-    end
-
-    private def self.show_extract_user_help
-      puts <<-HELP
-      galaxy-ledger extract-user - Extract directions from user prompt
-
-      USAGE:
-        galaxy-ledger extract-user --session SESSION_ID < prompt.txt
-
-      DESCRIPTION:
-        Called by hooks to extract directions, preferences, and constraints
-        from a user prompt using Claude CLI.
-
-        This is an internal command used by the UserPromptSubmit hook.
-      HELP
-    end
-
-    # Exponential backoff delays (in seconds) for transcript reading.
-    # Attempt 1: immediate, then 0.25s, 0.5s, 1.0s, 2.0s
-    # Total worst case: ~3.75 seconds
-    TRANSCRIPT_BACKOFF_DELAYS = [0.0, 0.25, 0.5, 1.0, 2.0]
-
-    private def self.handle_extract_assistant_command(args : Array(String))
-      if args.first? == "-h" || args.first? == "--help"
-        show_extract_assistant_help
-        return
-      end
-
-      # Parse args
-      session_id : String? = nil
-      input_file : String? = nil
-      transcript_path : String? = nil
-      i = 0
-      while i < args.size
-        arg = args[i]
-        if arg == "--session" && i + 1 < args.size
-          session_id = args[i + 1]
-          i += 2
-        elsif arg == "--input-file" && i + 1 < args.size
-          input_file = args[i + 1]
-          i += 2
-        elsif arg == "--transcript-path" && i + 1 < args.size
-          transcript_path = args[i + 1]
-          i += 2
-        else
-          i += 1
-        end
-      end
-
-      unless session_id
-        STDERR.puts "Error: --session is required"
-        exit(1)
-      end
-
-      unless input_file || transcript_path
-        STDERR.puts "Error: --input-file or --transcript-path is required"
-        exit(1)
-      end
-
-      # Resolve session_identifier to ledger_session_id
-      ledger_session_id = Database.resolve_session_identifier(session_id)
-      unless ledger_session_id
-        STDERR.puts "Error: no session found for identifier '#{session_id}'"
-        exit(1)
-      end
-
-      # Get user_message and assistant_content from the appropriate source
-      user_message : String = ""
-      assistant_content : String = ""
-
-      if tp = transcript_path
-        # Transcript-based flow: read with exponential backoff
-        user_message, assistant_content = read_transcript_with_backoff(tp, ledger_session_id)
-      elsif inf = input_file
-        # Input-file flow: direct read (backward compat / testing)
-        user_message, assistant_content = read_input_file(inf)
-      end
-
-      if user_message.strip.empty? || assistant_content.strip.empty?
-        return
-      end
-
-      # Run extraction and write results
-      run_extraction_and_write(ledger_session_id, user_message, assistant_content)
-
-      # Notify Galaxy.app to re-fetch session data (fire-and-forget).
-      # This fires after both exchange capture and summary extraction
-      # are complete, so the app gets the fully enriched data.
-      EventPublisher.publish(
-        ledger_session_id: ledger_session_id,
-        event: "session.metrics",
-      )
-    end
-
-    # Read transcript file with exponential backoff, waiting for a complete
-    # exchange (user message + assistant response). Returns the last
-    # user_message and assistant_content strings.
-    private def self.read_transcript_with_backoff(
-      transcript_path : String,
-      ledger_session_id : Int64,
-    ) : {String, String}
-      user_message = ""
-      assistant_content = ""
-
-      # No point retrying if the file doesn't exist at all — it won't
-      # appear between retries. The backoff is for partially-flushed files.
-      return {user_message, assistant_content} unless File.exists?(transcript_path)
-
-      TRANSCRIPT_BACKOFF_DELAYS.each_with_index do |delay, attempt|
-        if delay > 0
-          sleep (delay * 1000).to_i.milliseconds
-        end
-
-        entries = Transcript.parse(transcript_path)
-
-        recent = Transcript.extract_recent_exchanges(entries, limit: 1)
-        next if recent.empty?
-
-        last = recent.last
-        user_message = last.user_message
-        assistant_content = last.assistant_entries
-          .map(&.content).join("\n\n")
-
-        break unless assistant_content.strip.empty?
-      end
-
-      {user_message, assistant_content}
-    end
-
-    # Read user_message and assistant_content from an input file (legacy/testing path)
-    private def self.read_input_file(input_file : String) : {String, String}
-      input_json = File.read(input_file)
-      json = JSON.parse(input_json)
-      user_message = json["user_message"]?.try(&.as_s?) || ""
-      assistant_content = json["assistant_content"]?.try(&.as_s?) || ""
-
-      # Clean up temp file
-      File.delete(input_file) if File.exists?(input_file)
-
-      {user_message, assistant_content}
-    end
-
-    # Run extraction via Claude CLI and write all results to DB
-    private def self.run_extraction_and_write(
-      ledger_session_id : Int64,
-      user_message : String,
-      assistant_content : String,
-    )
-      begin
-        result = Extraction.extract_assistant_learnings(user_message, assistant_content)
-
-        # Write extracted entries directly to database
-        if result.extractions.any?
-          entries = result.extractions.select(&.valid?).map do |e|
-            e.to_entry(source: "assistant")
-          end
-          inserted = Database.insert_many(ledger_session_id, entries)
-          if inserted > 0
-            STDERR.puts "[galaxy-ledger] Extracted #{inserted} learnings for session ##{ledger_session_id}"
-          end
-        end
-
-        # Record one-shot usage
-        if result.cost_usd > 0.0 || result.total_tokens > 0
-          Database.record_oneshot_usage(ledger_session_id, result.cost_usd, result.total_tokens)
-        end
-      rescue ex
-        STDERR.puts "[galaxy-ledger] Extract assistant error: #{ex.message}"
-      end
-    end
-
-    private def self.show_extract_assistant_help
-      puts <<-HELP
-      galaxy-ledger extract-assistant - Extract learnings from assistant response
-
-      USAGE:
-        galaxy-ledger extract-assistant --session SESSION_ID --input-file FILE
-        galaxy-ledger extract-assistant --session SESSION_ID --transcript-path PATH
-
-      DESCRIPTION:
-        Called by hooks to extract learnings, decisions, and discoveries
-        from an assistant response using Claude CLI.
-
-        With --transcript-path, reads the transcript file with exponential
-        backoff to wait for the assistant response to be flushed. Also
-        captures the last exchange and writes it to the DB.
-
-        With --input-file, reads pre-extracted content directly (used for
-        testing).
-
-        This is an internal command used by the Stop hook.
-      HELP
     end
 
     # ========================================
@@ -3730,7 +2979,7 @@ module GalaxyLedger
 
       # Call Claude Haiku one-shot
       begin
-        run_result = Extraction::ClaudeCLI.run(
+        run_result = ClaudeCLI.run(
           content: context,
           prompt: SuggestedName.suggestion_prompt,
           model: SuggestedName::SUGGESTION_MODEL,
@@ -3879,7 +3128,12 @@ module GalaxyLedger
       custom_title
     end
 
-    # Read transcript entries with backoff (reusable for extraction and suggest-name)
+    # Exponential backoff delays (in seconds) for transcript reading.
+    # Attempt 1: immediate, then 0.25s, 0.5s, 1.0s, 2.0s
+    # Total worst case: ~3.75 seconds
+    TRANSCRIPT_BACKOFF_DELAYS = [0.0, 0.25, 0.5, 1.0, 2.0]
+
+    # Claude Code writes the reply to the transcript after the Stop hook fires.
     private def self.read_transcript_entries_with_backoff(transcript_path : String) : Array(Transcript::TranscriptEntry)
       # No point retrying if the file doesn't exist at all — it won't
       # appear between retries. The backoff is for partially-flushed files.
@@ -4158,18 +3412,17 @@ module GalaxyLedger
 
       puts "Prunable session data (by last-active date):"
       puts ""
-      puts "  %-20s %10s %10s %10s" % ["Period", "Sessions", "Entries", "Files"]
-      puts "  " + "─" * 52
+      puts "  %-20s %10s %10s" % ["Period", "Sessions", "Files"]
+      puts "  " + "─" * 41
 
       Database::PRUNE_PERIODS.each_key do |label|
         counts = summary[label]?
         next unless counts
-        next if counts.sessions == 0 && counts.entries == 0 && counts.files == 0
+        next if counts.sessions == 0 && counts.files == 0
 
-        puts "  %-20s %10s %10s %10s" % [
+        puts "  %-20s %10s %10s" % [
           "Older than #{label}",
           format_number(counts.sessions),
-          format_number(counts.entries),
           format_number(counts.files),
         ]
       end
@@ -4195,7 +3448,6 @@ module GalaxyLedger
       puts "Sessions last active before #{cutoff_display} (#{days} days): #{format_number(counts.sessions)}"
       puts ""
       puts "Would prune:"
-      puts "  Entries:  #{format_number(counts.entries)}"
       puts "  Files:    #{format_number(counts.files)}"
       puts ""
       puts "Preserved:"
@@ -4214,16 +3466,15 @@ module GalaxyLedger
         puts "Note: #{active} active #{active == 1 ? "session" : "sessions"} detected. VACUUM may fail if database is locked."
       end
 
-      result = Database.prune_session_data(cutoff)
+      files_deleted = Database.prune_session_data(cutoff)
 
-      if result[:entries] == 0 && result[:files] == 0
+      if files_deleted == 0
         puts "No data to prune for sessions older than #{duration_label} (#{days} days)."
         return
       end
 
       puts "Pruned session data older than #{duration_label} (#{days} days):"
-      puts "  Entries deleted:  #{format_number(result[:entries])}"
-      puts "  Files deleted:    #{format_number(result[:files])}"
+      puts "  Files deleted:    #{format_number(files_deleted)}"
 
       vacuum_result = Database.vacuum_database
       puts ""
@@ -4234,7 +3485,7 @@ module GalaxyLedger
 
     private def self.show_prune_help
       puts <<-HELP
-      galaxy-ledger prune - Prune old session entries and files
+      galaxy-ledger prune - Prune old sessions' file access records
 
       USAGE:
         galaxy-ledger prune --summary                    Show all pruning options
@@ -4251,9 +3502,9 @@ module GalaxyLedger
         -h, --help           Show this help
 
       DESCRIPTION:
-        Prunes entries and file-access records from sessions that haven't
-        been active within the specified period. Session records, daily
-        usage metrics are always preserved.
+        Prunes file-access records from sessions that haven't been active
+        within the specified period. Session records and daily usage
+        metrics are always preserved.
 
         Default mode is preview (dry run). Use --apply to execute.
         After pruning, the database is automatically vacuumed to

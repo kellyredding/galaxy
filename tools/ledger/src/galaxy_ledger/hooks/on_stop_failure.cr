@@ -6,8 +6,8 @@ module GalaxyLedger
     # response fails (API error, rate limit, etc.).
     #
     # Minimal hook — only consumes the turn state file and
-    # records a turn:failed timeline event. No extraction,
-    # no context indicator.
+    # records a turn:failed timeline event. No name
+    # suggestion, no context indicator.
     class OnStopFailure
       @stdin_session_identifier : String?
       @transcript_path : String?
@@ -47,7 +47,7 @@ module GalaxyLedger
         return unless stdin_sid
 
         # Filter: session_id must match the ledger's current
-        # session identifier (skip extraction sub-sessions)
+        # session identifier (skip one-shot sub-sessions)
         return unless stdin_sid == current_sid
 
         # Whether or not a turn was open: the failure is displayed either way.

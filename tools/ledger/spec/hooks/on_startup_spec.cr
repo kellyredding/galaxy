@@ -116,18 +116,12 @@ describe "OnStartup additionalContext" do
     ctx.should contain("action needed for any of these")
   end
 
-  it "promises decisions and learnings only while notes are on" do
+  it "promises no decisions or learnings" do
     hook_input = {"session_id" => "startup-ctx-notes-#{Random.rand(10000)}"}.to_json
-    context = -> { run_binary(["on-startup"], stdin: hook_input)[:output].downcase }
+    output = run_binary(["on-startup"], stdin: hook_input)[:output].downcase
 
-    off = context.call
-    off.should_not contain("decision")
-    off.should_not contain("learning")
-
-    with_notes_on
-    on = context.call
-    on.should contain("**decisions**")
-    on.should contain("**learnings**")
+    output.should_not contain("decision")
+    output.should_not contain("learning")
   end
 
   it "includes tiered lookup directives" do

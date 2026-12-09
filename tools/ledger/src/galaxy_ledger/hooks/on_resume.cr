@@ -65,17 +65,10 @@ module GalaxyLedger
         # Fetch session record for cwd/git_branch
         session_record = Database.get_session_by_id(ledger_session_id)
 
-        # Query existing session data for awareness + restoration
-        restoration = Helpers.notes(ledger_session_id)
         files = Database.session_files(ledger_session_id)
 
         # Record timeline event (fire-and-forget)
         begin
-          decisions = restoration.tier1
-            .high_importance_decisions.size +
-                      restoration.tier2.medium_decisions.size
-          learnings = restoration.tier2.learnings.size
-
           Process.new(
             TIMELINE_BIN.to_s,
             args: [
@@ -89,11 +82,9 @@ module GalaxyLedger
               "ledger-session-id--#{ledger_session_id}",
               "--detail-data",
               {
-                cwd:             Dir.current,
-                git_branch:      compute_git_branch,
-                decisions_count: decisions,
-                learnings_count: learnings,
-                files_count:     files.size,
+                cwd:         Dir.current,
+                git_branch:  compute_git_branch,
+                files_count: files.size,
               }.to_json,
             ],
             input: Process::Redirect::Close,
@@ -108,14 +99,12 @@ module GalaxyLedger
         system_message = Helpers.build_system_message(
           prefix: "Resumed",
           empty_message: "Session resumed",
-          restoration: restoration,
           files: files,
         )
 
-        # Build awareness context with brief restoration summary
+        # Build awareness context with a brief summary of tracked files
         context = build_resume_context(
           claude_pid: claude_pid,
-          restoration: restoration,
           files: files,
           cwd: Helpers.best_cwd(session_record),
           git_branch: session_record.try(&.git_branch),
@@ -201,7 +190,7 @@ module GalaxyLedger
       # recycled a PID that was last registered weeks ago to a real
       # long-running session. We MUST NOT CASCADE-delete those. Only
       # proceed if the candidate looks like a freshly-created, empty
-      # orphan (recent started_at, zero entries/files, minimal PIDs and
+      # orphan (recent started_at, no files or turns, minimal PIDs and
       # identifiers). Otherwise leave it alone — register_claude_pid on
       # the caller will UPDATE the stale PID row in place, preserving
       # the real session's data.
@@ -240,9 +229,8 @@ module GalaxyLedger
       # A session qualifies as an OnStartup-created orphan only if it
       # was created moments ago and holds nothing beyond the PID +
       # identifier rows OnStartup itself registers. Any deviation
-      # (a conversation, entries, session files, age, extra
-      # PIDs/identifiers) means the row belongs to a real session we
-      # must preserve.
+      # (a conversation, session files, age, extra PIDs/identifiers)
+      # means the row belongs to a real session we must preserve.
       FRESH_ORPHAN_MAX_AGE_SECONDS = 300
 
       private def looks_like_fresh_orphan?(candidate_session_id : Int64) : Bool
@@ -263,7 +251,6 @@ module GalaxyLedger
           return false
         end
 
-        return false if Database.count_by_session(candidate_session_id) > 0
         return false unless Database.session_files(candidate_session_id).empty?
         return false if Database.session_pids(candidate_session_id).size > 1
         return false if Database.session_identifiers(candidate_session_id).size > 2
@@ -291,7 +278,6 @@ module GalaxyLedger
 
       private def build_resume_context(
         claude_pid : Int64,
-        restoration : Database::RestorationResult,
         files : Array(Database::SessionFile),
         cwd : String? = nil,
         git_branch : String? = nil,
@@ -329,11 +315,9 @@ module GalaxyLedger
         lines << "action needed for any of these."
         lines << ""
 
-        # Brief restoration summary (not the full handoff — Claude Code
-        # already restores the conversation history on resume)
-        has_data = restoration.total_count > 0 || files.size > 0
-
-        if has_data
+        # Brief summary (not the full handoff — Claude Code already
+        # restores the conversation history on resume)
+        if files.size > 0
           lines << "This is a **resumed session**. The conversation history is already"
           lines << "restored by Claude Code. The ledger has additional accumulated"
           lines << "context from this session:"
@@ -344,11 +328,6 @@ module GalaxyLedger
           counts << "#{g} guideline#{g == 1 ? "" : "s"}" if g > 0
           p = files.count { |f| f.file_type == "implementation_plan" }
           counts << "#{p} plan#{p == 1 ? "" : "s"}" if p > 0
-          d = restoration.tier1.high_importance_decisions.size +
-              restoration.tier2.medium_decisions.size
-          counts << "#{d} decisions" if d > 0
-          l = restoration.tier2.learnings.size
-          counts << "#{l} learnings" if l > 0
           f = files.size
           counts << "#{f} session files tracked" if f > 0
 

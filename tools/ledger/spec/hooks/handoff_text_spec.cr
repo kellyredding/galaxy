@@ -19,7 +19,6 @@ private def handoff(session : Int64, artifacts = [] of JSON::Any) : String
     git_branch: "main",
     files: GalaxyLedger::Database.session_files(session),
     artifacts: artifacts,
-    restoration: GalaxyLedger::Database.query_for_restoration(session),
   ).to_s
 end
 
@@ -28,27 +27,28 @@ private def guideline(session : Int64, name : String)
     session, "/home/user/agent-guidelines/#{name}.md", :read, file_type: "guideline")
 end
 
-private def note(session : Int64, type : String, content : String, importance = "high")
-  GalaxyLedger::Database.insert(session, GalaxyLedger::Entry.new(
-    entry_type: type, content: content, importance: importance))
-end
-
 describe GalaxyLedger::Hooks::HandoffText do
   it "puts Required Reading, then the conversation command, ahead of everything else" do
     session = handoff_session
     guideline(session, "style")
-    note(session, "decision", "Use SQLite")
     GalaxyLedger::Database.upsert_session_file(session, "/home/user/app.cr", :edit)
 
     text = handoff(session, artifacts(2))
 
     places = [
       "## Session Context Handoff", "**Ledger PID**: `99`", "### Required Reading",
-      "galaxy-timeline conversation --pid 99", "### Key Decisions",
+      "galaxy-timeline conversation --pid 99",
       "### Session Artifacts (2 saved)", "### Session File Manifest (1 edited or written, 1 read)",
       "### Before Your Next Response",
     ].map { |part| text.index!(part) }
     places.should eq(places.sort)
+  end
+
+  it "has no notes section" do
+    text = handoff(handoff_session)
+
+    text.should_not contain("Key Decisions")
+    text.should_not contain("Recent Learnings")
   end
 
   it "shows the newest of each list, its total, and how to see the rest" do
@@ -73,28 +73,14 @@ describe GalaxyLedger::Hooks::HandoffText do
       GalaxyLedger::Database.upsert_session_file(
         session, "/private/tmp/a-very-long-scratch-folder-name/" + "x" * 80 + "/file-#{i}.cr", i.even? ? :edit : :read)
     end
-    10.times { |i| note(session, "decision", "decision #{i} " + "d" * 400) }
-    5.times { |i| note(session, "decision", "smaller #{i} " + "😀" * 300, "medium") }
-    5.times { |i| note(session, "learning", "learned #{i} " + "l" * 400) }
 
-    text = handoff(session, artifacts(1300, "A title that goes on " + "t" * 200))
+    text = handoff(session, artifacts(1300, "A title that goes on " + "😀" * 200))
 
     text.to_utf16.size.should be <= 10_000
     names.each { |name| text.includes?("- `/home/user/agent-guidelines/#{name}.md`\n").should be_true }
     text.should contain("galaxy-timeline conversation --pid 99")
     text.should contain("### Session Artifacts (1300 saved)")
     text.should contain("(300 edited or written, ")
-    text.should contain("decision 0 ")
-  end
-
-  it "shortens the lists before dropping any note" do
-    session = handoff_session
-    10.times { |i| note(session, "decision", "decision #{i} " + "d" * 500) }
-
-    text = handoff(session, artifacts(100, "t" * 200))
-
-    10.times { |i| text.includes?("decision #{i} ").should be_true }
-    text.to_utf16.size.should be <= HandoffText::LIMIT
   end
 
   it "keeps every guideline even when they alone are too long" do

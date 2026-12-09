@@ -1,24 +1,5 @@
 require "../spec_helper"
 
-# Helper to create a test session with database entries.
-# Returns the ledger_session_id (Int64) for use in subsequent DB calls.
-def create_test_session_with_entries(session_id : String, entry_count : Int32 = 3) : Int64
-  # Create session record first to satisfy FK constraint on ledger_entries
-  ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-  entry_count.times do |i|
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Test learning #{i + 1}",
-      importance: "medium",
-      created_at: "2026-02-01T10:0#{i}:00Z"
-    )
-    GalaxyLedger::Database.insert(ledger_session_id, entry)
-  end
-
-  ledger_session_id
-end
-
 # Helper to create a session with a registered PID for CLI tests.
 # Returns the ledger_session_id (Int64).
 def create_session_with_pid(pid : Int64) : Int64
@@ -125,12 +106,10 @@ describe "CLI Integration" do
         result[:output].strip.should eq("true")
       end
 
-      it "handles deeply nested keys" do
-        result = run_binary(["config", "set", "restoration.tier2_limits.learnings", "8"])
-        result[:status].should eq(0)
-
-        result = run_binary(["config", "get", "restoration.tier2_limits.learnings"])
-        result[:output].strip.should eq("8")
+      it "refuses the removed notes settings" do
+        result = run_binary(["config", "set", "extraction.enabled", "true"])
+        result[:error].should contain("Unknown setting")
+        result[:status].should_not eq(0)
       end
 
       it "outputs error for invalid value" do
@@ -196,352 +175,13 @@ describe "CLI Integration" do
     end
   end
 
-  describe "search subcommand" do
-    before_each do
-      # Clean database for isolation
-      db_path = GalaxyLedger::Database.database_path
-      File.delete(db_path) if File.exists?(db_path)
-    end
-
-    it "searches for entries with --query flag" do
-      # Add entries via add command
-      run_binary(["add", "--type", "learning", "--content", "JWT tokens expire after 15 minutes"])
-      run_binary(["add", "--type", "decision", "--content", "Using Redis for session caching"])
-
-      result = run_binary(["search", "--query", "JWT"])
-      result[:status].should eq(0)
-      result[:output].should contain("Search results")
-      result[:output].should contain("JWT tokens")
-    end
-
-    it "shows no results message when nothing matches" do
-      run_binary(["add", "--type", "learning", "--content", "Something else entirely"])
-
-      result = run_binary(["search", "--query", "nonexistent"])
-      result[:status].should eq(0)
-      result[:output].should contain("No results found")
-    end
-
-    it "shows help when no arguments provided" do
-      result = run_binary(["search"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-      result[:output].should contain("--query")
-    end
-
-    it "shows help with --help flag" do
-      result = run_binary(["search", "--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-      result[:output].should contain("--query QUERY")
-      result[:output].should contain("EXAMPLES")
-    end
-
-    it "shows help with -h flag" do
-      result = run_binary(["search", "-h"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-    end
-
-    it "shows error when --query is missing" do
-      result = run_binary(["search", "--type", "learning"])
-      result[:error].should contain("--query is required")
-      result[:status].should_not eq(0)
-    end
-
-    it "can search for literal --help with --query flag (does not show help)" do
-      # The key test here is that --query "--help" performs a search,
-      # not that it shows help documentation
-      result = run_binary(["search", "--query", "--help"])
-      result[:status].should eq(0)
-      # Should attempt search, not show help text
-      # Output will be "No results found" or "Search results" - either is fine
-      # It should NOT contain "USAGE:" which indicates help was shown
-      result[:output].should_not contain("USAGE:")
-      result[:output].should_not contain("REQUIRED:")
-    end
-
-    it "shows error for unknown option" do
-      result = run_binary(["search", "--unknown", "value"])
-      result[:error].should contain("Unknown option")
-      result[:status].should_not eq(0)
-    end
-  end
-
-  describe "list-entries subcommand" do
-    before_each do
-      # Clean database for isolation
-      db_path = GalaxyLedger::Database.database_path
-      File.delete(db_path) if File.exists?(db_path)
-    end
-
-    it "lists recent entries" do
-      run_binary(["add", "--type", "learning", "--content", "First learning"])
-      run_binary(["add", "--type", "decision", "--content", "First decision"])
-
-      result = run_binary(["list-entries"])
-      result[:status].should eq(0)
-      result[:output].should contain("Recent ledger entries")
-      result[:output].should contain("learning")
-      result[:output].should contain("decision")
-    end
-
-    it "shows empty message when no entries" do
-      result = run_binary(["list-entries"])
-      result[:status].should eq(0)
-      result[:output].should contain("No entries in ledger")
-    end
-
-    it "respects --limit flag" do
-      5.times do |i|
-        run_binary(["add", "--type", "learning", "--content", "Learning number #{i + 1}"])
+  describe "the notes commands" do
+    it "are gone" do
+      %w(search list-entries add extract-user extract-assistant).each do |command|
+        result = run_binary([command, "--help"])
+        result[:error].should contain("Unknown command '#{command}'")
+        result[:status].should_not eq(0)
       end
-
-      result = run_binary(["list-entries", "--limit", "2"])
-      result[:status].should eq(0)
-      result[:output].should contain("showing 2 of 5")
-    end
-
-    it "respects positional limit argument for backwards compatibility" do
-      5.times do |i|
-        run_binary(["add", "--type", "learning", "--content", "Learning number #{i + 1}"])
-      end
-
-      result = run_binary(["list-entries", "2"])
-      result[:status].should eq(0)
-      result[:output].should contain("showing 2 of 5")
-    end
-
-    it "shows help with --help flag" do
-      result = run_binary(["list-entries", "--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-      result[:output].should contain("--limit N")
-      result[:output].should contain("--type TYPE")
-    end
-
-    it "shows help with -h flag" do
-      result = run_binary(["list-entries", "-h"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-    end
-  end
-
-  describe "add subcommand" do
-    before_each do
-      # Clean database for isolation
-      db_path = GalaxyLedger::Database.database_path
-      File.delete(db_path) if File.exists?(db_path)
-    end
-
-    it "adds a learning entry with --type and --content flags" do
-      result = run_binary(["add", "--type", "learning", "--content", "Test learning content"])
-      result[:status].should eq(0)
-      result[:output].should contain("Added learning to ledger")
-      result[:output].should contain("Test learning content")
-    end
-
-    it "adds a decision entry" do
-      result = run_binary(["add", "--type", "decision", "--content", "We decided to use SQLite"])
-      result[:status].should eq(0)
-      result[:output].should contain("Added decision to ledger")
-    end
-
-    it "adds a direction entry" do
-      result = run_binary(["add", "--type", "direction", "--content", "Always use trailing commas"])
-      result[:status].should eq(0)
-      result[:output].should contain("Added direction to ledger")
-    end
-
-    it "supports --importance flag" do
-      result = run_binary(["add", "--type", "learning", "--content", "Important learning", "--importance", "high"])
-      result[:status].should eq(0)
-      result[:output].should contain("Importance: high")
-    end
-
-    it "supports --session flag" do
-      result = run_binary(["add", "--type", "learning", "--content", "Session specific", "--session", "custom-session-123"])
-      result[:status].should eq(0)
-      result[:output].should contain("Session: custom-session-123")
-    end
-
-    it "detects duplicate content" do
-      dedup_session = "dedup-test-#{Random.rand(10000)}"
-      run_binary(["add", "--type", "learning", "--content", "Duplicate test content", "--session", dedup_session])
-      result = run_binary(["add", "--type", "learning", "--content", "Duplicate test content", "--session", dedup_session])
-      result[:status].should eq(0)
-      result[:output].should contain("already exists")
-    end
-
-    it "shows help when no arguments provided" do
-      result = run_binary(["add"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-      result[:output].should contain("--type TYPE")
-      result[:output].should contain("--content CONTENT")
-    end
-
-    it "shows help with --help flag" do
-      result = run_binary(["add", "--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-      result[:output].should contain("ENTRY TYPES")
-      result[:output].should contain("EXAMPLES")
-    end
-
-    it "shows help with -h flag" do
-      result = run_binary(["add", "-h"])
-      result[:status].should eq(0)
-      result[:output].should contain("USAGE")
-    end
-
-    it "shows error when --type is missing" do
-      result = run_binary(["add", "--content", "Some content"])
-      result[:error].should contain("--type is required")
-      result[:status].should_not eq(0)
-    end
-
-    it "shows error when --content is missing" do
-      result = run_binary(["add", "--type", "learning"])
-      result[:error].should contain("--content is required")
-      result[:status].should_not eq(0)
-    end
-
-    it "shows error for invalid type" do
-      result = run_binary(["add", "--type", "invalid_type", "--content", "Some content"])
-      result[:error].should contain("Invalid type")
-      result[:status].should_not eq(0)
-    end
-
-    it "shows error for invalid importance" do
-      result = run_binary(["add", "--type", "learning", "--content", "Test", "--importance", "invalid"])
-      result[:error].should contain("Invalid importance")
-      result[:status].should_not eq(0)
-    end
-
-    it "shows error for unknown option" do
-      result = run_binary(["add", "--unknown", "value"])
-      result[:error].should contain("Unknown option")
-      result[:status].should_not eq(0)
-    end
-  end
-
-  describe "search with prefix matching" do
-    before_each do
-      db_path = GalaxyLedger::Database.database_path
-      File.delete(db_path) if File.exists?(db_path)
-    end
-
-    it "finds entries with prefix matching (default)" do
-      run_binary(["add", "--type", "constraint", "--content", "Use trailing commas on multiline structures"])
-
-      result = run_binary(["search", "--query", "trail"])
-      result[:status].should eq(0)
-      result[:output].should contain("trailing")
-    end
-
-    it "supports --exact flag for exact matching" do
-      run_binary(["add", "--type", "constraint", "--content", "Use trailing commas on multiline structures"])
-
-      result = run_binary(["search", "--query", "trail", "--exact"])
-      result[:status].should eq(0)
-      result[:output].should contain("No results found")
-    end
-  end
-
-  describe "search with filters" do
-    before_each do
-      db_path = GalaxyLedger::Database.database_path
-      File.delete(db_path) if File.exists?(db_path)
-
-      # Add test data
-      run_binary(["add", "--type", "learning", "--content", "JWT tokens expire", "--importance", "high"])
-      run_binary(["add", "--type", "decision", "--content", "JWT storage in Redis", "--importance", "medium"])
-      run_binary(["add", "--type", "constraint", "--content", "JWT best practices", "--importance", "high"])
-    end
-
-    it "filters by --type" do
-      result = run_binary(["search", "--query", "JWT", "--type", "learning"])
-      result[:status].should eq(0)
-      result[:output].should contain("Found: 1 entries")
-      result[:output].should contain("type=learning")
-    end
-
-    it "filters by --importance" do
-      result = run_binary(["search", "--query", "JWT", "--importance", "high"])
-      result[:status].should eq(0)
-      result[:output].should contain("Found: 2 entries")
-      result[:output].should contain("importance=high")
-    end
-
-    it "combines --type and --importance filters" do
-      result = run_binary(["search", "--query", "JWT", "--type", "constraint", "--importance", "high"])
-      result[:status].should eq(0)
-      result[:output].should contain("Found: 1 entries")
-      result[:output].should contain("type=constraint")
-      result[:output].should contain("importance=high")
-    end
-
-    it "shows error for invalid type filter" do
-      result = run_binary(["search", "--query", "JWT", "--type", "invalid"])
-      result[:error].should contain("Invalid type")
-      result[:status].should_not eq(0)
-    end
-
-    it "shows error for invalid importance filter" do
-      result = run_binary(["search", "--query", "JWT", "--importance", "invalid"])
-      result[:error].should contain("Invalid importance")
-      result[:status].should_not eq(0)
-    end
-  end
-
-  describe "list-entries with filters" do
-    before_each do
-      db_path = GalaxyLedger::Database.database_path
-      File.delete(db_path) if File.exists?(db_path)
-
-      # Add test data
-      run_binary(["add", "--type", "learning", "--content", "Learning 1", "--importance", "high"])
-      run_binary(["add", "--type", "learning", "--content", "Learning 2", "--importance", "medium"])
-      run_binary(["add", "--type", "decision", "--content", "Decision 1", "--importance", "high"])
-      run_binary(["add", "--type", "constraint", "--content", "Constraint 1", "--importance", "medium"])
-    end
-
-    it "filters by --type" do
-      result = run_binary(["list-entries", "--type", "learning"])
-      result[:status].should eq(0)
-      result[:output].should contain("Filters: type=learning")
-      result[:output].should contain("Learning 1")
-      result[:output].should contain("Learning 2")
-      result[:output].should_not contain("Decision 1")
-    end
-
-    it "filters by --importance" do
-      result = run_binary(["list-entries", "--importance", "high"])
-      result[:status].should eq(0)
-      result[:output].should contain("Filters: importance=high")
-      result[:output].should contain("Learning 1")
-      result[:output].should contain("Decision 1")
-      result[:output].should_not contain("Learning 2")
-    end
-
-    it "combines limit with filters" do
-      result = run_binary(["list-entries", "--limit", "1", "--type", "learning"])
-      result[:status].should eq(0)
-      result[:output].should contain("showing 1)")
-    end
-
-    it "shows --help" do
-      result = run_binary(["list-entries", "--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("--type TYPE")
-      result[:output].should contain("--importance LEVEL")
-    end
-
-    it "shows error for invalid type filter" do
-      result = run_binary(["list-entries", "--type", "invalid"])
-      result[:error].should contain("Invalid type")
-      result[:status].should_not eq(0)
     end
   end
 
@@ -672,13 +312,13 @@ describe "CLI Integration" do
 
       GalaxyLedger::Database.upsert_session_file(
         ledger_session_id, "/home/user/src/", :search,
-        search_pattern: "extraction_marker"
+        search_pattern: "session_marker"
       )
 
       result = run_binary(["list-files", "--session", session_id])
       result[:status].should eq(0)
       result[:output].should contain("searched")
-      result[:output].should contain("extraction_marker")
+      result[:output].should contain("session_marker")
 
       GalaxyLedger::Database.delete_session(session_id)
     end
@@ -733,11 +373,10 @@ describe "CLI Integration" do
     it "lists all user-facing commands" do
       result = run_binary(["--help"])
       result[:status].should eq(0)
-      result[:output].should contain("search")
-      result[:output].should contain("list-entries")
       result[:output].should contain("list-files")
-      result[:output].should contain("add")
+      result[:output].should contain("prune")
       result[:output].should contain("config")
+      result[:output].should_not contain("list-entries")
     end
 
     it "lists hook commands in separate section" do
@@ -873,44 +512,6 @@ describe "CLI Integration" do
     end
   end
 
-  describe "extract-assistant" do
-    it "captures last exchange from transcript via --transcript-path" do
-      session_id = "extract-transcript-#{Random.rand(100000)}"
-      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-      # Create a JSONL transcript with a complete exchange
-      transcript_file = File.tempfile("transcript", ".jsonl")
-      transcript_file.print(%|{"type": "user", "timestamp": "2026-02-01T10:00:00Z", "message": {"role": "user", "content": "Help me add dark mode"}}\n|)
-      transcript_file.print(%|{"type": "assistant", "timestamp": "2026-02-01T10:01:00Z", "message": {"role": "assistant", "content": "I added a dark mode toggle to the settings page."}}\n|)
-      transcript_file.close
-
-      result = run_binary([
-        "extract-assistant",
-        "--session", session_id,
-        "--transcript-path", transcript_file.path,
-      ])
-      result[:status].should eq(0)
-
-      File.delete(transcript_file.path) if File.exists?(transcript_file.path)
-    end
-
-    it "requires --input-file or --transcript-path" do
-      session_id = "extract-no-input-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(session_id)
-
-      result = run_binary([
-        "extract-assistant",
-        "--session", session_id,
-      ])
-      result[:status].should eq(1)
-      result[:error].should contain("--input-file or --transcript-path is required")
-    end
-
-    # CLI eval tests (extract-assistant --input-file and --transcript-path)
-    # have been moved to spec/extraction/extraction_eval_spec.cr where they
-    # run concurrently with the other 4 extraction evals using fibers.
-  end
-
   describe "backup subcommand" do
     # Use the test data dir for backup isolation
     backup_dir = SPEC_DATA_DIR / "backups"
@@ -1002,96 +603,6 @@ describe "CLI Integration" do
     end
   end
 
-  describe "list-entries --json" do
-    it "outputs valid JSON with entries array" do
-      session_id = "json-entries-#{Random.rand(100000)}"
-      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "JWT tokens expire after 15 minutes",
-        importance: "high",
-        source: "assistant",
-        category: "auth",
-        keywords: ["jwt", "auth"],
-        source_file: "/home/user/notes.md",
-      )
-      GalaxyLedger::Database.insert(ledger_session_id, entry)
-
-      result = run_binary(["list-entries", "--json", "--session", session_id])
-      result[:status].should eq(0)
-
-      parsed = JSON.parse(result[:output])
-      entries = parsed["entries"].as_a
-      entries.size.should eq(1)
-
-      e = entries[0]
-      e["id"].as_i64.should be > 0
-      e["entry_type"].as_s.should eq("learning")
-      e["source"].as_s.should eq("assistant")
-      e["content"].as_s.should eq("JWT tokens expire after 15 minutes")
-      e["importance"].as_s.should eq("high")
-      e["category"].as_s.should eq("auth")
-      e["keywords"].as_s.should contain("jwt")
-      e["source_file"].as_s.should eq("/home/user/notes.md")
-      e["ledger_session_id"].as_i64.should eq(ledger_session_id)
-      e["created_at"].as_s.should_not be_empty
-    end
-
-    it "outputs empty entries array when no data" do
-      session_id = "json-entries-empty-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(session_id)
-
-      result = run_binary(["list-entries", "--json", "--session", session_id])
-      result[:status].should eq(0)
-
-      parsed = JSON.parse(result[:output])
-      parsed["entries"].as_a.size.should eq(0)
-    end
-
-    it "handles null fields in JSON output" do
-      session_id = "json-entries-null-#{Random.rand(100000)}"
-      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "decision",
-        content: "Use SQLite for storage",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(ledger_session_id, entry)
-
-      result = run_binary(["list-entries", "--json", "--session", session_id])
-      result[:status].should eq(0)
-
-      e = JSON.parse(result[:output])["entries"].as_a[0]
-      e["source"].as_s?.should be_nil
-      e["category"].as_s?.should be_nil
-      e["keywords"].as_s?.should be_nil
-      e["source_file"].as_s?.should be_nil
-    end
-  end
-
-  describe "list-entries --ledger-session-id" do
-    it "resolves session by internal DB ID" do
-      session_id = "lsid-entries-#{Random.rand(100000)}"
-      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Direct ID resolution works",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(ledger_session_id, entry)
-
-      result = run_binary(["list-entries", "--json", "--ledger-session-id", ledger_session_id.to_s])
-      result[:status].should eq(0)
-
-      entries = JSON.parse(result[:output])["entries"].as_a
-      entries.size.should eq(1)
-      entries[0]["content"].as_s.should eq("Direct ID resolution works")
-    end
-  end
-
   describe "list-files --json" do
     it "outputs valid JSON with files array" do
       session_id = "json-files-#{Random.rand(100000)}"
@@ -1153,7 +664,7 @@ describe "CLI Integration" do
 
       GalaxyLedger::Database.upsert_session_file(
         ledger_session_id, "/home/user/src/", :search,
-        search_pattern: "extraction_marker"
+        search_pattern: "session_marker"
       )
 
       result = run_binary(["list-files", "--json", "--session", session_id])
@@ -1161,7 +672,7 @@ describe "CLI Integration" do
 
       f = JSON.parse(result[:output])["files"].as_a[0]
       f["is_searched"].as_bool.should be_true
-      f["search_pattern"].as_s.should eq("extraction_marker")
+      f["search_pattern"].as_s.should eq("session_marker")
     end
   end
 
@@ -1178,69 +689,6 @@ describe "CLI Integration" do
       files = JSON.parse(result[:output])["files"].as_a
       files.size.should eq(1)
       files[0]["file_path"].as_s.should eq("/home/user/test.rb")
-    end
-  end
-
-  describe "search --json" do
-    it "outputs valid JSON with entries array" do
-      session_id = "json-search-#{Random.rand(100000)}"
-      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "JWT tokens expire after 15 minutes",
-        importance: "high",
-        source: "assistant",
-      )
-      GalaxyLedger::Database.insert(ledger_session_id, entry)
-
-      result = run_binary(["search", "--json", "--query", "JWT"])
-      result[:status].should eq(0)
-
-      parsed = JSON.parse(result[:output])
-      entries = parsed["entries"].as_a
-      entries.size.should eq(1)
-      entries[0]["content"].as_s.should contain("JWT")
-      entries[0]["entry_type"].as_s.should eq("learning")
-    end
-
-    it "outputs empty entries array when no matches" do
-      result = run_binary(["search", "--json", "--query", "nonexistent-query-xyz"])
-      result[:status].should eq(0)
-
-      parsed = JSON.parse(result[:output])
-      parsed["entries"].as_a.size.should eq(0)
-    end
-  end
-
-  describe "search --ledger-session-id" do
-    it "scopes search by internal DB ID" do
-      session_id = "lsid-search-#{Random.rand(100000)}"
-      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Scoped search via ledger session ID",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(ledger_session_id, entry)
-
-      # Also add entry to a different session
-      other_session_id = "lsid-search-other-#{Random.rand(100000)}"
-      other_lsid = GalaxyLedger::Database.create_session(other_session_id)
-      other_entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Different scoped search entry",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(other_lsid, other_entry)
-
-      result = run_binary(["search", "--json", "--query", "scoped", "--ledger-session-id", ledger_session_id.to_s])
-      result[:status].should eq(0)
-
-      entries = JSON.parse(result[:output])["entries"].as_a
-      entries.size.should eq(1)
-      entries[0]["content"].as_s.should contain("Scoped search via ledger session ID")
     end
   end
 end

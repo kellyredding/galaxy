@@ -41,7 +41,6 @@ describe "CLI Integration: suggest-name" do
       GalaxyLedger::Database.update_suggested_name_with_data(ledger_session_id, "Already Named", finalized_data)
 
       config_json = {
-        "extraction"     => {"on_stop" => false, "on_guideline_read" => false},
         "suggested_name" => {"enabled" => true},
       }.to_json
       File.write(SPEC_CONFIG_DIR / "config.json", config_json)
@@ -71,7 +70,6 @@ describe "CLI Integration: suggest-name" do
       GalaxyLedger::Database.create_session(session_id)
 
       config_json = {
-        "extraction"     => {"on_stop" => false, "on_guideline_read" => false},
         "suggested_name" => {"enabled" => false},
       }.to_json
       File.write(SPEC_CONFIG_DIR / "config.json", config_json)
@@ -95,7 +93,6 @@ describe "CLI Integration: suggest-name" do
 
     it "errors when session identifier is unknown" do
       config_json = {
-        "extraction"     => {"on_stop" => false, "on_guideline_read" => false},
         "suggested_name" => {"enabled" => true},
       }.to_json
       File.write(SPEC_CONFIG_DIR / "config.json", config_json)
@@ -124,8 +121,6 @@ describe "CLI Integration: suggest-name" do
       GalaxyLedger::Database.update_suggested_name_with_data(ledger_session_id, "Already Named", finalized_data)
 
       config = GalaxyLedger::Config.new
-      config.extraction.on_stop = false
-      config.extraction.on_guideline_read = false
       config.suggested_name.enabled = true
       File.write(SPEC_CONFIG_DIR / "config.json", config.to_pretty_json)
 
@@ -181,7 +176,6 @@ describe "CLI Integration: suggest-name" do
       GalaxyLedger::Database.create_session(session_id)
 
       config_json = {
-        "extraction"     => {"on_stop" => false, "on_guideline_read" => false},
         "suggested_name" => {"enabled" => true},
       }.to_json
       File.write(SPEC_CONFIG_DIR / "config.json", config_json)

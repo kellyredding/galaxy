@@ -13,9 +13,7 @@ module GalaxyLedger
     property version : String
     property thresholds : Thresholds
     property warnings : Warnings
-    property extraction : Extraction
     property storage : Storage
-    property restoration : Restoration
 
     @[JSON::Field(key: "suggested_name")]
     property suggested_name : SuggestedNameConfig = SuggestedNameConfig.new
@@ -46,26 +44,6 @@ module GalaxyLedger
       end
     end
 
-    class Extraction
-      include JSON::Serializable
-
-      # Whether anything is extracted at all. Off when the file doesn't say.
-      property enabled : Bool = false
-
-      @[JSON::Field(key: "on_stop")]
-      property on_stop : Bool
-
-      @[JSON::Field(key: "on_guideline_read")]
-      property on_guideline_read : Bool
-
-      def initialize(
-        @enabled = false,
-        @on_stop = true,
-        @on_guideline_read = true,
-      )
-      end
-    end
-
     class Storage
       include JSON::Serializable
 
@@ -90,51 +68,6 @@ module GalaxyLedger
       end
     end
 
-    class Restoration
-      include JSON::Serializable
-
-      @[JSON::Field(key: "max_essential_tokens")]
-      property max_essential_tokens : Int32
-
-      @[JSON::Field(key: "tier1_limits")]
-      property tier1_limits : Tier1Limits
-
-      @[JSON::Field(key: "tier2_limits")]
-      property tier2_limits : Tier2Limits
-
-      def initialize(
-        @max_essential_tokens = 2000,
-        @tier1_limits = Tier1Limits.new,
-        @tier2_limits = Tier2Limits.new,
-      )
-      end
-    end
-
-    class Tier1Limits
-      include JSON::Serializable
-
-      @[JSON::Field(key: "high_importance_decisions")]
-      property high_importance_decisions : Int32
-
-      def initialize(@high_importance_decisions = 10)
-      end
-    end
-
-    class Tier2Limits
-      include JSON::Serializable
-
-      property learnings : Int32
-
-      @[JSON::Field(key: "medium_importance_decisions")]
-      property medium_importance_decisions : Int32
-
-      def initialize(
-        @learnings = 5,
-        @medium_importance_decisions = 5,
-      )
-      end
-    end
-
     class SuggestedNameConfig
       include JSON::Serializable
 
@@ -149,9 +82,7 @@ module GalaxyLedger
       @version = VERSION,
       @thresholds = Thresholds.new,
       @warnings = Warnings.new,
-      @extraction = Extraction.new,
       @storage = Storage.new,
-      @restoration = Restoration.new,
       @suggested_name = SuggestedNameConfig.new,
     )
     end
@@ -214,12 +145,8 @@ module GalaxyLedger
         set_threshold(parts[1]?, value)
       when "warnings"
         set_warning(parts[1]?, value)
-      when "extraction"
-        set_extraction(parts[1]?, value)
       when "storage"
         set_storage(parts[1]?, value)
-      when "restoration"
-        set_restoration(parts[1]?, parts[2]?, value)
       when "suggested_name"
         set_suggested_name(parts[1]?, value)
       else
@@ -237,12 +164,8 @@ module GalaxyLedger
         get_threshold(parts[1]?)
       when "warnings"
         get_warning(parts[1]?)
-      when "extraction"
-        get_extraction(parts[1]?)
       when "storage"
         get_storage(parts[1]?)
-      when "restoration"
-        get_restoration(parts[1]?, parts[2]?)
       when "suggested_name"
         get_suggested_name(parts[1]?)
       else
@@ -301,32 +224,6 @@ module GalaxyLedger
       end
     end
 
-    private def set_extraction(field : String?, value : String)
-      raise "Missing extraction field (e.g., extraction.enabled)" unless field
-
-      bool_value = parse_bool(value)
-
-      case field
-      when "enabled"           then extraction.enabled = bool_value
-      when "on_stop"           then extraction.on_stop = bool_value
-      when "on_guideline_read" then extraction.on_guideline_read = bool_value
-      else
-        raise "Unknown extraction field: extraction.#{field}"
-      end
-    end
-
-    private def get_extraction(field : String?) : String
-      raise "Missing extraction field (e.g., extraction.enabled)" unless field
-
-      case field
-      when "enabled"           then extraction.enabled.to_s
-      when "on_stop"           then extraction.on_stop.to_s
-      when "on_guideline_read" then extraction.on_guideline_read.to_s
-      else
-        raise "Unknown extraction field: extraction.#{field}"
-      end
-    end
-
     private def set_storage(field : String?, value : String)
       raise "Missing storage field (e.g., storage.postgres_enabled)" unless field
 
@@ -355,92 +252,6 @@ module GalaxyLedger
       when "openai_api_key_env_var" then storage.openai_api_key_env_var
       else
         raise "Unknown storage field: storage.#{field}"
-      end
-    end
-
-    private def set_restoration(field : String?, subfield : String?, value : String)
-      raise "Missing restoration field (e.g., restoration.max_essential_tokens)" unless field
-
-      case field
-      when "max_essential_tokens"
-        int_value = value.to_i? || raise "Invalid value: #{value} (must be integer)"
-        raise "max_essential_tokens must be positive" if int_value < 1
-        restoration.max_essential_tokens = int_value
-      when "tier1_limits"
-        set_tier1_limit(subfield, value)
-      when "tier2_limits"
-        set_tier2_limit(subfield, value)
-      else
-        raise "Unknown restoration field: restoration.#{field}"
-      end
-    end
-
-    private def set_tier1_limit(field : String?, value : String)
-      raise "Missing tier1_limits field (e.g., restoration.tier1_limits.high_importance_decisions)" unless field
-
-      int_value = value.to_i? || raise "Invalid value: #{value} (must be integer)"
-      raise "Limit must be positive" if int_value < 1
-
-      case field
-      when "high_importance_decisions"
-        restoration.tier1_limits.high_importance_decisions = int_value
-      else
-        raise "Unknown tier1_limits field: #{field}"
-      end
-    end
-
-    private def set_tier2_limit(field : String?, value : String)
-      raise "Missing tier2_limits field (e.g., restoration.tier2_limits.learnings)" unless field
-
-      int_value = value.to_i? || raise "Invalid value: #{value} (must be integer)"
-      raise "Limit must be positive" if int_value < 1
-
-      case field
-      when "learnings"
-        restoration.tier2_limits.learnings = int_value
-      when "medium_importance_decisions"
-        restoration.tier2_limits.medium_importance_decisions = int_value
-      else
-        raise "Unknown tier2_limits field: #{field}"
-      end
-    end
-
-    private def get_restoration(field : String?, subfield : String?) : String
-      raise "Missing restoration field (e.g., restoration.max_essential_tokens)" unless field
-
-      case field
-      when "max_essential_tokens"
-        restoration.max_essential_tokens.to_s
-      when "tier1_limits"
-        get_tier1_limit(subfield)
-      when "tier2_limits"
-        get_tier2_limit(subfield)
-      else
-        raise "Unknown restoration field: restoration.#{field}"
-      end
-    end
-
-    private def get_tier1_limit(field : String?) : String
-      raise "Missing tier1_limits field (e.g., restoration.tier1_limits.high_importance_decisions)" unless field
-
-      case field
-      when "high_importance_decisions"
-        restoration.tier1_limits.high_importance_decisions.to_s
-      else
-        raise "Unknown tier1_limits field: #{field}"
-      end
-    end
-
-    private def get_tier2_limit(field : String?) : String
-      raise "Missing tier2_limits field (e.g., restoration.tier2_limits.learnings)" unless field
-
-      case field
-      when "learnings"
-        restoration.tier2_limits.learnings.to_s
-      when "medium_importance_decisions"
-        restoration.tier2_limits.medium_importance_decisions.to_s
-      else
-        raise "Unknown tier2_limits field: #{field}"
       end
     end
 

@@ -18,21 +18,15 @@ module GalaxyLedger
         @git_branch : String?,
         @files : Array(Database::SessionFile),
         @artifacts : Array(JSON::Any),
-        @restoration : Database::RestorationResult,
       )
       end
 
       # Required Reading and the command that prints the conversation are
-      # always whole. The lists give way first, then the notes.
+      # always whole. The lists give way.
       def to_s : String
-        all = notes.size
         text = ""
         LIST_CAPS.each do |cap|
-          text = render(cap, all)
-          return text if fits?(text)
-        end
-        (all - 1).downto(0) do |kept|
-          text = render(LIST_CAPS.last, kept)
+          text = render(cap)
           return text if fits?(text)
         end
         text
@@ -42,12 +36,11 @@ module GalaxyLedger
         text.each_char.sum { |c| c.ord > 0xFFFF ? 2 : 1 } <= LIMIT
       end
 
-      private def render(cap : Int32, notes_kept : Int32) : String
+      private def render(cap : Int32) : String
         String.build do |io|
           place(io)
           required_reading(io)
           conversation(io)
-          notes_section(io, notes_kept)
           plans(io, cap)
           artifacts(io, cap)
           file_manifest(io, cap)
@@ -97,27 +90,6 @@ module GalaxyLedger
 
 
           TEXT
-      end
-
-      private def notes : Array(String)
-        @restoration.tier1.high_importance_decisions.map { |e| "- #{e.content} (high)" } +
-          @restoration.tier2.medium_decisions.map { |e| "- #{e.content} (medium)" } +
-          @restoration.tier2.learnings.reverse.map { |e| "- #{e.content}" }
-      end
-
-      private def notes_section(io : IO, kept : Int32)
-        decisions = @restoration.tier1.high_importance_decisions.size +
-                    @restoration.tier2.medium_decisions.size
-        shown = notes.first(kept)
-        note_list(io, "Key Decisions", shown.first(decisions))
-        note_list(io, "Recent Learnings", shown.skip(decisions))
-      end
-
-      private def note_list(io : IO, title : String, lines : Array(String))
-        return if lines.empty?
-        io << "### " << title << "\n\n"
-        lines.each { |line| io << line << '\n' }
-        io << '\n'
       end
 
       private def plans(io : IO, cap : Int32)

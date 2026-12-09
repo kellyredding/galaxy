@@ -202,11 +202,11 @@ describe GalaxyLedger::SkillsManager do
   end
 
   describe "galaxy:recall skill content" do
-    it "searches saved turns before notes, and promises no notes" do
+    it "searches saved turns, and points at no notes" do
       content = GalaxyLedger::SkillsManager::RECALL_SKILL
-      content.index!("galaxy-timeline list").should be < content.index!("galaxy-ledger search")
+      content.should contain("galaxy-timeline list --pid PID")
       content.should contain("galaxy-timeline conversation --pid PID")
-      content.should contain("if this session has any")
+      content.should_not contain("galaxy-ledger search")
     end
   end
 

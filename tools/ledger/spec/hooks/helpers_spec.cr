@@ -62,16 +62,7 @@ describe GalaxyLedger::Hooks::Helpers do
       msg.should eq("Ledger active │ New session")
     end
 
-    it "counts guidelines and plans from files, not restoration" do
-      tier1 = GalaxyLedger::Database::Tier1Result.new(
-        high_importance_decisions: [make_stored_entry("decision")] * 2
-      )
-      tier2 = GalaxyLedger::Database::Tier2Result.new(
-        learnings: [] of GalaxyLedger::Database::StoredEntry,
-        medium_decisions: [] of GalaxyLedger::Database::StoredEntry
-      )
-      restoration = GalaxyLedger::Database::RestorationResult.new(tier1, tier2)
-
+    it "counts guidelines and plans from files" do
       files = [
         make_session_file("/path/agent-guidelines/ruby.md", file_type: "guideline"),
         make_session_file("/path/agent-guidelines/rspec.md", file_type: "guideline"),
@@ -83,13 +74,18 @@ describe GalaxyLedger::Hooks::Helpers do
       msg = GalaxyLedger::Hooks::Helpers.build_system_message(
         prefix: "Handoff",
         empty_message: "No previous context to hand off.",
-        restoration: restoration,
         files: files
       )
-      msg.should contain("3 guidelines")
-      msg.should contain("1 plan")
-      msg.should contain("2 decisions")
-      msg.should contain("5 session files")
+      msg.should eq("Handoff │ 3 guidelines, 1 plan │ 5 session files")
+    end
+
+    it "counts artifacts" do
+      msg = GalaxyLedger::Hooks::Helpers.build_system_message(
+        prefix: "Handoff",
+        empty_message: "No data.",
+        artifact_count: 2
+      )
+      msg.should eq("Handoff │ 2 artifacts")
     end
 
     it "includes file count" do
@@ -104,14 +100,6 @@ describe GalaxyLedger::Hooks::Helpers do
     end
 
     it "uses singular forms correctly" do
-      tier1 = GalaxyLedger::Database::Tier1Result.new(
-        high_importance_decisions: [] of GalaxyLedger::Database::StoredEntry
-      )
-      tier2 = GalaxyLedger::Database::Tier2Result.new(
-        learnings: [make_stored_entry("learning")],
-        medium_decisions: [] of GalaxyLedger::Database::StoredEntry
-      )
-      restoration = GalaxyLedger::Database::RestorationResult.new(tier1, tier2)
       files = [
         make_session_file("/path/agent-guidelines/ruby.md", file_type: "guideline"),
       ]
@@ -119,55 +107,25 @@ describe GalaxyLedger::Hooks::Helpers do
       msg = GalaxyLedger::Hooks::Helpers.build_system_message(
         prefix: "Handoff",
         empty_message: "No data.",
-        restoration: restoration,
         files: files
       )
       msg.should contain("1 guideline")
       msg.should_not contain("1 guidelines")
-      msg.should contain("1 learning")
-      msg.should_not contain("1 learnings")
       msg.should contain("1 session file")
       msg.should_not contain("1 session files")
     end
 
-    it "merges high and medium decisions in count" do
-      tier1 = GalaxyLedger::Database::Tier1Result.new(
-        high_importance_decisions: [make_stored_entry("decision")] * 2
-      )
-      tier2 = GalaxyLedger::Database::Tier2Result.new(
-        learnings: [] of GalaxyLedger::Database::StoredEntry,
-        medium_decisions: [make_stored_entry("decision")] * 3
-      )
-      restoration = GalaxyLedger::Database::RestorationResult.new(tier1, tier2)
-
-      msg = GalaxyLedger::Hooks::Helpers.build_system_message(
-        prefix: "Handoff",
-        empty_message: "No data.",
-        restoration: restoration
-      )
-      msg.should contain("5 decisions")
-    end
-
     it "shows zero guidelines when no guideline files exist" do
-      tier1 = GalaxyLedger::Database::Tier1Result.new(
-        high_importance_decisions: [make_stored_entry("decision")]
-      )
-      tier2 = GalaxyLedger::Database::Tier2Result.new(
-        learnings: [] of GalaxyLedger::Database::StoredEntry,
-        medium_decisions: [] of GalaxyLedger::Database::StoredEntry
-      )
-      restoration = GalaxyLedger::Database::RestorationResult.new(tier1, tier2)
       files = [make_session_file("/path/src/app.cr", file_type: "source")]
 
       msg = GalaxyLedger::Hooks::Helpers.build_system_message(
         prefix: "Handoff",
         empty_message: "No data.",
-        restoration: restoration,
         files: files
       )
       msg.should_not contain("guideline")
       msg.should_not contain("plan")
-      msg.should contain("1 decision")
+      msg.should eq("Handoff │ 1 session file")
     end
   end
 
@@ -297,21 +255,6 @@ def make_session_record(
     lines_added: 0_i64,
     lines_removed: 0_i64,
     context: context_json,
-  )
-end
-
-# Helper to create a StoredEntry for testing
-def make_stored_entry(entry_type : String, content : String = "test content") : GalaxyLedger::Database::StoredEntry
-  GalaxyLedger::Database::StoredEntry.new(
-    id: Random.rand(10000).to_i64,
-    created_at: "2026-01-01T00:00:00Z",
-    ledger_session_id: 1_i64,
-    entry_type: entry_type,
-    source: nil,
-    content: content,
-    content_hash: "hash-#{Random.rand(10000)}",
-    metadata: nil,
-    importance: "medium"
   )
 end
 

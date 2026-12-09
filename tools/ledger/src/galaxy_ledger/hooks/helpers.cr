@@ -22,27 +22,14 @@ module GalaxyLedger
         STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
       end
 
-      # A session's notes, or none while extraction is off: whatever it saved
-      # before then only goes out of date.
-      def notes(ledger_session_id : Int64) : Database::RestorationResult
-        return Database.query_for_restoration(ledger_session_id) if Config.load.extraction.enabled
-        none = [] of Database::StoredEntry
-        Database::RestorationResult.new(
-          Database::Tier1Result.new(none), Database::Tier2Result.new(none, none))
-      end
-
       # What the ledger captures, as an agent is told at the start of a session.
       def captured : Array(String)
-        lines = [
+        [
           "- **Conversation**: Every message and reply, turn by turn",
           "- **Guidelines**: Guideline files tracked by file type when read",
           "- **Implementation plans**: Plan files tracked by file type when read",
+          "- **Session files**: Every file read, edited, written, or searched",
         ]
-        if Config.load.extraction.enabled
-          lines << "- **Decisions**: Key choices and their rationale"
-          lines << "- **Learnings**: Insights and discoveries"
-        end
-        lines << "- **Session files**: Every file read, edited, written, or searched"
       end
 
       # Where an agent looks for something from earlier in its session.
@@ -63,37 +50,18 @@ module GalaxyLedger
       def build_system_message(
         prefix : String,
         empty_message : String,
-        restoration : Database::RestorationResult? = nil,
         files : Array(Database::SessionFile)? = nil,
         artifact_count : Int32 = 0,
       ) : String
         parts = [] of String
 
-        if restoration
-          counts = [] of String
-          gl = if files
-                 files.count { |f| f.file_type == "guideline" }
-               else
-                 0
-               end
-          ip = if files
-                 files.count { |f| f.file_type == "implementation_plan" }
-               else
-                 0
-               end
-          hd = restoration.tier1.high_importance_decisions.size
-          md = restoration.tier2.medium_decisions.size
-          lr = restoration.tier2.learnings.size
-
-          total_decisions = hd + md
-          counts << "#{gl} guideline#{gl == 1 ? "" : "s"}" if gl > 0
-          counts << "#{ip} plan#{ip == 1 ? "" : "s"}" if ip > 0
-          counts << "#{artifact_count} artifact#{artifact_count == 1 ? "" : "s"}" if artifact_count > 0
-          counts << "#{total_decisions} decision#{total_decisions == 1 ? "" : "s"}" if total_decisions > 0
-          counts << "#{lr} learning#{lr == 1 ? "" : "s"}" if lr > 0
-
-          parts << counts.join(", ") if counts.any?
-        end
+        counts = [] of String
+        gl = files ? files.count { |f| f.file_type == "guideline" } : 0
+        ip = files ? files.count { |f| f.file_type == "implementation_plan" } : 0
+        counts << "#{gl} guideline#{gl == 1 ? "" : "s"}" if gl > 0
+        counts << "#{ip} plan#{ip == 1 ? "" : "s"}" if ip > 0
+        counts << "#{artifact_count} artifact#{artifact_count == 1 ? "" : "s"}" if artifact_count > 0
+        parts << counts.join(", ") if counts.any?
 
         if files && files.size > 0
           parts << "#{files.size} session file#{files.size == 1 ? "" : "s"}"

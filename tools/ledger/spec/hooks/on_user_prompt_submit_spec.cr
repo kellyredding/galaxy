@@ -21,8 +21,7 @@ end
 
 describe GalaxyLedger::Hooks::OnUserPromptSubmit do
   describe "#run" do
-    # on-user-prompt-submit spawns async extraction via Claude CLI subprocess
-    # These tests verify the hook runs without error and spawns correctly
+    # These tests verify the hook runs without error
 
     it "runs without error for valid prompts" do
       session_id = "user-prompt-test-#{rand(100000)}"
@@ -37,7 +36,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
       result[:status].should eq(0)
     end
 
-    it "skips empty prompts without spawning extraction" do
+    it "skips empty prompts" do
       session_id = "user-prompt-test-#{rand(100000)}"
 
       input = {
@@ -50,7 +49,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
       result[:status].should eq(0)
     end
 
-    it "skips whitespace-only prompts without spawning extraction" do
+    it "skips whitespace-only prompts" do
       session_id = "user-prompt-test-#{rand(100000)}"
 
       input = {
@@ -63,7 +62,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
       result[:status].should eq(0)
     end
 
-    it "skips extraction for short prompts but still runs" do
+    it "runs for short prompts" do
       session_id = "user-prompt-test-#{rand(100000)}"
 
       short_prompts = [
@@ -84,7 +83,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
       end
     end
 
-    it "accepts prompts with exactly 10 characters and spawns extraction" do
+    it "accepts prompts with exactly 10 characters" do
       session_id = "user-prompt-test-#{rand(100000)}"
 
       input = {

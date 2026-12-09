@@ -47,12 +47,6 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       GalaxyLedger::Database.register_session_identifier(original_ledger_id, env_id)
 
       # Add some data so the handoff context is non-empty
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Always use trailing commas",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(original_ledger_id, entry)
       GalaxyLedger::Database.upsert_session_file(
         original_ledger_id, "/home/user/guidelines/style.md", :read,
         file_type: "guideline",
@@ -84,19 +78,13 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "on-compact" do
     it "resolves via env var and restores context" do
-      with_notes_on
       # Create original session with env var mapping
       original_hook_id = "env-compact-orig-#{rand(100000)}"
       env_id = "env-compact-durable-#{rand(100000)}"
       original_ledger_id = GalaxyLedger::Database.create_session(original_hook_id)
       GalaxyLedger::Database.register_session_identifier(original_ledger_id, env_id)
 
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "decision",
-        content: "Use Crystal for CLI tools",
-        importance: "high",
-      )
-      GalaxyLedger::Database.insert(original_ledger_id, entry)
+      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/home/user/crystal-cli.cr", :edit)
 
       new_hook_id = "env-compact-new-#{rand(100000)}"
       hook_input = {
@@ -113,7 +101,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
       output = JSON.parse(result[:output])
       ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-      ctx.should contain("Crystal for CLI")
+      ctx.should contain("crystal-cli.cr")
 
       GalaxyLedger::Database.resolve_session_identifier(new_hook_id).should eq(original_ledger_id)
     end
@@ -121,19 +109,13 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "on-resume" do
     it "resolves via env var and injects awareness context" do
-      with_notes_on
       # Create original session with env var
       original_hook_id = "env-resume-orig-#{rand(100000)}"
       env_id = "env-resume-durable-#{rand(100000)}"
       original_ledger_id = GalaxyLedger::Database.create_session(original_hook_id)
       GalaxyLedger::Database.register_session_identifier(original_ledger_id, env_id)
 
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "WAL mode improves concurrency",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(original_ledger_id, entry)
+      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/home/user/wal.cr", :read)
 
       # Resume: new hook session_id, same env var
       new_hook_id = "env-resume-new-#{rand(100000)}"
@@ -153,7 +135,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       ctx = output["hookSpecificOutput"]["additionalContext"].as_s
       ctx.should contain("## Galaxy Ledger")
       ctx.should contain("resumed session")
-      ctx.should contain("1 learnings")
+      ctx.should contain("1 session files tracked")
 
       # New hook_id should map to original session
       GalaxyLedger::Database.resolve_session_identifier(new_hook_id).should eq(original_ledger_id)
@@ -192,7 +174,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
   end
 
   describe "on-stop" do
-    it "resolves via env var and spawns extraction subprocess" do
+    it "resolves via env var" do
       # Create session with env var mapping
       hook_id = "env-stop-orig-#{rand(100000)}"
       env_id = "env-stop-durable-#{rand(100000)}"
@@ -219,9 +201,6 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       )
       result[:status].should eq(0)
 
-      # The stop hook resolves the session and spawns the extraction subprocess.
-      # last_interaction capture is now async, so we just verify the hook completed.
-      # The new_hook_id should also be registered for the session.
       session = GalaxyLedger::Database.get_session_by_id(ledger_id)
       session.should_not be_nil
 
@@ -259,7 +238,6 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "full resume lifecycle" do
     it "maintains session continuity: startup → /clear → resume → /clear" do
-      with_notes_on
       env_id = "env-lifecycle-#{rand(100000)}"
 
       # Step 1: Initial on-startup (creates session)
@@ -274,12 +252,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       ledger_id = GalaxyLedger::Database.resolve_session_identifier(hook_id_1).not_nil!
 
       # Add some data to the session
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Learned about session continuity",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(ledger_id, entry)
+      GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/continuity.cr", :read)
 
       # Step 2: /clear → on-clear (new hook session_id, same process)
       hook_id_2 = "env-lc-h2-#{rand(100000)}"
@@ -290,10 +263,10 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       )
       result[:status].should eq(0)
 
-      # Should still be the same session with the learning entry
+      # Should still be the same session with the file
       output = JSON.parse(result[:output])
       msg = output["systemMessage"].as_s
-      msg.should contain("1 learning")
+      msg.should contain("1 session file")
 
       # Step 3: Resume → on-resume (new hook session_id, same env var)
       hook_id_3 = "env-lc-h3-#{rand(100000)}"
@@ -308,7 +281,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       output = JSON.parse(result[:output])
       msg = output["systemMessage"].as_s
       msg.should contain("Resumed")
-      msg.should contain("1 learning")
+      msg.should contain("1 session file")
 
       # Step 4: /clear after resume → on-clear (another new hook session_id)
       hook_id_4 = "env-lc-h4-#{rand(100000)}"
@@ -377,7 +350,6 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "resume without env var (no persona)" do
     it "on-resume resolves via stdin to original session" do
-      with_notes_on
       # Step 1: Create original session via on-startup subprocess
       uuid_a = "env-nopersona-a-#{rand(100000)}"
       result = run_binary(
@@ -388,12 +360,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       original_ledger_id = GalaxyLedger::Database.resolve_session_identifier(uuid_a).not_nil!
 
       # Add data to verify resolution
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Data from original session",
-        importance: "medium"
-      )
-      GalaxyLedger::Database.insert(original_ledger_id, entry)
+      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/home/user/original.cr", :read)
 
       # Step 2: Simulate resume — on-startup fires first with new UUID-B
       uuid_b = "env-nopersona-b-#{rand(100000)}"
@@ -425,7 +392,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       output = JSON.parse(result[:output])
       msg = output["systemMessage"].as_s
       msg.should contain("Resumed")
-      msg.should contain("1 learning")
+      msg.should contain("1 session file")
     end
   end
 

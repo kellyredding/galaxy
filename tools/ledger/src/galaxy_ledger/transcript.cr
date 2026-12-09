@@ -2,7 +2,7 @@ require "json"
 
 module GalaxyLedger
   # Parses Claude Code transcript JSONL files
-  # Used to extract the last user/assistant exchange for the ledger
+  # Used to read recent user/assistant exchanges for session name suggestions
   module Transcript
     # Parse a transcript JSONL file into an array of entries
     # Returns empty array if file doesn't exist or can't be parsed

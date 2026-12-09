@@ -49,8 +49,6 @@ module GalaxyLedger
         # Fetch session record for cwd/git_branch
         session_record = Database.get_session_by_id(ledger_session_id)
 
-        # Query restoration data using the resolved ledger_session_id
-        restoration = Helpers.notes(ledger_session_id)
         files = Database.session_files(ledger_session_id)
 
         # Query artifact count via standalone artifacts CLI
@@ -60,7 +58,6 @@ module GalaxyLedger
         system_message = Helpers.build_system_message(
           prefix: "Handoff",
           empty_message: "No previous context to hand off.",
-          restoration: restoration,
           files: files,
           artifact_count: artifact_count,
         )
@@ -71,7 +68,6 @@ module GalaxyLedger
           git_branch: session_record.try(&.git_branch),
           files: files,
           artifacts: artifact_count > 0 ? query_artifacts_metadata(ledger_session_id) : [] of JSON::Any,
-          restoration: restoration,
         ).to_s
 
         # Enrich timeline event with full handoff data
@@ -79,7 +75,6 @@ module GalaxyLedger
           enrich_timeline_event(
             tl_id,
             source: source,
-            restoration: restoration,
             files: files,
             artifact_count: artifact_count,
             cwd: handoff_cwd(session_record),
@@ -158,7 +153,6 @@ module GalaxyLedger
       private def self.enrich_timeline_event(
         event_id : Int64,
         source : String?,
-        restoration : Database::RestorationResult,
         files : Array(Database::SessionFile),
         artifact_count : Int32,
         cwd : String?,
@@ -173,17 +167,11 @@ module GalaxyLedger
           f.is_read && !f.is_edited &&
             !f.is_written && !f.is_searched
         }
-        decisions = restoration.tier1
-          .high_importance_decisions.size +
-                    restoration.tier2.medium_decisions.size
-        learnings = restoration.tier2.learnings.size
 
         enriched = {
           source:                 source,
           cwd:                    cwd,
           git_branch:             git_branch,
-          decisions_count:        decisions,
-          learnings_count:        learnings,
           files_edited_count:     edited,
           files_read_count:       read_only,
           artifact_count:         artifact_count,

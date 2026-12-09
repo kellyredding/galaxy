@@ -1,28 +1,9 @@
 require "../spec_helper"
 
-# Seed a session with entries, files, and daily usage.
+# Seed a session with files and daily usage.
 # Sets updated_at to the given timestamp. Returns the session ID.
 private def seed_prune_session(identifier : String, updated_at : String) : Int64
   session_id = GalaxyLedger::Database.create_session(identifier)
-
-  # Add entries
-  entry = GalaxyLedger::Entry.new(
-    entry_type: "constraint",
-    content: "Prune test constraint for #{identifier}",
-    importance: "medium",
-    source: "assistant",
-    created_at: Time.utc.to_s("%Y-%m-%dT%H:%M:%S"),
-  )
-  GalaxyLedger::Database.insert(session_id, entry)
-
-  learning = GalaxyLedger::Entry.new(
-    entry_type: "learning",
-    content: "Prune test learning for #{identifier}",
-    importance: "medium",
-    source: "assistant",
-    created_at: Time.utc.to_s("%Y-%m-%dT%H:%M:%S"),
-  )
-  GalaxyLedger::Database.insert(session_id, learning)
 
   # File access record
   GalaxyLedger::Database.upsert_session_file(session_id, "/tmp/test-#{identifier}.cr", :read)
@@ -79,7 +60,7 @@ describe "CLI prune commands", tags: "integration" do
       result[:output].should contain("Prunable session data")
       result[:output].should contain("Period")
       result[:output].should contain("Sessions")
-      result[:output].should contain("Entries")
+      result[:output].should_not contain("Entries")
       result[:output].should contain("Files")
       result[:output].should contain("Database size:")
       result[:output].should contain("Preserved per session:")
@@ -109,15 +90,13 @@ describe "CLI prune commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("Would prune:")
-      result[:output].should contain("Entries:")
       result[:output].should contain("Files:")
       result[:output].should contain("Preserved:")
       result[:output].should contain("Session records:")
       result[:output].should contain("Run with --apply to execute.")
 
       # Data should NOT have been modified
-      remaining = GalaxyLedger::Database.query_by_session(old_id, 100)
-      remaining.size.should eq(2)
+      GalaxyLedger::Database.session_files(old_id).size.should eq(1)
     end
 
     it "shows nothing-to-prune when no old sessions" do
@@ -132,7 +111,7 @@ describe "CLI prune commands", tags: "integration" do
   end
 
   describe "prune --older-than --apply" do
-    it "deletes entries and files and reports results" do
+    it "deletes files and reports results" do
       old_date = (Time.utc - 60.days).to_s("%Y-%m-%d %H:%M:%S")
       old_id = seed_prune_session("apply-test", old_date)
 
@@ -140,15 +119,12 @@ describe "CLI prune commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("Pruned session data older than 1m")
-      result[:output].should contain("Entries deleted:")
       result[:output].should contain("Files deleted:")
       result[:output].should contain("Database:")
       result[:output].should contain("→")
       result[:output].should contain("preserved")
 
-      # Entries and files should be gone
-      remaining = GalaxyLedger::Database.query_by_session(old_id, 100)
-      remaining.size.should eq(0)
+      GalaxyLedger::Database.session_files(old_id).should be_empty
     end
 
     it "preserves sessions and usages" do
@@ -182,8 +158,7 @@ describe "CLI prune commands", tags: "integration" do
       run_binary(["prune", "--older-than", "1m", "--apply"])
 
       # Recent session should be untouched
-      remaining = GalaxyLedger::Database.query_by_session(recent_id, 100)
-      remaining.size.should eq(2)
+      GalaxyLedger::Database.session_files(recent_id).size.should eq(1)
     end
   end
 

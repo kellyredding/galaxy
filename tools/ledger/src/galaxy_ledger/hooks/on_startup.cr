@@ -18,7 +18,7 @@ module GalaxyLedger
       @session_identifier : String?
 
       def run
-        # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from extraction subprocesses)
+        # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from claude -p one-shots)
         return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
         # Parse hook input from stdin to get session_id
@@ -100,14 +100,12 @@ module GalaxyLedger
         end
 
         # Query existing session data (will be empty for fresh session)
-        restoration = Helpers.notes(ledger_session_id)
         files = Database.session_files(ledger_session_id)
 
         # Build systemMessage
         system_message = Helpers.build_system_message(
           prefix: "Ledger active",
           empty_message: "New session",
-          restoration: restoration,
           files: files,
         )
 

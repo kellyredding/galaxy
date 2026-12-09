@@ -10,17 +10,10 @@ describe GalaxyLedger::Config do
       config.thresholds.critical.should eq(85)
       config.warnings.at_warning_threshold.should eq(true)
       config.warnings.at_critical_threshold.should eq(true)
-      config.extraction.enabled.should eq(false)
-      config.extraction.on_stop.should eq(true)
-      config.extraction.on_guideline_read.should eq(true)
       config.storage.postgres_enabled.should eq(false)
       config.storage.postgres_host_port.should eq(5433)
       config.storage.embeddings_enabled.should eq(false)
       config.storage.openai_api_key_env_var.should eq("GALAXY_OPENAI_API_KEY")
-      config.restoration.max_essential_tokens.should eq(2000)
-      config.restoration.tier1_limits.high_importance_decisions.should eq(10)
-      config.restoration.tier2_limits.learnings.should eq(5)
-      config.restoration.tier2_limits.medium_importance_decisions.should eq(5)
     end
   end
 
@@ -34,6 +27,24 @@ describe GalaxyLedger::Config do
 
       # Should have created the file
       File.exists?(GalaxyLedger::CONFIG_FILE).should eq(true)
+    end
+
+    it "loads a file that still has the notes settings, and drops them" do
+      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
+      json["_schema_version"] = JSON::Any.new("0.8.0")
+      json["thresholds"] = JSON.parse(%({"warning":60,"critical":90}))
+      json["extraction"] = JSON.parse(%({"enabled":true,"on_stop":true,"on_guideline_read":true}))
+      json["restoration"] = JSON.parse(%({"max_essential_tokens":2000,"tier1_limits":{"high_importance_decisions":10},"tier2_limits":{"learnings":5,"medium_importance_decisions":5}}))
+      File.write(GalaxyLedger::CONFIG_FILE, json.to_json)
+
+      config = GalaxyLedger::Config.load
+      config.thresholds.warning.should eq(60)
+      config.thresholds.critical.should eq(90)
+
+      saved = JSON.parse(File.read(GalaxyLedger::CONFIG_FILE))
+      saved["extraction"]?.should be_nil
+      saved["restoration"]?.should be_nil
+      saved["thresholds"]["warning"].as_i.should eq(60)
     end
   end
 
@@ -50,21 +61,6 @@ describe GalaxyLedger::Config do
       config.get("warnings.at_warning_threshold").should eq("false")
     end
 
-    it "sets and gets extraction values" do
-      config = GalaxyLedger::Config.default
-      config.set("extraction.on_stop", "false")
-      config.get("extraction.on_stop").should eq("false")
-      config.set("extraction.enabled", "true")
-      config.get("extraction.enabled").should eq("true")
-    end
-
-    it "leaves extraction off for a config file from before the setting" do
-      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
-      json["extraction"] = JSON.parse(%({"on_stop":true,"on_guideline_read":true}))
-
-      GalaxyLedger::Config.from_json(json.to_json).extraction.enabled.should be_false
-    end
-
     it "sets and gets storage values" do
       config = GalaxyLedger::Config.default
       config.set("storage.postgres_enabled", "true")
@@ -77,25 +73,14 @@ describe GalaxyLedger::Config do
       config.get("storage.openai_api_key_env_var").should eq("MY_KEY")
     end
 
-    it "sets and gets restoration values" do
+    it "no longer knows the notes settings" do
       config = GalaxyLedger::Config.default
-      config.set("restoration.max_essential_tokens", "3000")
-      config.get("restoration.max_essential_tokens").should eq("3000")
-    end
-
-    it "sets and gets tier1_limits values" do
-      config = GalaxyLedger::Config.default
-      config.set("restoration.tier1_limits.high_importance_decisions", "15")
-      config.get("restoration.tier1_limits.high_importance_decisions").should eq("15")
-    end
-
-    it "sets and gets tier2_limits values" do
-      config = GalaxyLedger::Config.default
-      config.set("restoration.tier2_limits.learnings", "10")
-      config.get("restoration.tier2_limits.learnings").should eq("10")
-
-      config.set("restoration.tier2_limits.medium_importance_decisions", "8")
-      config.get("restoration.tier2_limits.medium_importance_decisions").should eq("8")
+      expect_raises(Exception, /Unknown setting/) do
+        config.set("extraction.enabled", "true")
+      end
+      expect_raises(Exception, /Unknown setting/) do
+        config.get("restoration.max_essential_tokens")
+      end
     end
 
     it "validates threshold range" do

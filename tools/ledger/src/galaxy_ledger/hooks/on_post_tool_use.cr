@@ -12,7 +12,7 @@ module GalaxyLedger
       @tool_input : JSON::Any?
 
       def run
-        # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from extraction subprocesses)
+        # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from claude -p one-shots)
         return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
         # Parse hook input from stdin

@@ -74,16 +74,9 @@ describe "OnCompact systemMessage" do
     GalaxyLedger::Database.delete_session(test_session_id)
   end
 
-  it "includes entry counts when data exists" do
-    with_notes_on
-    3.times do |i|
-      entry = GalaxyLedger::Entry.new(
-        entry_type: "learning",
-        content: "Compact learning #{i + 1}",
-        importance: "medium",
-      )
-      GalaxyLedger::Database.insert(ledger_session_id, entry)
-    end
+  it "includes counts when data exists" do
+    GalaxyLedger::Database.upsert_session_file(
+      ledger_session_id, "/home/user/agent-guidelines/ruby.md", :read, file_type: "guideline")
 
     hook_input = {
       "session_id" => test_session_id,
@@ -93,8 +86,7 @@ describe "OnCompact systemMessage" do
     result = run_binary(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
-    msg.should contain("Handoff")
-    msg.should contain("3 learnings")
+    msg.should eq("Handoff │ 1 guideline │ 1 session file")
   end
 end
 
@@ -125,15 +117,7 @@ describe "OnCompact additionalContext" do
     ctx.should contain("**Ledger PID**:")
   end
 
-  it "includes full restoration data (same as on-clear)" do
-    with_notes_on
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "decision",
-      content: "Use SQLite for compact test",
-      importance: "high"
-    )
-    GalaxyLedger::Database.insert(ledger_session_id, entry)
-
+  it "includes the full handoff (same as on-clear)" do
     GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :edit)
 
     hook_input = {
@@ -144,9 +128,9 @@ describe "OnCompact additionalContext" do
     result = run_binary(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("### Key Decisions")
-    ctx.should contain("Use SQLite for compact test")
+    ctx.should contain("galaxy-timeline conversation --pid")
     ctx.should contain("### Session File Manifest")
+    ctx.should_not contain("Key Decisions")
   end
 end
 
@@ -217,18 +201,12 @@ describe "OnCompact timeline recording" do
     ctx.should contain("## Session Context Handoff")
   end
 
-  it "still produces full handoff with restoration data" do
-    with_notes_on
+  it "still produces full handoff with session data" do
     test_session_id = "compact-timeline-data-#{Random.rand(10000)}"
     ledger_session_id = GalaxyLedger::Database.create_session(
       test_session_id, claude_pid: Process.pid.to_i64)
 
-    entry = GalaxyLedger::Entry.new(
-      entry_type: "learning",
-      content: "Compact timeline test learning",
-      importance: "medium",
-    )
-    GalaxyLedger::Database.insert(ledger_session_id, entry)
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/compact-test.cr", :edit)
 
     hook_input = {
       "session_id" => test_session_id,
@@ -240,9 +218,9 @@ describe "OnCompact timeline recording" do
 
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
-    msg.should contain("1 learning")
+    msg.should contain("1 session file")
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("Compact timeline test learning")
+    ctx.should contain("/tmp/compact-test.cr")
   end
 end
 

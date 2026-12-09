@@ -73,7 +73,7 @@ module GalaxyLedger
         return unless stdin_sid
 
         # Filter: session_id must match the ledger's current session
-        # identifier, so an extraction sub-session going idle — which they all
+        # identifier, so a claude -p sub-session going idle — which they all
         # do, being short-lived one-shots — is not reported as this session's
         # agent waiting for input.
         return unless stdin_sid == current_sid

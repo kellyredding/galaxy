@@ -57,17 +57,11 @@ File.chmod(SPEC_ARTIFACTS_NOOP, 0o755)
 File.write(SPEC_GALAXY_NOOP, "#!/bin/sh\nexit 0\n")
 File.chmod(SPEC_GALAXY_NOOP, 0o755)
 
-# Disable extraction in test config to prevent real Claude CLI calls.
 # Generated from Config.default to include all required fields so
 # subprocess Config.from_json never falls back to defaults.
 # This is also used by Spec.before_each to reset config between tests,
 # preventing config file leakage from tests that write custom configs.
-SPEC_DEFAULT_CONFIG = begin
-  config = GalaxyLedger::Config.default
-  config.extraction.on_stop = false
-  config.extraction.on_guideline_read = false
-  config.to_pretty_json
-end
+SPEC_DEFAULT_CONFIG = GalaxyLedger::Config.default.to_pretty_json
 File.write(SPEC_CONFIG_DIR / "config.json", SPEC_DEFAULT_CONFIG)
 
 # Disable backups in shared Galaxy config to prevent unnecessary
@@ -159,8 +153,8 @@ def binary_env : Hash(String, String)
     # the parent environment (e.g., when specs run inside a Claude Persona
     # session). Tests that need it set should pass it via extra_env.
     "CLAUDE_CLI_SESSION_ID" => "",
-    # Clear CLAUDECODE so subprocesses (e.g., extraction evals that spawn
-    # Claude CLI) don't hit the "nested session" detection and refuse to
+    # Clear CLAUDECODE so subprocesses (e.g., ones that spawn Claude CLI)
+    # don't hit the "nested session" detection and refuse to
     # start. Galaxy.app does the same when launching child processes.
     "CLAUDECODE" => "",
     # Clear editor env vars so they don't leak into tests.
@@ -190,7 +184,6 @@ Spec.before_each do
     db.exec("DELETE FROM ledger_session_identifiers")
     db.exec("DELETE FROM ledger_session_files")
     db.exec("DELETE FROM ledger_session_daily_usages")
-    db.exec("DELETE FROM ledger_entries")
     db.exec("DELETE FROM ledger_sessions")
     # Flush WAL back to main DB to prevent unbounded WAL growth from
     # run_binary subprocess writes. Without this, the WAL grows across
@@ -208,14 +201,6 @@ Spec.before_each do
 
   # Reset shared Galaxy config to defaults (backups disabled).
   File.write(SPEC_GALAXY_DIR / "config.json", SPEC_DEFAULT_SHARED_CONFIG)
-end
-
-# Turn notes on for one spec. A spec that also submits a prompt has to put its
-# own `claude` on PATH, or a real one runs.
-def with_notes_on
-  config = GalaxyLedger::Config.from_json(SPEC_DEFAULT_CONFIG)
-  config.extraction.enabled = true
-  File.write(SPEC_CONFIG_DIR / "config.json", config.to_pretty_json)
 end
 
 # Flush WAL to main DB so subprocess connections see

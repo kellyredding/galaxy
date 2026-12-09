@@ -8,31 +8,13 @@ module GalaxyLedger
   # Location: ~/.claude/galaxy/data/ledger.db
   #
   # Provides:
-  # - Schema creation with FTS5 full-text search
   # - Session records (ledger_sessions) with metrics and context
   # - Session identity mapping tables (identifiers + PIDs)
-  # - Content hash deduplication (SHA256)
   # - File access tracking (ledger_session_files)
-  # - Insert with ON CONFLICT DO NOTHING
-  # - Query operations (by session, by type, FTS search)
+  # - Daily usage (ledger_session_daily_usages)
   module Database
     # Database file path
     DATABASE_PATH = GalaxyLedger::GALAXY_DIR / "data" / "ledger.db"
-
-    # Internal entry types excluded from all public-facing queries (list, search, count, etc.).
-    # These are used for internal tracking only and should never be exposed to CLI users.
-    INTERNAL_ENTRY_TYPES = [
-      "extraction_marker",
-      "guideline",
-      "implementation_plan",
-    ]
-
-    # SQL fragments for excluding internal types from queries.
-    # Pre-built at compile time for use in query strings.
-    # Use the aliased version when the query uses a table alias (e.g., "e.entry_type").
-    private INTERNAL_TYPES_LIST               = INTERNAL_ENTRY_TYPES.map { |t| "'#{t}'" }.join(", ")
-    INTERNAL_TYPE_EXCLUSION_SQL       = "AND entry_type NOT IN (#{INTERNAL_TYPES_LIST})"
-    INTERNAL_TYPE_EXCLUSION_ALIAS_SQL = "AND e.entry_type NOT IN (#{INTERNAL_TYPES_LIST})"
 
     # Get database path (allows override via env for testing)
     def self.database_path : Path
@@ -41,11 +23,6 @@ module GalaxyLedger
       else
         DATABASE_PATH
       end
-    end
-
-    # Generate SHA256 content hash for deduplication
-    def self.content_hash(entry_type : String, content : String) : String
-      SHA256.hexdigest("#{entry_type}:#{content}")
     end
 
     # Open a database connection (creates database and schema if needed)
@@ -142,27 +119,6 @@ module GalaxyLedger
           )
         SQL
 
-        # Main ledger entries table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS ledger_entries (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT DEFAULT (datetime('now')),
-            ledger_session_id INTEGER NOT NULL,
-            entry_type TEXT NOT NULL,
-            source TEXT,
-            content TEXT NOT NULL,
-            content_hash TEXT NOT NULL,
-            metadata TEXT,
-            importance TEXT DEFAULT 'medium',
-            category TEXT,
-            keywords TEXT,
-            applies_when TEXT,
-            source_file TEXT,
-            stale INTEGER DEFAULT 0,
-            FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
-          )
-        SQL
-
         # Session file access tracking table
         db.exec(<<-SQL)
           CREATE TABLE IF NOT EXISTS ledger_session_files (
@@ -215,17 +171,6 @@ module GalaxyLedger
         db.exec("CREATE INDEX IF NOT EXISTS idx_session_ids_session ON ledger_session_identifiers(ledger_session_id)")
         db.exec("CREATE INDEX IF NOT EXISTS idx_session_pids_session ON ledger_session_pids(ledger_session_id)")
 
-        # Indexes for ledger_entries
-        db.exec("CREATE INDEX IF NOT EXISTS idx_entries_session ON ledger_entries(ledger_session_id)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_entries_session_type ON ledger_entries(ledger_session_id, entry_type)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_entries_source ON ledger_entries(source)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_entries_created ON ledger_entries(created_at)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_entries_importance ON ledger_entries(importance)")
-        db.exec("CREATE INDEX IF NOT EXISTS idx_entries_category ON ledger_entries(category)")
-
-        # Unique constraint for deduplication
-        db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_content_dedup ON ledger_entries(ledger_session_id, entry_type, content_hash)")
-
         # Artifact table for session-produced documents
         db.exec(<<-SQL)
           CREATE TABLE IF NOT EXISTS ledger_artifacts (
@@ -260,43 +205,6 @@ module GalaxyLedger
 
         # Indexes for ledger_session_files
         db.exec("CREATE INDEX IF NOT EXISTS idx_files_session ON ledger_session_files(ledger_session_id)")
-
-        # FTS5 full-text search
-        db.exec(<<-SQL)
-          CREATE VIRTUAL TABLE IF NOT EXISTS ledger_fts USING fts5(
-            content,
-            entry_type,
-            category,
-            keywords,
-            source_file,
-            content='ledger_entries',
-            content_rowid='id'
-          )
-        SQL
-
-        # Triggers to keep FTS in sync
-        db.exec(<<-SQL)
-          CREATE TRIGGER IF NOT EXISTS ledger_ai AFTER INSERT ON ledger_entries BEGIN
-            INSERT INTO ledger_fts(rowid, content, entry_type, category, keywords, source_file)
-            VALUES (new.id, new.content, new.entry_type, new.category, new.keywords, new.source_file);
-          END
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE TRIGGER IF NOT EXISTS ledger_ad AFTER DELETE ON ledger_entries BEGIN
-            INSERT INTO ledger_fts(ledger_fts, rowid, content, entry_type, category, keywords, source_file)
-            VALUES('delete', old.id, old.content, old.entry_type, old.category, old.keywords, old.source_file);
-          END
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE TRIGGER IF NOT EXISTS ledger_au AFTER UPDATE ON ledger_entries BEGIN
-            INSERT INTO ledger_fts(ledger_fts, rowid, content, entry_type, category, keywords, source_file)
-            VALUES('delete', old.id, old.content, old.entry_type, old.category, old.keywords, old.source_file);
-            INSERT INTO ledger_fts(rowid, content, entry_type, category, keywords, source_file)
-            VALUES (new.id, new.content, new.entry_type, new.category, new.keywords, new.source_file);
-          END
-        SQL
 
         # Stamp with current version (fresh installs get latest schema)
         Migrations.set_database_version(db, GalaxyLedger::VERSION)
@@ -1346,582 +1254,31 @@ module GalaxyLedger
     end
 
     # ============================================================
-    # Entry Operations
+    # Session Deletion
     # ============================================================
 
-    # Insert an entry into the database
-    # Returns true if inserted, false if duplicate (content_hash conflict)
-    def self.insert(ledger_session_id : Int64, entry : Entry) : Bool
+    # Delete a session and all associated data (files + mappings cascade
+    # via FK). Returns whether a session row was deleted.
+    def self.delete_session(ledger_session_id : Int64) : Bool
       return false if ledger_session_id <= 0
-      return false unless entry.valid?
-
-      hash = content_hash(entry.entry_type, entry.content)
-      metadata_json = entry.metadata.try(&.to_json)
-      kw = entry.keywords_array
-      keywords_json = kw.empty? ? nil : kw.to_json
 
       begin
         open do |db|
-          result = db.exec(
-            <<-SQL,
-              INSERT INTO ledger_entries (
-                ledger_session_id, entry_type, source, content,
-                content_hash, metadata, importance, created_at, category, keywords,
-                applies_when, source_file
-              )
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-              ON CONFLICT (ledger_session_id, entry_type, content_hash) DO NOTHING
-            SQL
-            ledger_session_id,
-            entry.entry_type,
-            entry.source,
-            entry.content,
-            hash,
-            metadata_json,
-            entry.importance,
-            entry.created_at,
-            entry.category,
-            keywords_json,
-            entry.applies_when,
-            entry.source_file
-          )
-          result.rows_affected > 0
+          db.exec("DELETE FROM ledger_sessions WHERE id = ?", ledger_session_id).rows_affected > 0
         end
       rescue
         false
       end
     end
 
-    # Insert multiple entries (batch insert)
-    # Returns count of entries actually inserted (excludes duplicates)
-    def self.insert_many(ledger_session_id : Int64, entries : Array(Entry)) : Int32
-      return 0 if ledger_session_id <= 0
-      return 0 if entries.empty?
-
-      inserted = 0
-      begin
-        open do |db|
-          entries.each do |entry|
-            next unless entry.valid?
-
-            hash = content_hash(entry.entry_type, entry.content)
-            metadata_json = entry.metadata.try(&.to_json)
-            kw = entry.keywords_array
-            keywords_json = kw.empty? ? nil : kw.to_json
-
-            result = db.exec(
-              <<-SQL,
-                INSERT INTO ledger_entries (
-                  ledger_session_id, entry_type, source, content,
-                  content_hash, metadata, importance, created_at, category, keywords,
-                  applies_when, source_file
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (ledger_session_id, entry_type, content_hash) DO NOTHING
-              SQL
-              ledger_session_id,
-              entry.entry_type,
-              entry.source,
-              entry.content,
-              hash,
-              metadata_json,
-              entry.importance,
-              entry.created_at,
-              entry.category,
-              keywords_json,
-              entry.applies_when,
-              entry.source_file
-            )
-            inserted += 1 if result.rows_affected > 0
-          end
-        end
-      rescue
-        # Return count so far
-      end
-      inserted
-    end
-
-    # Delete a session and all associated data (entries + files + mappings cascade via FK)
-    # Returns count of entries deleted
-    def self.delete_session(ledger_session_id : Int64) : Int32
-      return 0 if ledger_session_id <= 0
-
-      begin
-        open do |db|
-          # Count entries before delete for return value
-          count = db.scalar(
-            "SELECT COUNT(*) FROM ledger_entries WHERE ledger_session_id = ?",
-            ledger_session_id
-          ).as(Int64).to_i
-
-          # Delete from ledger_sessions — FK cascade handles entries + files + mappings
-          db.exec("DELETE FROM ledger_sessions WHERE id = ?", ledger_session_id)
-
-          count
-        end
-      rescue
-        0
-      end
-    end
-
     # Convenience: delete a session by identifier (resolves through mapping table)
-    def self.delete_session(session_identifier : String) : Int32
-      return 0 if session_identifier.empty?
+    def self.delete_session(session_identifier : String) : Bool
+      return false if session_identifier.empty?
 
       ledger_session_id = resolve_session_identifier(session_identifier)
-      return 0 unless ledger_session_id
+      return false unless ledger_session_id
 
       delete_session(ledger_session_id)
-    end
-
-    # Count all entries (excludes internal entry types)
-    def self.count : Int32
-      begin
-        open do |db|
-          db.scalar("SELECT COUNT(*) FROM ledger_entries WHERE 1=1 #{INTERNAL_TYPE_EXCLUSION_SQL}").as(Int64).to_i
-        end
-      rescue
-        0
-      end
-    end
-
-    # Count entries for a session (excludes internal entry types)
-    def self.count_by_session(ledger_session_id : Int64) : Int32
-      return 0 if ledger_session_id <= 0
-
-      begin
-        open do |db|
-          db.scalar("SELECT COUNT(*) FROM ledger_entries WHERE ledger_session_id = ? #{INTERNAL_TYPE_EXCLUSION_SQL}", ledger_session_id).as(Int64).to_i
-        end
-      rescue
-        0
-      end
-    end
-
-    # Check if an extraction marker already exists for a source file in a session.
-    # ============================================================
-    # Query Operations
-    # ============================================================
-
-    # Query entries by session (most recent first, excludes internal entry types)
-    def self.query_by_session(ledger_session_id : Int64, limit : Int32 = 100) : Array(StoredEntry)
-      return [] of StoredEntry if ledger_session_id <= 0
-
-      entries = [] of StoredEntry
-      begin
-        open do |db|
-          db.query(
-            <<-SQL,
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE ledger_session_id = ? #{INTERNAL_TYPE_EXCLUSION_SQL}
-              ORDER BY created_at DESC
-              LIMIT ?
-            SQL
-            ledger_session_id,
-            limit
-          ) do |rs|
-            rs.each do
-              entries << StoredEntry.from_row(rs)
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      entries
-    end
-
-    # Query entries by type for a session
-    def self.query_by_type(ledger_session_id : Int64, entry_type : String, limit : Int32 = 100) : Array(StoredEntry)
-      return [] of StoredEntry if ledger_session_id <= 0
-
-      entries = [] of StoredEntry
-      begin
-        open do |db|
-          db.query(
-            <<-SQL,
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE ledger_session_id = ? AND entry_type = ?
-              ORDER BY created_at DESC
-              LIMIT ?
-            SQL
-            ledger_session_id,
-            entry_type,
-            limit
-          ) do |rs|
-            rs.each do
-              entries << StoredEntry.from_row(rs)
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      entries
-    end
-
-    # Query entries by importance for a session
-    def self.query_by_importance(ledger_session_id : Int64, importance : String, limit : Int32 = 100) : Array(StoredEntry)
-      return [] of StoredEntry if ledger_session_id <= 0
-
-      entries = [] of StoredEntry
-      begin
-        open do |db|
-          db.query(
-            <<-SQL,
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE ledger_session_id = ? AND importance = ? #{INTERNAL_TYPE_EXCLUSION_SQL}
-              ORDER BY created_at DESC
-              LIMIT ?
-            SQL
-            ledger_session_id,
-            importance,
-            limit
-          ) do |rs|
-            rs.each do
-              entries << StoredEntry.from_row(rs)
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      entries
-    end
-
-    # Prepare FTS5 query with prefix matching
-    def self.prepare_fts_query(query : String, prefix_match : Bool = true) : String
-      return query unless prefix_match
-
-      words = query.strip.split(/\s+/)
-      words.map { |word|
-        if word.ends_with?("*") || word.includes?(":") || word.starts_with?("-") || word.starts_with?("+")
-          word
-        else
-          "#{word}*"
-        end
-      }.join(" ")
-    end
-
-    # Search options for filtering
-    struct SearchOptions
-      getter entry_type : String?
-      getter importance : String?
-      getter category : String?
-      getter prefix_match : Bool
-
-      def initialize(
-        @entry_type : String? = nil,
-        @importance : String? = nil,
-        @category : String? = nil,
-        @prefix_match : Bool = true,
-      )
-      end
-    end
-
-    # Full-text search across all entries with optional filters
-    # Excludes internal entry types unless explicitly requested via entry_type filter.
-    def self.search(
-      query : String,
-      limit : Int32 = 50,
-      entry_type : String? = nil,
-      importance : String? = nil,
-      category : String? = nil,
-      prefix_match : Bool = true,
-    ) : Array(StoredEntry)
-      return [] of StoredEntry if query.strip.empty?
-
-      fts_query = prepare_fts_query(query, prefix_match)
-      entries = [] of StoredEntry
-
-      begin
-        open do |db|
-          sql = String.build do |s|
-            s << <<-SQL
-              SELECT e.id, e.created_at, e.ledger_session_id, e.entry_type, e.source, e.content, e.content_hash, e.metadata, e.importance, e.category, e.keywords, e.applies_when, e.source_file
-              FROM ledger_entries e
-              JOIN ledger_fts f ON e.id = f.rowid
-              WHERE ledger_fts MATCH ?
-            SQL
-            s << (entry_type ? " AND e.entry_type = ?" : " #{INTERNAL_TYPE_EXCLUSION_ALIAS_SQL}")
-            s << " AND e.importance = ?" if importance
-            s << " AND e.category = ?" if category
-            s << " ORDER BY rank LIMIT ?"
-          end
-
-          args = [fts_query] of DB::Any
-          args << entry_type if entry_type
-          args << importance if importance
-          args << category if category
-          args << limit
-
-          db.query(sql, args: args) do |rs|
-            rs.each do
-              entries << StoredEntry.from_row(rs)
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      entries
-    end
-
-    # Full-text search within a session with optional filters
-    # (excludes internal entry types)
-    def self.search_in_session(
-      ledger_session_id : Int64,
-      query : String,
-      limit : Int32 = 50,
-      entry_type : String? = nil,
-      importance : String? = nil,
-      category : String? = nil,
-      prefix_match : Bool = true,
-    ) : Array(StoredEntry)
-      return [] of StoredEntry if ledger_session_id <= 0
-      return [] of StoredEntry if query.strip.empty?
-
-      fts_query = prepare_fts_query(query, prefix_match)
-      entries = [] of StoredEntry
-
-      begin
-        open do |db|
-          sql = String.build do |s|
-            s << <<-SQL
-              SELECT e.id, e.created_at, e.ledger_session_id, e.entry_type, e.source, e.content, e.content_hash, e.metadata, e.importance, e.category, e.keywords, e.applies_when, e.source_file
-              FROM ledger_entries e
-              JOIN ledger_fts f ON e.id = f.rowid
-              WHERE e.ledger_session_id = ? AND ledger_fts MATCH ?
-            SQL
-            s << (entry_type ? " AND e.entry_type = ?" : " #{INTERNAL_TYPE_EXCLUSION_ALIAS_SQL}")
-
-            s << " AND e.importance = ?" if importance
-            s << " AND e.category = ?" if category
-            s << " ORDER BY rank LIMIT ?"
-          end
-
-          args = [ledger_session_id, fts_query] of DB::Any
-          args << entry_type if entry_type
-          args << importance if importance
-          args << category if category
-          args << limit
-
-          db.query(sql, args: args) do |rs|
-            rs.each do
-              entries << StoredEntry.from_row(rs)
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      entries
-    end
-
-    # Get distinct session IDs with entry counts
-    def self.session_stats : Array(SessionStat)
-      stats = [] of SessionStat
-      begin
-        open do |db|
-          db.query(
-            <<-SQL
-              SELECT e.ledger_session_id, COUNT(*) as entry_count, MAX(e.created_at) as last_entry
-              FROM ledger_entries e
-              WHERE 1=1 #{INTERNAL_TYPE_EXCLUSION_ALIAS_SQL}
-              GROUP BY e.ledger_session_id
-              ORDER BY last_entry DESC
-            SQL
-          ) do |rs|
-            rs.each do
-              stats << SessionStat.new(
-                ledger_session_id: rs.read(Int64),
-                entry_count: rs.read(Int64).to_i,
-                last_entry: rs.read(String)
-              )
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      stats
-    end
-
-    # Query recent entries with optional type, importance, category, and session filters
-    def self.query_recent_filtered(
-      limit : Int32 = 100,
-      entry_type : String? = nil,
-      importance : String? = nil,
-      category : String? = nil,
-      ledger_session_id : Int64? = nil,
-    ) : Array(StoredEntry)
-      entries = [] of StoredEntry
-      begin
-        open do |db|
-          sql = String.build do |s|
-            s << <<-SQL
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE 1=1
-            SQL
-            s << " AND ledger_session_id = ?" if ledger_session_id
-            s << (entry_type ? " AND entry_type = ?" : " #{INTERNAL_TYPE_EXCLUSION_SQL}")
-            s << " AND importance = ?" if importance
-            s << " AND category = ?" if category
-            s << " ORDER BY created_at DESC LIMIT ?"
-          end
-
-          args = [] of DB::Any
-          args << ledger_session_id if ledger_session_id
-          args << entry_type if entry_type
-          args << importance if importance
-          args << category if category
-          args << limit
-
-          db.query(sql, args: args) do |rs|
-            rs.each do
-              entries << StoredEntry.from_row(rs)
-            end
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-      entries
-    end
-
-    # ============================================================
-    # Tiered Restoration Queries
-    # ============================================================
-
-    # Tier 1: Essential context that should always be restored
-    struct Tier1Result
-      getter high_importance_decisions : Array(StoredEntry)
-
-      def initialize(@high_importance_decisions)
-      end
-
-      def total_count : Int32
-        high_importance_decisions.size
-      end
-    end
-
-    # Query Tier 1 essentials for a session
-    def self.query_tier1(ledger_session_id : Int64, decision_limit : Int32 = 10) : Tier1Result
-      decisions = [] of StoredEntry
-
-      return Tier1Result.new(decisions) if ledger_session_id <= 0
-
-      begin
-        open do |db|
-          db.query(
-            <<-SQL,
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE ledger_session_id = ? AND entry_type = 'decision' AND importance = 'high'
-              ORDER BY created_at DESC
-              LIMIT ?
-            SQL
-            ledger_session_id,
-            decision_limit
-          ) do |rs|
-            rs.each { decisions << StoredEntry.from_row(rs) }
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-
-      Tier1Result.new(decisions)
-    end
-
-    # Tier 2: Supporting context (learnings + medium decisions)
-    struct Tier2Result
-      getter learnings : Array(StoredEntry)
-      getter medium_decisions : Array(StoredEntry)
-
-      def initialize(@learnings, @medium_decisions)
-      end
-
-      def total_count : Int32
-        learnings.size + medium_decisions.size
-      end
-    end
-
-    # Query Tier 2 supporting context for a session
-    def self.query_tier2(
-      ledger_session_id : Int64,
-      learnings_limit : Int32 = 5,
-      decisions_limit : Int32 = 5,
-    ) : Tier2Result
-      learnings = [] of StoredEntry
-      decisions = [] of StoredEntry
-
-      return Tier2Result.new(learnings, decisions) if ledger_session_id <= 0
-
-      begin
-        open do |db|
-          db.query(
-            <<-SQL,
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE ledger_session_id = ? AND entry_type = 'learning'
-              ORDER BY created_at DESC
-              LIMIT ?
-            SQL
-            ledger_session_id,
-            learnings_limit
-          ) do |rs|
-            rs.each { learnings << StoredEntry.from_row(rs) }
-          end
-
-          db.query(
-            <<-SQL,
-              SELECT id, created_at, ledger_session_id, entry_type, source, content, content_hash, metadata, importance, category, keywords, applies_when, source_file
-              FROM ledger_entries
-              WHERE ledger_session_id = ? AND entry_type = 'decision' AND importance = 'medium'
-              ORDER BY created_at DESC
-              LIMIT ?
-            SQL
-            ledger_session_id,
-            decisions_limit
-          ) do |rs|
-            rs.each { decisions << StoredEntry.from_row(rs) }
-          end
-        end
-      rescue
-        # Return empty on error
-      end
-
-      Tier2Result.new(learnings, decisions)
-    end
-
-    # Combined restoration query
-    struct RestorationResult
-      getter tier1 : Tier1Result
-      getter tier2 : Tier2Result
-
-      def initialize(@tier1, @tier2)
-      end
-
-      def total_count : Int32
-        tier1.total_count + tier2.total_count
-      end
-    end
-
-    # Query all restoration context for a session
-    def self.query_for_restoration(
-      ledger_session_id : Int64,
-      tier1_decision_limit : Int32 = 10,
-      tier2_learnings_limit : Int32 = 5,
-      tier2_decisions_limit : Int32 = 5,
-    ) : RestorationResult
-      tier1 = query_tier1(ledger_session_id, tier1_decision_limit)
-      tier2 = query_tier2(ledger_session_id, tier2_learnings_limit, tier2_decisions_limit)
-      RestorationResult.new(tier1, tier2)
     end
 
     # ============================================================
@@ -1944,14 +1301,10 @@ module GalaxyLedger
     # Counts for a single prune period
     struct PruneCounts
       getter sessions : Int32
-      getter entries : Int32
       getter files : Int32
       getter daily_usages : Int32
 
-      def initialize(
-        @sessions, @entries, @files,
-        @daily_usages,
-      )
+      def initialize(@sessions, @files, @daily_usages)
       end
     end
 
@@ -1981,7 +1334,7 @@ module GalaxyLedger
           count_prunable_for_cutoff(db, cutoff_date)
         end
       rescue
-        PruneCounts.new(0, 0, 0, 0)
+        PruneCounts.new(0, 0, 0)
       end
     end
 
@@ -1989,10 +1342,6 @@ module GalaxyLedger
     private def self.count_prunable_for_cutoff(db : DB::Database, cutoff : String) : PruneCounts
       sessions = db.scalar(
         "SELECT COUNT(*) FROM ledger_sessions WHERE updated_at < ?", cutoff
-      ).as(Int64).to_i
-
-      entries = db.scalar(
-        "SELECT COUNT(*) FROM ledger_entries WHERE ledger_session_id IN (SELECT id FROM ledger_sessions WHERE updated_at < ?)", cutoff
       ).as(Int64).to_i
 
       files = db.scalar(
@@ -2003,34 +1352,26 @@ module GalaxyLedger
         "SELECT COUNT(*) FROM ledger_session_daily_usages WHERE ledger_session_id IN (SELECT id FROM ledger_sessions WHERE updated_at < ?)", cutoff
       ).as(Int64).to_i
 
-      PruneCounts.new(sessions, entries, files, daily_usages)
+      PruneCounts.new(sessions, files, daily_usages)
     end
 
-    # Prune entries and files for sessions older than cutoff.
-    # Returns {entries_deleted, files_deleted}.
-    def self.prune_session_data(cutoff_date : String) : NamedTuple(entries: Int32, files: Int32)
+    # Prune file access records for sessions older than cutoff.
+    # Returns the number of records deleted.
+    def self.prune_session_data(cutoff_date : String) : Int32
       begin
         open do |db|
-          db.exec(
-            "DELETE FROM ledger_entries WHERE ledger_session_id IN (SELECT id FROM ledger_sessions WHERE updated_at < ?)",
-            cutoff_date,
-          )
-          entries_deleted = db.scalar("SELECT changes()").as(Int64).to_i
-
           db.exec(
             "DELETE FROM ledger_session_files WHERE ledger_session_id IN (SELECT id FROM ledger_sessions WHERE updated_at < ?)",
             cutoff_date,
           )
           files_deleted = db.scalar("SELECT changes()").as(Int64).to_i
 
-          # Compact FTS tombstones from bulk entry deletes
-          db.exec("INSERT INTO ledger_fts(ledger_fts) VALUES('optimize')")
           db.exec("PRAGMA optimize")
 
-          {entries: entries_deleted, files: files_deleted}
+          files_deleted
         end
       rescue
-        {entries: 0, files: 0}
+        0
       end
     end
 
@@ -2041,11 +1382,34 @@ module GalaxyLedger
       begin
         open do |db|
           db.exec("VACUUM")
+          # VACUUM rewrites the whole database through the WAL, and a plain
+          # checkpoint leaves the WAL file at that size.
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
         end
       rescue ex
         return {before: before, after: before}
       end
       {before: before, after: database_file_size}
+    end
+
+    # Reclaim the space a migration freed, once. A migration only marks it:
+    # VACUUM holds the write lock for its whole run, and a migration runs in
+    # whichever hook opens the database first, so every other hook would wait
+    # on it. `galaxy-ledger install`, which every install runs, calls this.
+    def self.reclaim_freed_space : NamedTuple(before: Int64, after: Int64)?
+      return nil unless File.exists?(database_path)
+
+      before = database_file_size
+      open do |db|
+        return nil unless Migrations.vacuum_pending?(db)
+        db.exec("VACUUM")
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        Migrations.clear_vacuum_pending(db)
+      end
+      {before: before, after: database_file_size}
+    rescue ex
+      STDERR.puts "[galaxy-ledger] Could not reclaim freed space: #{ex.message}"
+      nil
     end
 
     # Get the database file size in bytes.
@@ -2242,103 +1606,6 @@ module GalaxyLedger
           metadata: rs.read(String?),
           file_type: rs.read(String),
         )
-      end
-    end
-
-    # A ledger entry from the database
-    struct StoredEntry
-      getter id : Int64
-      getter created_at : String
-      getter ledger_session_id : Int64
-      getter entry_type : String
-      getter source : String?
-      getter content : String
-      getter content_hash : String
-      getter metadata : String?
-      getter importance : String
-      getter category : String?
-      getter keywords : String?
-      getter applies_when : String?
-      getter source_file : String?
-
-      def initialize(
-        @id,
-        @created_at,
-        @ledger_session_id,
-        @entry_type,
-        @source,
-        @content,
-        @content_hash,
-        @metadata,
-        @importance,
-        @category = nil,
-        @keywords = nil,
-        @applies_when = nil,
-        @source_file = nil,
-      )
-      end
-
-      def self.from_row(rs) : StoredEntry
-        StoredEntry.new(
-          id: rs.read(Int64),
-          created_at: rs.read(String),
-          ledger_session_id: rs.read(Int64),
-          entry_type: rs.read(String),
-          source: rs.read(String?),
-          content: rs.read(String),
-          content_hash: rs.read(String),
-          metadata: rs.read(String?),
-          importance: rs.read(String),
-          category: rs.read(String?),
-          keywords: rs.read(String?),
-          applies_when: rs.read(String?),
-          source_file: rs.read(String?)
-        )
-      end
-
-      # Parse keywords from JSON string to array
-      def keywords_array : Array(String)
-        if kw = keywords
-          begin
-            JSON.parse(kw).as_a.map(&.as_s)
-          rescue
-            [] of String
-          end
-        else
-          [] of String
-        end
-      end
-
-      # Convert to Entry for compatibility
-      def to_entry : Entry
-        metadata_any = if m = metadata
-                         JSON.parse(m)
-                       else
-                         nil
-                       end
-
-        Entry.new(
-          entry_type: entry_type,
-          content: content,
-          importance: importance,
-          source: source,
-          metadata: metadata_any,
-          created_at: created_at,
-          category: category,
-          keywords: keywords_array,
-          applies_when: applies_when,
-          source_file: source_file
-        )
-      end
-    end
-
-    # Session statistics
-    struct SessionStat
-      getter ledger_session_id : Int64
-      getter entry_count : Int32
-      getter last_entry : String
-
-      def initialize(@ledger_session_id, @entry_count, @last_entry)
       end
     end
   end

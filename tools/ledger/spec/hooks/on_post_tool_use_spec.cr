@@ -51,9 +51,8 @@ describe "OnPostToolUse GALAXY_SKIP_HOOKS" do
     result = run_binary(["on-post-tool-use"], stdin: input)
     result[:status].should eq(0)
 
-    # Database should remain empty (early return, no entry created)
-    entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-    entries.size.should eq(0)
+    # Database should remain empty (early return, no file recorded)
+    GalaxyLedger::Database.session_files(ledger_session_id).should be_empty
 
     # Clean up
     GalaxyLedger::Database.delete_session(session_id)
@@ -79,10 +78,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
 
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
-
-        # No entry records should be created for file reads
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
 
         # Should have a session_file record
         files = GalaxyLedger::Database.session_files(ledger_session_id)
@@ -112,10 +107,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
-        # No extraction_marker entries should be created
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
-
         # Should have a session_file record with guideline file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
@@ -141,10 +132,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
 
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
-
-        # No extraction_marker entries should be created
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
 
         # Should have a session_file record with implementation_plan file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
@@ -251,10 +238,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
-        # No entry records should be created for file edits
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
-
         # Should have a session_file record with file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
@@ -288,10 +271,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
 
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
-
-        # No entry records should be created for file writes
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
 
         # Should have a session_file record with file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
@@ -430,10 +409,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
-        # No entry records should be created for searches
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
-
         # Should have a session_file record with search pattern and file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
@@ -468,10 +443,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
 
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
-
-        # No entry records should be created for searches
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
 
         # Should have a session_file record with search pattern and file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
@@ -525,9 +496,8 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
-        # No entry should be created
-        entries = GalaxyLedger::Database.query_by_session(ledger_session_id)
-        entries.size.should eq(0)
+        # No file should be recorded
+        GalaxyLedger::Database.session_files(ledger_session_id).should be_empty
 
         # Clean up
         GalaxyLedger::Database.delete_session(session_id)

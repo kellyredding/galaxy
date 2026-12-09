@@ -1,4 +1,4 @@
-.PHONY: build install clean test test-eval test-all lint format check check-all dev deps sandbox e2e
+.PHONY: build install clean test test-all lint format check check-all dev deps sandbox e2e
 
 PREFIX ?= $(HOME)/.claude/galaxy
 BINDIR ?= $(PREFIX)/bin
@@ -16,10 +16,7 @@ lib/.shards-installed: shard.yml
 
 # Development
 test: format
-	crystal spec --tag '~eval'
-
-test-eval:
-	crystal spec --tag eval
+	crystal spec
 
 # End-to-end accrual checks against a throwaway database.
 # Requires a current $(BUILDDIR)/galaxy-ledger — run `make dev` first.
@@ -46,11 +43,8 @@ format:
 # check builds dev binary first (integration specs need it)
 check: dev test lint
 
-# Everything, including the slow and non-deterministic checks.
-# test-eval makes live Claude calls, so it is kept off `check` and off the
-# install path: a third-party hiccup should never stand between a fix and
-# getting it onto the machine.
-check-all: check test-eval sandbox
+# Everything, including the sandbox scenarios.
+check-all: check sandbox
 
 dev: deps format
 	@mkdir -p $(BUILDDIR)

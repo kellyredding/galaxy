@@ -1,21 +1,21 @@
 require "../spec_helper"
 
 # Every path through the envelope parser that yields a nil result. A caller
-# turns nil into zero extractions, which is indistinguishable from the model
-# legitimately finding nothing — so these paths are the ones worth pinning.
-describe GalaxyLedger::Extraction::ClaudeCLI do
+# treats nil as no answer, which is indistinguishable from the model
+# legitimately having nothing to say — so these paths are the ones worth pinning.
+describe GalaxyLedger::ClaudeCLI do
   describe ".extract_run_result_from_cli_output" do
     describe "a successful call" do
       it "returns the result text" do
         output = {
-          "result"         => %({"extractions":[]}),
+          "result"         => %({"name":"x"}),
           "total_cost_usd" => 0.25,
         }.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
-        result[:result].should eq(%({"extractions":[]}))
+        result[:result].should eq(%({"name":"x"}))
       end
 
       it "carries the usage figures out of the envelope" do
@@ -30,7 +30,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
           },
         }.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
         result[:cost_usd].should eq(0.25)
@@ -42,13 +42,13 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
 
       it "unwraps a fenced code block" do
         output = {
-          "result" => "```json\n{\"extractions\":[]}\n```",
+          "result" => "```json\n{\"name\":\"x\"}\n```",
         }.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
-        result[:result].should eq(%({"extractions":[]}))
+        result[:result].should eq(%({"name":"x"}))
       end
     end
 
@@ -61,7 +61,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
           "result"   => "API Error: 400 input_schema does not support oneOf",
         }.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
         result[:result].should be_nil
@@ -74,7 +74,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
           "total_cost_usd" => 0.02,
         }.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
         result[:cost_usd].should eq(0.02)
@@ -83,7 +83,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       it "passes a result through when is_error is false" do
         output = {"is_error" => false, "result" => "{}"}.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
         result[:result].should eq("{}")
@@ -94,7 +94,7 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       it "returns nil when the result field is absent" do
         output = {"total_cost_usd" => 0.1}.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
         result[:result].should be_nil
@@ -103,14 +103,14 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       it "returns nil when the result field is an empty string" do
         output = {"result" => ""}.to_json
 
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output(output)
 
         result[:result].should be_nil
       end
 
       it "returns nil when nothing came back at all" do
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output("")
 
         result[:result].should be_nil
@@ -120,14 +120,14 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
 
     describe "an unparseable envelope" do
       it "falls back to treating the raw output as content" do
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output("plain text, no envelope")
 
         result[:result].should eq("plain text, no envelope")
       end
 
       it "loses the usage figures on that path" do
-        result = GalaxyLedger::Extraction::ClaudeCLI
+        result = GalaxyLedger::ClaudeCLI
           .extract_run_result_from_cli_output("not an envelope")
 
         result[:cost_usd].should eq(0.0)
@@ -135,13 +135,13 @@ describe GalaxyLedger::Extraction::ClaudeCLI do
       end
 
       # The fallback exists for output that is not an envelope at all. Bare
-      # extraction JSON does not reach it: being valid JSON, it parses as an
+      # answer JSON does not reach it: being valid JSON, it parses as an
       # envelope, and an envelope without a result field yields nil. So the
       # fallback only ever rescues content that is not JSON — which is
       # content no downstream parser can use either.
       it "does not rescue bare JSON that lacks a result field" do
-        result = GalaxyLedger::Extraction::ClaudeCLI
-          .extract_run_result_from_cli_output(%({"extractions":[]}))
+        result = GalaxyLedger::ClaudeCLI
+          .extract_run_result_from_cli_output(%({"name":"x"}))
 
         result[:result].should be_nil
       end

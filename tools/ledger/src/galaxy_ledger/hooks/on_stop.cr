@@ -5,10 +5,8 @@ module GalaxyLedger
     # Handles the Stop hook — RESOLVE MODE
     # - Resolves session by Claude Code PID
     # - Records turn:completed or turn:continued timeline events
-    # - Parses transcript to capture last exchange
-    # - Writes last interaction to DB session record
     # - Reports context usage via colored status indicator
-    # - Spawns async extraction for learnings/decisions/summary
+    # - Spawns async session name suggestion
     #
     # Output: Claude Code Stop hook JSON format
     #   { "decision": "approve", "systemMessage": "🟢 Context 34% │ ..." }
@@ -25,7 +23,7 @@ module GalaxyLedger
         # finishes — measured in six of six turns.
         started_at = Time.utc
 
-        # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from extraction subprocesses)
+        # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from claude -p one-shots)
         return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
         # Parse hook input from stdin
@@ -58,7 +56,7 @@ module GalaxyLedger
           Database.stamp_stop_cwd(ledger_session_id, cwd) unless cwd.empty?
         end
 
-        # Get current session_identifier for extraction subprocess --session flags
+        # Get current session_identifier for subprocess --session flags
         session_record = Database.get_session_by_id(ledger_session_id)
         current_sid = session_record.try(&.current_session_identifier) || @stdin_session_identifier
         return unless current_sid
@@ -67,13 +65,7 @@ module GalaxyLedger
         # or turn:continued (no state file, agent-initiated).
         record_turn_event(ledger_session_id, current_sid, started_at)
 
-        # Spawn async extraction process for exchange capture + learnings/decisions/summary.
-        # Exchange capture is done in the subprocess with exponential backoff because
-        # Claude Code writes the assistant response to the transcript AFTER the stop hook fires.
-        extraction_spawned = spawn_extraction_async(ledger_session_id, current_sid)
-
-        # Extraction tells Galaxy.app to refresh the session when it finishes.
-        refresh_async(current_sid) unless extraction_spawned
+        refresh_async(current_sid)
 
         # Spawn async name suggestion process.
         # Short-circuits internally if name already finalized.
@@ -86,7 +78,6 @@ module GalaxyLedger
         # Build and output structured JSON system message
         system_message = build_system_message(
           percentage: session_record.context_percentage,
-          extraction_spawned: extraction_spawned,
           name_suggestion_spawned: name_suggestion_spawned,
         )
         puts output_stop_json(system_message)
@@ -125,7 +116,7 @@ module GalaxyLedger
         return unless stdin_sid
 
         # Filter: session_id must match the ledger's current
-        # session identifier (skip extraction sub-sessions)
+        # session identifier (skip one-shot sub-sessions)
         return unless stdin_sid == current_sid
 
         # Before the state file goes, so a display event never finds neither.
@@ -293,22 +284,12 @@ module GalaxyLedger
       # Format: {context_indicator} │ {activity parts...}
       private def build_system_message(
         percentage : Float64,
-        extraction_spawned : Bool,
         name_suggestion_spawned : Bool,
       ) : String
         parts = [] of String
         indicator = build_context_indicator(percentage)
         parts << indicator if indicator
-
-        # Collapse all background subprocesses into a single count
-        bg_count = 0
-        bg_count += 1 if extraction_spawned
-        bg_count += 1 if name_suggestion_spawned
-        if bg_count > 0
-          label = bg_count == 1 ? "task" : "tasks"
-          parts << "#{bg_count} background #{label} spawned"
-        end
-
+        parts << "1 background task spawned" if name_suggestion_spawned
         parts.join(" \u2502 ")
       end
 
@@ -320,34 +301,7 @@ module GalaxyLedger
         }.to_json
       end
 
-      private def spawn_extraction_async(ledger_session_id : Int64, current_sid : String) : Bool
-        transcript_path = @transcript_path
-        return false unless transcript_path
-
-        # Check if extraction is enabled in config
-        config = Config.load
-        return false unless config.extraction.enabled && config.extraction.on_stop
-
-        # Spawn async extraction process with transcript path.
-        # The subprocess handles exchange capture (with exponential backoff)
-        # and extraction. This avoids the transcript timing bug where the
-        # assistant response hasn't been flushed yet when the stop hook fires.
-        begin
-          binary = Process.executable_path || "galaxy-ledger"
-
-          Process.new(
-            binary,
-            args: ["extract-assistant", "--session", current_sid, "--transcript-path", transcript_path],
-            input: Process::Redirect::Close,
-            output: Process::Redirect::Close,
-            error: Process::Redirect::Close,
-          )
-          true
-        rescue
-          false
-        end
-      end
-
+      # Tells Galaxy.app to re-fetch the session's metrics.
       private def refresh_async(current_sid : String)
         Process.new(
           Process.executable_path || "galaxy-ledger",

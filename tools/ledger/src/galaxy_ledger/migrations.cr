@@ -24,7 +24,7 @@
 #   "0.2.0" => ->(db : DB::Database) {
 #     # Add your migration SQL here
 #     # This runs when upgrading TO version 0.2.0
-#     db.exec("ALTER TABLE ledger_entries ADD COLUMN new_field TEXT")
+#     db.exec("ALTER TABLE ledger_sessions ADD COLUMN new_field TEXT")
 #   },
 # }
 #    ```
@@ -74,7 +74,7 @@ module GalaxyLedger
     #
     # Example:
     #   "0.2.0" => ->(db : DB::Database) {
-    #     db.exec("ALTER TABLE ledger_entries ADD COLUMN new_field TEXT")
+    #     db.exec("ALTER TABLE ledger_sessions ADD COLUMN new_field TEXT")
     #   },
     #
     DATABASE_MIGRATIONS = {
@@ -777,6 +777,27 @@ module GalaxyLedger
           db.exec("PRAGMA foreign_keys=ON")
         end
       },
+      "0.9.0" => ->(db : DB::Database) {
+        # Drop the notes: background Claude runs saved decisions, learnings
+        # and directions here, and nothing writes or reads them any more.
+        had_notes = (db.query_one?(
+          "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('ledger_entries', 'ledger_fts')",
+          as: Int64,
+        ) || 0_i64) > 0
+
+        db.transaction do |tx|
+          cnn = tx.connection
+          %w(ledger_ai ledger_ad ledger_au).each { |t| cnn.exec("DROP TRIGGER IF EXISTS #{t}") }
+          cnn.exec("DROP TABLE IF EXISTS ledger_fts")
+          cnn.exec("DROP TABLE IF EXISTS ledger_entries")
+          %w(
+            idx_entries_session idx_entries_session_type idx_entries_source
+            idx_entries_created idx_entries_importance idx_entries_category
+            idx_content_dedup
+          ).each { |i| cnn.exec("DROP INDEX IF EXISTS #{i}") }
+          mark_vacuum_pending(cnn) if had_notes
+        end
+      },
     }
 
     # ==========================================================================
@@ -1007,6 +1028,20 @@ module GalaxyLedger
         "INSERT OR REPLACE INTO schema_info (key, value) VALUES ('version', ?)",
         version
       )
+    end
+
+    # A migration that frees a lot of space marks it here rather than running
+    # VACUUM itself; Database.reclaim_freed_space runs it and clears the mark.
+    def self.mark_vacuum_pending(db : DB::Database | DB::Connection)
+      db.exec("INSERT OR REPLACE INTO schema_info (key, value) VALUES ('vacuum_pending', '1')")
+    end
+
+    def self.vacuum_pending?(db : DB::Database) : Bool
+      !db.query_one?("SELECT value FROM schema_info WHERE key = 'vacuum_pending'", as: String).nil?
+    end
+
+    def self.clear_vacuum_pending(db : DB::Database)
+      db.exec("DELETE FROM schema_info WHERE key = 'vacuum_pending'")
     end
 
     # ==========================================================================

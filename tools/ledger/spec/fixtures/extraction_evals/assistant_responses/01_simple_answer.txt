@@ -1,1 +1,0 @@
-The file is located at /app/models/user.rb. It contains the User model class.

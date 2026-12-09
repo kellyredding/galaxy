@@ -62,8 +62,7 @@ upgrading Claude Code.
 
 Each run gets a fresh sandbox under the system temp directory. `GALAXY_DIR`,
 both database paths and the ledger config point into it, and the config
-switches off extraction and name suggestion so the hooks make no Claude calls
-of their own. Every inherited `CLAUDE*` variable is removed: a child of a
+switches off name suggestion so the hooks make no Claude calls of their own. Every inherited `CLAUDE*` variable is removed: a child of a
 Galaxy session would otherwise inherit `CLAUDE_CLI_SESSION_ID`, and the ledger
 would attribute the child's hooks to the parent session.
 
