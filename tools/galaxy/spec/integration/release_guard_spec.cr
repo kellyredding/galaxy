@@ -1,0 +1,86 @@
+require "../spec_helper"
+
+private REPO = File.expand_path("../../../..", __DIR__)
+
+private AGENT_REFUSAL = "bin/release: a release is Kelly's: he tags and publishes it from his own terminal, and no " \
+                        "agent does. Run bin/release --dry-run and show him what it prints.\n"
+private OFF_MAIN = "bin/release: releases are made from main (currently on spec). Merge, then release.\n"
+
+# bin/release, copied into a repository of its own on a branch that isn't main,
+# so a run that gets past the guard stops at "releases are made from main"
+# before it fetches, checks, packages or publishes anything. Stand-ins first on
+# PATH record every call to what a release would reach for, and fail it.
+private def with_release_copy(stand_ins : Array(String), &)
+  root = Path.new(Dir.tempdir) / "galaxy-release-spec-#{Random.rand(100000)}"
+  repo = root / "repo"
+  fakes = root / "fakes"
+  calls = root / "calls.log"
+  Dir.mkdir_p(repo / "bin" / "lib")
+  Dir.mkdir_p(fakes)
+  ["bin/release", "bin/lib/universal.sh", "bin/lib/signing-env.sh"].each do |file|
+    File.copy(File.join(REPO, file), repo / file)
+  end
+  File.write(repo / "VERSION", "0.0.0\n")
+  git = {"GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_NOSYSTEM" => "1"}
+  [["init", "-q", "-b", "spec"],
+   ["-c", "user.name=Spec", "-c", "user.email=spec@example.com", "commit", "-q", "--allow-empty", "-m", "spec"]].each do |args|
+    Process.run("git", args, env: git, chdir: repo.to_s).success?.should be_true
+  end
+  stand_ins.each do |name|
+    File.write(fakes / name, "#!/bin/sh\necho \"#{name} $*\" >> '#{calls}'\nexit 1\n")
+    File.chmod(fakes / name, 0o755)
+  end
+
+  run = ->(args : Array(String), agent : Bool) do
+    stdout = IO::Memory.new
+    stderr = IO::Memory.new
+    env = {"PATH" => "#{fakes}:/usr/bin:/bin", "HOME" => root.to_s}.merge(git)
+    env["CLAUDECODE"] = "1" if agent
+    status = Process.run((repo / "bin" / "release").to_s, args, env: env, clear_env: true,
+      output: stdout, error: stderr)
+    {status.exit_code? || 1, stdout.to_s, stderr.to_s}
+  end
+  yield run, repo, calls
+ensure
+  FileUtils.rm_rf(root.to_s) if root
+end
+
+private def tags(repo : Path) : String
+  output = IO::Memory.new
+  Process.run("git", ["tag", "--list"], output: output, chdir: repo.to_s)
+  output.to_s
+end
+
+describe "bin/release" do
+  it "refuses a real release in an agent's session before it runs anything" do
+    with_release_copy(["git", "gh", "make", "op", "codesign", "curl"]) do |run, repo, calls|
+      [[] of String, ["--fresh"]].each do |args|
+        code, stdout, stderr = run.call(args, true)
+        code.should eq(1), args.inspect
+        stdout.should be_empty
+        stderr.should eq(AGENT_REFUSAL)
+      end
+      File.exists?(calls).should be_false
+      Dir.exists?(repo / "dist").should be_false
+      tags(repo).should be_empty
+    end
+  end
+
+  # Never run without --dry-run outside an agent's session: that path is a
+  # real release, and only its refusal is exercised here.
+  it "lets a dry run past the guard, in an agent's session or not" do
+    with_release_copy(["gh", "make", "op", "codesign", "curl"]) do |run, repo, calls|
+      [true, false].each do |agent|
+        [["--dry-run"], ["--fresh", "--dry-run"]].each do |args|
+          code, stdout, stderr = run.call(args, agent)
+          code.should eq(1), args.inspect
+          stdout.should be_empty
+          stderr.should eq(OFF_MAIN)
+        end
+      end
+      File.exists?(calls).should be_false
+      Dir.exists?(repo / "dist").should be_false
+      tags(repo).should be_empty
+    end
+  end
+end

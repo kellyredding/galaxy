@@ -45,6 +45,11 @@ done
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'bin/release: %s\n' "$*" >&2; exit 1; }
 
+# Claude Code marks every shell it runs; Galaxy's and A+'s own panes drop it.
+if ! $dry_run && [[ -n "${CLAUDECODE:-}" ]]; then
+  die "a release is Kelly's: he tags and publishes it from his own terminal, and no agent does. Run bin/release --dry-run and show him what it prints."
+fi
+
 cd "$ROOT"
 version="$(tr -d '[:space:]' < VERSION)"
 tag="v$version"
