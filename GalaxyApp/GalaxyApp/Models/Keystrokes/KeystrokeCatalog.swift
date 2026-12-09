@@ -18,6 +18,11 @@ import Foundation
 /// (`.textEntrySubmit`, `.sessionsPanelHide`) rather than spelled out,
 /// so the sheet reads the live value and cannot contradict Settings.
 ///
+/// A keystroke is unfinished until it has a row here, with an `availability:`
+/// naming its real gate and `aliases:` for the words its label lacks. One that
+/// answers Escape or an unmodified key also needs the stand-down gate,
+/// `KeystrokeSheetModel.isClaimingKeyboard`, wherever it is handled.
+///
 /// One keystroke is deliberately absent: `Keystroke.reservedMachineSubmit`
 /// (⌃⌥⇧⌘↩), which Galaxy writes into `~/.claude/keybindings.json` for
 /// its own automated submissions. The recorder refuses to let a user

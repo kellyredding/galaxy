@@ -162,6 +162,10 @@ struct AppSettings: Codable, Equatable {
     /// the value never varies. It is kept because bringing in a
     /// second backend stays a live possibility, and this is the
     /// setting that would carry the choice.
+    ///
+    /// SwiftTerm draws with CoreText, its default; keep it there. Its Metal
+    /// path makes `.shared` textures, which Intel and AMD GPUs don't allow
+    /// (INFERRED from Metal's docs; never exercised).
     var terminalEngine: TerminalEngine = .swiftTerm
 
     // Shell pane settings

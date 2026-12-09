@@ -15,7 +15,9 @@ import Carbon.HIToolbox
 /// its label does not — or it will not appear in the ⌘/ cheat sheet.
 /// Nothing fails to say so: the catalog restates these facts rather than
 /// deriving them, so a keystroke added without a row is simply absent
-/// from the sheet, and the sheet goes on looking complete.
+/// from the sheet, and the sheet goes on looking complete. A key equivalent
+/// without ⌘ also needs `!KeystrokeSheetModel.isClaimingKeyboard` in its
+/// validation, or it fires while the sheet's search field has the caret.
 class MainMenu: NSObject, NSMenuDelegate {
     private let sessionManager: SessionManager
     private let settingsManager: SettingsManager

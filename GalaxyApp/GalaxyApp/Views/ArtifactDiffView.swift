@@ -2970,6 +2970,9 @@ private func htmlEscape(_ s: String) -> String {
 
 // MARK: - Gap-expansion JS
 
+// A new script literal needs a `// js-validate` line just above it, or the
+// build's JavaScript check never parses it and a syntax error fails only at runtime.
+
 /// Injected into every diff reader document. Handles
 /// click events on `.gap-expand` buttons inside
 /// `.unchanged-gap` spacer rows, using event
