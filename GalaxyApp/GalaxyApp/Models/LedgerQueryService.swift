@@ -42,30 +42,6 @@ class LedgerQueryService {
         return response.files
     }
 
-    /// Fetch recent entries for a ledger session.
-    func fetchEntries(ledgerSessionId: Int64, limit: Int = 100) async throws -> [LedgerEntry] {
-        let data = try await runCLI(
-            args: ["list-entries", "--json", "--ledger-session-id", String(ledgerSessionId),
-                   "--limit", String(limit)]
-        )
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let response = try decoder.decode(EntriesResponse.self, from: data)
-        return response.entries
-    }
-
-    /// Search entries for a ledger session by query string.
-    func searchEntries(ledgerSessionId: Int64, query: String) async throws -> [LedgerEntry] {
-        let data = try await runCLI(
-            args: ["search", "--json", "--ledger-session-id", String(ledgerSessionId),
-                   "--query", query]
-        )
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let response = try decoder.decode(EntriesResponse.self, from: data)
-        return response.entries
-    }
-
     // MARK: - CLI Subprocess
 
     /// Spawn the galaxy-ledger binary and collect stdout.
@@ -120,10 +96,6 @@ private struct FilesResponse: Codable {
     let files: [LedgerFile]
 }
 
-private struct EntriesResponse: Codable {
-    let entries: [LedgerEntry]
-}
-
 // MARK: - Codable Models
 
 struct LedgerSessionDetail: Codable {
@@ -146,17 +118,4 @@ struct LedgerFile: Codable, Identifiable {
     let lastSeenAt: String?
     let accessCount: Int64
     let fileType: String
-}
-
-struct LedgerEntry: Codable, Identifiable {
-    let id: Int64
-    let entryType: String
-    let source: String?
-    let content: String
-    let importance: String
-    let category: String?
-    let keywords: String?
-    let sourceFile: String?
-    let ledgerSessionId: Int64
-    let createdAt: String
 }

@@ -82,25 +82,6 @@ check("sorting: text compares as a reader reads it, not by code point") {
         && ListSorting.compareText("Apple", "apple") == .orderedSame
 }
 
-check("sorting: importance ranks high, medium, low") {
-    let ranked = ["low", "high", "unknown", "medium"]
-        .sorted {
-            ListSorting.importanceRank($0)
-                < ListSorting.importanceRank($1)
-        }
-    return ranked == ["high", "medium", "low", "unknown"]
-}
-
-// The ledger entries list opens on this column, so the alphabet's answer —
-// high, low, medium — was the first thing anyone saw on that tab.
-check("sorting: importance does not order like the alphabet") {
-    let byRank = ListSorting.compare(
-        ListSorting.importanceRank("low"),
-        ListSorting.importanceRank("medium"))
-    let byText = ListSorting.compareText("low", "medium")
-    return byRank == .orderedDescending && byText == .orderedAscending
-}
-
 // MARK: - Timestamps
 
 check("timestamp: SQLite datetime is read as UTC") {

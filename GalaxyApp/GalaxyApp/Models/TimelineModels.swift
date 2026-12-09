@@ -769,16 +769,6 @@ enum TimelineTooltipFormatter {
         if let branch = d["git_branch"] as? String {
             lines.append("branch: \(branch)")
         }
-        if let dc = d["decisions_count"] as? Int,
-            dc > 0
-        {
-            lines.append("decisions: \(dc)")
-        }
-        if let lc = d["learnings_count"] as? Int,
-            lc > 0
-        {
-            lines.append("learnings: \(lc)")
-        }
         if let fc = d["files_count"] as? Int,
             fc > 0
         {
@@ -841,12 +831,6 @@ enum TimelineTooltipFormatter {
         _ d: [String: Any]
     ) -> [String] {
         var lines: [String] = []
-        if let dc = d["decisions_count"] as? Int {
-            lines.append("decisions: \(dc)")
-        }
-        if let lc = d["learnings_count"] as? Int {
-            lines.append("learnings: \(lc)")
-        }
         if let ec = d["exchanges_count"] as? Int {
             lines.append("exchanges: \(ec)")
         }

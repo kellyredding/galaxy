@@ -5,7 +5,6 @@ import Foundation
 enum LedgerSubTab: String, CaseIterable {
     case identifiers = "Identifiers"
     case fileAccess = "File access"
-    case entries = "Entries"
     case lastActivity = "Last activity"
     case suggestedName = "Suggested name"
 
@@ -13,7 +12,6 @@ enum LedgerSubTab: String, CaseIterable {
         switch self {
         case .identifiers: return "number"
         case .fileAccess: return "doc.badge.clock"
-        case .entries: return "list.bullet"
         case .lastActivity: return "clock"
         case .suggestedName: return "sparkles"
         }

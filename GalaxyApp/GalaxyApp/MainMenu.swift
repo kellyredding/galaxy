@@ -1615,7 +1615,6 @@ extension MenuActions: NSMenuItemValidation {
         case .ledger:
             switch sm.activeLedgerSubTab {
             case .fileAccess: return ("Reveal file in Finder", true)
-            case .entries: return ("Open entry", true)
             case .identifiers, .lastActivity,
                  .suggestedName:
                 return ("Open", false)

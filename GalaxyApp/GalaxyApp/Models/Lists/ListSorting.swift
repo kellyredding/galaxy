@@ -33,19 +33,6 @@ enum ListSorting {
         a.localizedCaseInsensitiveCompare(b)
     }
 
-    /// Rank for a ledger entry's importance.
-    ///
-    /// Stored as text, and its useful order is not its alphabetical one:
-    /// sorted as prose, "low" lands between "high" and "medium".
-    static func importanceRank(_ importance: String) -> Int {
-        switch importance.lowercased() {
-        case "high": return 0
-        case "medium": return 1
-        case "low": return 2
-        default: return 3
-        }
-    }
-
     /// Apply a direction to a three-way result.
     ///
     /// Equal keys answer false whichever way the column points, which is

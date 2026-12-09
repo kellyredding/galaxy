@@ -28,7 +28,7 @@ enum KeystrokeCatalog {
     /// The Ledger sub-tabs that host a focusable list. Named once here
     /// because three switches ask the question — this one, `MainMenu`'s
     /// `hasListFocus`, and `openFocusedItemDescriptor`.
-    static let ledgerListSubTabs: Set<LedgerSubTab> = [.fileAccess, .entries]
+    static let ledgerListSubTabs: Set<LedgerSubTab> = [.fileAccess]
 
     /// Every view with a document open, for the rows whose keys mean the
     /// same thing on each: the artifact reader, and the Files tab's open file.
@@ -447,11 +447,6 @@ enum KeystrokeCatalog {
               aliases: "reveal a file the session touched, "
                   + "show a logged file access in Finder, "
                   + "open the folder of a file the session read or wrote"),
-        .init(binding: .literal("↩"), label: "Open entry",
-              section: .lists,
-              availability: .ledgerSubTabs([.entries]),
-              aliases: "view a ledger entry, read the entry, "
-                  + "open the entry"),
 
         // Not a menu item: `AgentsView` installs its own escape monitor,
         // gated on the Agents tab and on a run being selected — so both

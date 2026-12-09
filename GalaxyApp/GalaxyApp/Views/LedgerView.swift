@@ -2,8 +2,7 @@ import SwiftUI
 
 /// Container that renders a single LedgerView for the active session.
 /// Conditional rendering tears down the view on session switch, freeing
-/// (N-1) × 6 view instances. The search query is hoisted to Session so
-/// it survives teardown; all other data re-fetches in <100ms on return.
+/// (N-1) × 5 view instances. Data re-fetches in <100ms on return.
 struct LedgerContainerView: View {
     @EnvironmentObject var sessionManager: SessionManager
 
@@ -38,9 +37,6 @@ struct LedgerView: View {
     /// Files fetched for the current session (nil = not loaded, empty = loaded but none)
     @State private var files: [LedgerFile]? = nil
 
-    /// Entries fetched for the current session
-    @State private var entries: [LedgerEntry]? = nil
-
     /// Session detail fetched for identifiers subtab
     @State private var sessionDetail: LedgerSessionDetail? = nil
 
@@ -51,9 +47,8 @@ struct LedgerView: View {
     @State private var isLoading: Bool = false
 
     /// Per-subtab fetch tasks — independent cancellation so a files
-    /// fetch doesn't kill an entries fetch and vice versa.
+    /// fetch doesn't kill an identifiers fetch and vice versa.
     @State private var filesFetchTask: Task<Void, Never>? = nil
-    @State private var entriesFetchTask: Task<Void, Never>? = nil
     @State private var identifiersFetchTask: Task<Void, Never>? = nil
 
     /// Fetch task for turn events
@@ -95,24 +90,20 @@ struct LedgerView: View {
                 fetchSubtabIfNeeded()
             } else {
                 // Leaving the ledger tab — nil sub-tab data to free
-                // memory. Entries preserved if a search is active.
+                // memory.
                 files = nil
-                if session.ledgerEntriesSearchQuery.isEmpty {
-                    entries = nil
-                }
                 sessionDetail = nil
                 turnEvents = nil
             }
         }
         .onChange(of: session.ledgerVersion) {
             // Enrichment event arrived — refresh the active subtab
-            // with fresh data. Re-applies search if one is active.
+            // with fresh data.
             guard isActiveSession,
                   sessionManager.activeTab == .ledger else {
                 // Not visible — just invalidate caches so the next
                 // navigation triggers a fresh fetch.
                 files = nil
-                entries = nil
                 sessionDetail = nil
                 turnEvents = nil
                 return
@@ -126,11 +117,9 @@ struct LedgerView: View {
         .onDisappear {
             // Fires on session switch (conditional rendering) and session removal
             filesFetchTask?.cancel(); filesFetchTask = nil
-            entriesFetchTask?.cancel(); entriesFetchTask = nil
             identifiersFetchTask?.cancel(); identifiersFetchTask = nil
             turnEventsFetchTask?.cancel(); turnEventsFetchTask = nil
             files = nil
-            entries = nil
             sessionDetail = nil
             turnEvents = nil
         }
@@ -314,27 +303,6 @@ struct LedgerView: View {
             .opacity(active == .fileAccess ? 1 : 0)
             .allowsHitTesting(active == .fileAccess)
 
-            LedgerEntriesView(
-                sessionId: session.id,
-                entries: entries,
-                isLoading: isLoading,
-                ledgerSessionId: session.ledgerSessionId,
-                searchQuery: Binding(
-                    get: {
-                        session.ledgerEntriesSearchQuery
-                    },
-                    set: {
-                        session.ledgerEntriesSearchQuery = $0
-                    }
-                ),
-                onSearch: { query in
-                    searchEntries(query: query)
-                },
-                onClearSearch: { fetchEntriesData() }
-            )
-            .opacity(active == .entries ? 1 : 0)
-            .allowsHitTesting(active == .entries)
-
             LedgerIdentifiersView(
                 session: session,
                 sessionDetail: sessionDetail,
@@ -354,25 +322,20 @@ struct LedgerView: View {
     private func handleSubtabSwitch() {
         // Cancel in-flight fetches for previous subtabs
         filesFetchTask?.cancel(); filesFetchTask = nil
-        entriesFetchTask?.cancel(); entriesFetchTask = nil
         identifiersFetchTask?.cancel(); identifiersFetchTask = nil
         turnEventsFetchTask?.cancel(); turnEventsFetchTask = nil
         isLoading = false
 
         // Nil data for non-active sub-tabs to free memory.
-        // Entries data is preserved when a search is active so the
-        // user returns to their filtered results on switch-back.
         let active = sessionManager.activeLedgerSubTab
         if active != .fileAccess { files = nil }
-        if active != .entries { entries = nil }
         if active != .identifiers { sessionDetail = nil }
         if active != .lastActivity { turnEvents = nil }
 
         fetchSubtabIfNeeded()
     }
 
-    /// Unconditional refresh — re-fetches the active subtab's data,
-    /// re-applying the entries search query if one is active.
+    /// Unconditional refresh — re-fetches the active subtab's data.
     /// Used by the ledgerVersion change handler and onAppear.
     private func refreshCurrentSubtab() {
         switch sessionManager.activeLedgerSubTab {
@@ -382,19 +345,12 @@ struct LedgerView: View {
             break  // Driven by Session @Published properties
         case .fileAccess:
             fetchFilesData()
-        case .entries:
-            if session.ledgerEntriesSearchQuery.isEmpty {
-                fetchEntriesData()
-            } else {
-                searchEntries(query: session.ledgerEntriesSearchQuery)
-            }
         case .identifiers:
             fetchIdentifiersData()
         }
     }
 
     /// Lazy fetch — only fires when a subtab's data is still nil (first visit).
-    /// Re-applies the hoisted search query when entries need re-fetching.
     private func fetchSubtabIfNeeded() {
         switch sessionManager.activeLedgerSubTab {
         case .lastActivity:
@@ -403,14 +359,6 @@ struct LedgerView: View {
             break
         case .fileAccess:
             if files == nil { fetchFilesData() }
-        case .entries:
-            if entries == nil {
-                if session.ledgerEntriesSearchQuery.isEmpty {
-                    fetchEntriesData()
-                } else {
-                    searchEntries(query: session.ledgerEntriesSearchQuery)
-                }
-            }
         case .identifiers:
             if sessionDetail == nil { fetchIdentifiersData() }
         }
@@ -473,58 +421,6 @@ struct LedgerView: View {
                     isLoading = false
                 }
                 NSLog("LedgerView: fetchFiles error: %@", error.localizedDescription)
-            }
-        }
-    }
-
-    private func fetchEntriesData() {
-        guard let lsid = session.ledgerSessionId else { return }
-        isLoading = true
-        entriesFetchTask?.cancel()
-        entriesFetchTask = Task {
-            do {
-                let result = try await withFetchDeadline {
-                    try await LedgerQueryService.shared.fetchEntries(ledgerSessionId: lsid)
-                }
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    entries = result
-                    isLoading = false
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    entries = []
-                    isLoading = false
-                }
-                NSLog("LedgerView: fetchEntries error: %@", error.localizedDescription)
-            }
-        }
-    }
-
-    private func searchEntries(query: String) {
-        guard let lsid = session.ledgerSessionId else { return }
-        isLoading = true
-        entriesFetchTask?.cancel()
-        entriesFetchTask = Task {
-            do {
-                let result = try await withFetchDeadline {
-                    try await LedgerQueryService.shared.searchEntries(
-                        ledgerSessionId: lsid, query: query
-                    )
-                }
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    entries = result
-                    isLoading = false
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    entries = []
-                    isLoading = false
-                }
-                NSLog("LedgerView: searchEntries error: %@", error.localizedDescription)
             }
         }
     }

@@ -252,10 +252,6 @@ class Session: Identifiable, ObservableObject {
     /// Last active ledger subtab for this session. Defaults to identifiers.
     var lastActiveLedgerSubTab: LedgerSubTab = .identifiers
 
-    /// Current ledger entries search query. Hoisted from LedgerView
-    /// so it survives conditional view teardown on session switch.
-    var ledgerEntriesSearchQuery: String = ""
-
     // MARK: - Reader / detail identifiers (for navigation history)
     //
     // Hoisted from view-local @State so NavigationCoordinator can

@@ -366,18 +366,17 @@ check("availability: ⌘W closes the window only with no sessions") {
 
 // MARK: - Tier 2: list focus, and Open
 
-/// Every surface Galaxy has: six views, and the Ledger's five sub-tabs
-/// within one of them. Ten distinct surfaces, and every one answers ↩
+/// Every surface Galaxy has: six views, and the Ledger's four sub-tabs
+/// within one of them. Nine distinct surfaces, and every one answers ↩
 /// differently.
 let surfaces: [(SessionTab, LedgerSubTab)] = SessionTab.allCases
     .flatMap { tab in LedgerSubTab.allCases.map { (tab, $0) } }
 
-/// The four rows ↩ can be, one per surface that opens something.
+/// The three rows ↩ can be, one per surface that opens something.
 let openRows = [
     ("Open artifact", gate("↩", "Open artifact")),
     ("Open agent run", gate("↩", "Open agent run")),
     ("Reveal file in Finder", gate("↩", "Reveal file in Finder")),
-    ("Open entry", gate("↩", "Open entry")),
 ]
 
 // 13. `hasListFocus` restates a gate that buildViewMenu holds as a local
@@ -455,7 +454,7 @@ check("availability: reveal is live only on Files, with a file open") {
     return true
 }
 
-check("availability: list nav is live on exactly four of ten surfaces") {
+check("availability: list nav is live on exactly three of nine surfaces") {
     let listNav = gate("⌘J", "Next item")
     for (tab, sub) in surfaces {
         let expected: Bool
@@ -463,7 +462,7 @@ check("availability: list nav is live on exactly four of ten surfaces") {
         case .artifacts, .agents:
             expected = true
         case .ledger:
-            expected = sub == .fileAccess || sub == .entries
+            expected = sub == .fileAccess
         // Files has a strip, not a list: ⌘J/K step rows within the strip as an
         // inner-tab axis, which is a different pair of keys from list nav.
         case .terminal, .timeline, .files:
@@ -481,7 +480,7 @@ check("availability: list nav is live on exactly four of ten surfaces") {
 // 14. The drift detector. `hasListFocus` and
 // `openFocusedItemDescriptor` are two separate switches over the same tab
 // set, written 500 lines apart. With nothing open over the list they must
-// agree on every one of the ten surfaces — and Open must resolve to
+// agree on every one of the nine surfaces — and Open must resolve to
 // exactly one row where it is live, since two live ↩ rows would be two
 // commands claiming one key.
 check("availability: list nav and Open agree on every surface") {
