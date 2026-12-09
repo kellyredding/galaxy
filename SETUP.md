@@ -51,6 +51,12 @@ installed: the tools into `~/.claude/galaxy/bin` (linked into
 keeps running; restart it to switch. `galaxy update` puts you back on the
 latest release.
 
+A tool's own `make install` (or `make <tool>-install` from the root) copies an
+unsigned dev build into those same places instead, and the ledger, artifacts,
+diff and files tools rewrite their hooks and skills under `~/.claude` too. In a
+Claude Code agent session it refuses unless `PREFIX`, `LOCAL_BINDIR` and, for
+those four, `HOME` point at scratch directories (`scripts/install-guard.sh`).
+
 The app is signed with the release identity, which the 1Password CLI (`op`)
 reads from 1Password; without `op`, or without the two variables that say
 where the identity is ([The signing identity](#the-signing-identity)), the

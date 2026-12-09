@@ -35,7 +35,9 @@ dev: deps format
 build: deps
 	$(call universal_build,galaxy-artifacts,src/galaxy_artifacts.cr)
 
-install: check build
+INSTALL_GUARD_FLAGS = --self-install
+
+install: install-guard check build
 	install -d $(BINDIR)
 	install -m 755 $(BUILDDIR)/galaxy-artifacts $(BINDIR)/galaxy-artifacts
 	@# Symlink to local bin for PATH access

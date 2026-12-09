@@ -5,6 +5,19 @@
 # per checkout; a cache set from outside still wins.
 export CRYSTAL_CACHE_DIR ?= $(CURDIR)/build/crystal-cache
 
+INSTALL_GUARD := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../scripts/install-guard.sh)
+
+# First in every tool's `install` prerequisites, so an agent session aimed at the
+# live install is refused before anything builds. A tool whose install also runs
+# its binary's own install sets INSTALL_GUARD_FLAGS = --self-install.
+.PHONY: install-guard
+install-guard:
+	@"$(INSTALL_GUARD)" "$(notdir $(CURDIR))" "$(BINDIR)" "$(LOCAL_BINDIR)" $(INSTALL_GUARD_FLAGS)
+
+# Defining install-guard here made it the default goal; give that back to the
+# including Makefile's first target.
+.DEFAULT_GOAL :=
+
 # The linker takes each binary's minimum macOS from this. Unset, it is the
 # building Mac's own version, and older Macs refuse to start the tool.
 export MACOSX_DEPLOYMENT_TARGET = 15.0

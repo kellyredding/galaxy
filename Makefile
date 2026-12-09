@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test install-guard-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
 
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
@@ -203,10 +203,14 @@ hooks:
 hooks-test:
 	./scripts/test-hooks
 
-# The pre-commit gate: the audit and the hooks' test, then every tool's own
-# lint + build + specs.
+# Each tool's install refuses an agent session aimed at the live tools.
+install-guard-check:
+	./scripts/check-install-guard.sh
+
+# The pre-commit gate: the audit and the hooks' and install guard's tests, then
+# every tool's own lint + build + specs.
 #
 # Deliberately not wired into `all`, which is a build target — but the audit is
 # worth running on its own far more often than this, since `check` takes a few
 # minutes with the ledger suite in it.
-check: audit hooks-test statusline-check ledger-check artifacts-check timeline-check agents-check diff-check files-check galaxy-check
+check: audit hooks-test install-guard-check statusline-check ledger-check artifacts-check timeline-check agents-check diff-check files-check galaxy-check
