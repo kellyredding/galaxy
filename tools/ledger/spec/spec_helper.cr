@@ -210,6 +210,14 @@ Spec.before_each do
   File.write(SPEC_GALAXY_DIR / "config.json", SPEC_DEFAULT_SHARED_CONFIG)
 end
 
+# Turn notes on for one spec. A spec that also submits a prompt has to put its
+# own `claude` on PATH, or a real one runs.
+def with_notes_on
+  config = GalaxyLedger::Config.from_json(SPEC_DEFAULT_CONFIG)
+  config.extraction.enabled = true
+  File.write(SPEC_CONFIG_DIR / "config.json", config.to_pretty_json)
+end
+
 # Flush WAL to main DB so subprocess connections see
 # recently committed data. Use after Database writes
 # that precede run_binary() subprocess calls.

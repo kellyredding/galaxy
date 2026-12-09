@@ -201,6 +201,15 @@ describe GalaxyLedger::SkillsManager do
     end
   end
 
+  describe "galaxy:recall skill content" do
+    it "searches saved turns before notes, and promises no notes" do
+      content = GalaxyLedger::SkillsManager::RECALL_SKILL
+      content.index!("galaxy-timeline list").should be < content.index!("galaxy-ledger search")
+      content.should contain("galaxy-timeline conversation --pid PID")
+      content.should contain("if this session has any")
+    end
+  end
+
   describe "spend skill" do
     it "requires mandatory verbatim CLI output in a code block" do
       content = GalaxyLedger::SkillsManager::SPEND_SKILL

@@ -95,6 +95,7 @@ describe "OnClear systemMessage" do
   end
 
   it "includes entry counts when data exists" do
+    with_notes_on
     # Add learnings (counted from entries in system message)
     3.times do |i|
       entry = GalaxyLedger::Entry.new(
@@ -149,6 +150,7 @@ describe "OnClear systemMessage" do
   end
 
   it "combines counts and files in status line" do
+    with_notes_on
     # Add a guideline file (counted from file_type) and a decision entry
     GalaxyLedger::Database.upsert_session_file(
       ledger_session_id, "/home/user/guidelines/ruby.md", :read,
@@ -294,6 +296,7 @@ describe "OnClear additionalContext" do
   end
 
   it "includes key decisions with importance labels" do
+    with_notes_on
     entry_high = GalaxyLedger::Entry.new(
       entry_type: "decision",
       content: "Use SQLite for storage",
@@ -319,6 +322,20 @@ describe "OnClear additionalContext" do
     ctx.should contain("### Key Decisions")
     ctx.should contain("Use SQLite for storage (high)")
     ctx.should contain("Use JSON output format (medium)")
+  end
+
+  it "leaves notes out while they are off" do
+    GalaxyLedger::Database.insert(ledger_session_id, GalaxyLedger::Entry.new(
+      entry_type: "decision", content: "Use SQLite for storage", importance: "high"))
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
+
+    hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
+
+    output = run_binary(["on-clear"], stdin: hook_input)[:output]
+    output.should contain("1 session file")
+    output.should_not contain("Use SQLite")
+    output.should_not contain("Key Decisions")
+    JSON.parse(output)["systemMessage"].as_s.should_not contain("decision")
   end
 
   it "includes session file manifest split by operation" do
@@ -806,6 +823,7 @@ describe "OnClear timeline recording" do
   end
 
   it "still produces full handoff with restoration data" do
+    with_notes_on
     test_session_id = "clear-timeline-data-#{Random.rand(10000)}"
     ledger_session_id = GalaxyLedger::Database.create_session(
       test_session_id, claude_pid: Process.pid.to_i64)

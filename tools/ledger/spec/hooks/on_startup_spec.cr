@@ -110,11 +110,24 @@ describe "OnStartup additionalContext" do
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("Guidelines")
     ctx.should contain("Implementation plans")
-    ctx.should contain("Decisions")
-    ctx.should contain("Learnings")
+    ctx.should contain("**Conversation**")
     ctx.should contain("Session files")
     ctx.should contain("captured automatically by hooks")
     ctx.should contain("action needed for any of these")
+  end
+
+  it "promises decisions and learnings only while notes are on" do
+    hook_input = {"session_id" => "startup-ctx-notes-#{Random.rand(10000)}"}.to_json
+    context = -> { run_binary(["on-startup"], stdin: hook_input)[:output].downcase }
+
+    off = context.call
+    off.should_not contain("decision")
+    off.should_not contain("learning")
+
+    with_notes_on
+    on = context.call
+    on.should contain("**decisions**")
+    on.should contain("**learnings**")
   end
 
   it "includes tiered lookup directives" do

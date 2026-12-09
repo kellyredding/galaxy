@@ -574,10 +574,11 @@ describe "OnStop last_stop_cwd stamping" do
 end
 
 # Helper: build a complete config JSON with overrides for on_stop tests.
-# Partial JSONs fall back to Config.default (everything enabled),
-# so tests that need to disable features must write a full config.
+# Partial JSONs fall back to Config.default,
+# so tests that need to change features must write a full config.
 def build_on_stop_config(extraction_on_stop : Bool, suggested_name_enabled : Bool) : String
   config = GalaxyLedger::Config.new
+  config.extraction.enabled = true
   config.extraction.on_stop = extraction_on_stop
   config.extraction.on_guideline_read = false
   config.suggested_name.enabled = suggested_name_enabled

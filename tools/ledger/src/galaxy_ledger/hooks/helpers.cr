@@ -22,6 +22,40 @@ module GalaxyLedger
         STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
       end
 
+      # A session's notes, or none while extraction is off: whatever it saved
+      # before then only goes out of date.
+      def notes(ledger_session_id : Int64) : Database::RestorationResult
+        return Database.query_for_restoration(ledger_session_id) if Config.load.extraction.enabled
+        none = [] of Database::StoredEntry
+        Database::RestorationResult.new(
+          Database::Tier1Result.new(none), Database::Tier2Result.new(none, none))
+      end
+
+      # What the ledger captures, as an agent is told at the start of a session.
+      def captured : Array(String)
+        lines = [
+          "- **Conversation**: Every message and reply, turn by turn",
+          "- **Guidelines**: Guideline files tracked by file type when read",
+          "- **Implementation plans**: Plan files tracked by file type when read",
+        ]
+        if Config.load.extraction.enabled
+          lines << "- **Decisions**: Key choices and their rationale"
+          lines << "- **Learnings**: Insights and discoveries"
+        end
+        lines << "- **Session files**: Every file read, edited, written, or searched"
+      end
+
+      # Where an agent looks for something from earlier in its session.
+      def lookups(claude_pid : Int64) : Array(String)
+        [
+          "1. **List session files**: `galaxy-ledger list-files --pid #{claude_pid}`",
+          "2. **Check code state**: `git diff` and `git log --oneline -20`",
+          "3. **Session recall**: invoke the `galaxy:recall` skill to search",
+          "   what was said: keywords, whole turns, time windows",
+          "4. **Normal exploration**: Grep, Glob, Read as usual",
+        ]
+      end
+
       # Build the systemMessage status line for hook JSON output.
       #
       # Format:  {prefix} | {counts} | {file_count} session files

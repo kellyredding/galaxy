@@ -55,6 +55,7 @@ describe "OnResume systemMessage" do
   end
 
   it "shows data counts when session has data" do
+    with_notes_on
     test_session_id = "resume-sm-data-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
@@ -113,10 +114,22 @@ describe "OnResume additionalContext" do
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("persistent context ledger")
     ctx.should contain("Guidelines")
-    ctx.should contain("Decisions")
-    ctx.should contain("Learnings")
+    ctx.should contain("**Conversation**")
     ctx.should contain("captured automatically by hooks")
     ctx.should contain("action needed for any of these")
+  end
+
+  it "mentions no decisions or learnings while notes are off" do
+    test_session_id = "resume-ctx-notes-#{Random.rand(10000)}"
+    ledger_id = GalaxyLedger::Database.create_session(test_session_id)
+    GalaxyLedger::Database.insert(ledger_id, GalaxyLedger::Entry.new(
+      entry_type: "decision", content: "Use SQLite", importance: "high"))
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
+
+    result = run_binary(["on-resume"], stdin: {"session_id" => test_session_id}.to_json)
+    result[:output].should contain("1 session files tracked")
+    result[:output].downcase.should_not contain("decision")
+    result[:output].downcase.should_not contain("learning")
   end
 
   it "includes lookup directives with --pid" do
@@ -135,6 +148,7 @@ describe "OnResume additionalContext" do
   end
 
   it "includes resumed session note when data exists" do
+    with_notes_on
     test_session_id = "resume-ctx-note-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
@@ -156,6 +170,7 @@ describe "OnResume additionalContext" do
   end
 
   it "includes condensed counts for accumulated data" do
+    with_notes_on
     test_session_id = "resume-ctx-counts-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
@@ -307,6 +322,7 @@ end
 
 describe "OnResume resolves to original session via env var" do
   it "resolves existing session and registers new hook session_id" do
+    with_notes_on
     # Setup: create original session with env var
     original_hook_id = "resume-resolve-orig-#{Random.rand(10000)}"
     env_id = "resume-resolve-env-#{Random.rand(10000)}"
@@ -374,6 +390,7 @@ end
 
 describe "OnResume resolves via stdin session_id when no env var" do
   it "finds original session by hook session_id" do
+    with_notes_on
     # Setup: create session with session_id registered
     original_id = "resume-stdin-orig-#{Random.rand(10000)}"
     original_ledger_id = GalaxyLedger::Database.create_session(original_id)
@@ -525,6 +542,38 @@ describe "OnResume orphan cleanup" do
     GalaxyLedger::Database.resolve_claude_pid(spec_runner_pid).should eq(resolved_ledger_id)
   end
 
+  it "preserves a session someone has spoken to (guardrail)" do
+    resolved_id = "resume-guardrail-talk-resolved-#{Random.rand(10000)}"
+    GalaxyLedger::Database.create_session(resolved_id)
+    talked_to = GalaxyLedger::Database.create_session(
+      "resume-guardrail-talk-#{Random.rand(10000)}", claude_pid: Process.pid.to_i64)
+    GalaxyLedger::Database.merge_session_context(talked_to, "initial_message", "Please fix the header")
+
+    run_binary(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
+
+    GalaxyLedger::Database.get_session_by_id(talked_to).should_not be_nil
+  end
+
+  it "preserves a session whose only message was too short to save (guardrail)" do
+    resolved_id = "resume-guardrail-turn-resolved-#{Random.rand(10000)}"
+    GalaxyLedger::Database.create_session(resolved_id)
+    talked_to = GalaxyLedger::Database.create_session(
+      "resume-guardrail-turn-#{Random.rand(10000)}", claude_pid: Process.pid.to_i64)
+    File.write(SPEC_TIMELINE_NOOP, <<-SH)
+    #!/bin/sh
+    case "$*" in
+      "list --ledger-session-id #{talked_to} --event-type turn:initiated "*) echo '{"events":[{"id":1}]}' ;;
+    esac
+    SH
+
+    begin
+      run_binary(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
+      GalaxyLedger::Database.get_session_by_id(talked_to).should_not be_nil
+    ensure
+      File.write(SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n")
+    end
+  end
+
   it "preserves a session older than the fresh-orphan window (guardrail)" do
     resolved_id = "resume-guardrail-age-resolved-#{Random.rand(10000)}"
     resolved_ledger_id = GalaxyLedger::Database.create_session(resolved_id)
@@ -658,6 +707,7 @@ describe "OnResume timeline recording" do
   end
 
   it "does not affect restoration data output" do
+    with_notes_on
     test_session_id = "resume-timeline-data-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 

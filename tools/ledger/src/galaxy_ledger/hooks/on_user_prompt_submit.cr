@@ -101,6 +101,8 @@ module GalaxyLedger
           write_once: true,
         )
 
+        return unless Config.load.extraction.enabled
+
         # Spawn async extraction for user directions.
         # NOTE: extraction subprocesses use --session
         # (not --pid) because their PPID is the hook

@@ -66,7 +66,7 @@ module GalaxyLedger
         session_record = Database.get_session_by_id(ledger_session_id)
 
         # Query existing session data for awareness + restoration
-        restoration = Database.query_for_restoration(ledger_session_id)
+        restoration = Helpers.notes(ledger_session_id)
         files = Database.session_files(ledger_session_id)
 
         # Record timeline event (fire-and-forget)
@@ -240,8 +240,9 @@ module GalaxyLedger
       # A session qualifies as an OnStartup-created orphan only if it
       # was created moments ago and holds nothing beyond the PID +
       # identifier rows OnStartup itself registers. Any deviation
-      # (entries, session files, age, extra PIDs/identifiers) means
-      # the row belongs to a real session we must preserve.
+      # (a conversation, entries, session files, age, extra
+      # PIDs/identifiers) means the row belongs to a real session we
+      # must preserve.
       FRESH_ORPHAN_MAX_AGE_SECONDS = 300
 
       private def looks_like_fresh_orphan?(candidate_session_id : Int64) : Bool
@@ -266,8 +267,26 @@ module GalaxyLedger
         return false unless Database.session_files(candidate_session_id).empty?
         return false if Database.session_pids(candidate_session_id).size > 1
         return false if Database.session_identifiers(candidate_session_id).size > 2
+        return false if conversation?(session, candidate_session_id)
 
         true
+      end
+
+      # The saved first message, or a turn: a message too short to be saved
+      # still starts one.
+      private def conversation?(session : Database::SessionRecord, id : Int64) : Bool
+        return true if JSON.parse(session.context)["initial_message"]?
+
+        output = IO::Memory.new
+        Process.run(
+          TIMELINE_BIN.to_s,
+          ["list", "--ledger-session-id", id.to_s, "--event-type", "turn:initiated", "--limit", "1", "--json"],
+          output: output,
+          error: Process::Redirect::Close,
+        )
+        JSON.parse(output.to_s)["events"].as_a.any?
+      rescue
+        false
       end
 
       private def build_resume_context(
@@ -304,11 +323,7 @@ module GalaxyLedger
         lines << "A persistent context ledger is active for this session. It"
         lines << "automatically captures the following as you work:"
         lines << ""
-        lines << "- **Guidelines**: Extracted rules when guideline files are read"
-        lines << "- **Implementation plans**: Extracted context when plan files are read"
-        lines << "- **Decisions**: Key choices and their rationale (extracted at session end)"
-        lines << "- **Learnings**: Insights and discoveries (extracted at session end)"
-        lines << "- **Session files**: Every file read, edited, written, or searched"
+        lines.concat(Helpers.captured)
         lines << ""
         lines << "All of the above are captured automatically by hooks \u2014 no agent"
         lines << "action needed for any of these."
@@ -343,12 +358,7 @@ module GalaxyLedger
 
         lines << "When you need to recall something from this session:"
         lines << ""
-        lines << "1. **List session files**: `galaxy-ledger list-files --pid #{claude_pid}`"
-        lines << "2. **Check code state**: `git diff` and `git log --oneline -20`"
-        lines << "3. **Session recall**: invoke the `galaxy:recall` skill for"
-        lines << "   tiered recipes \u2014 ledger FTS, paired turn dialogue,"
-        lines << "   time-range windows, surrounding-context queries, keyword scans"
-        lines << "4. **Normal exploration**: Grep, Glob, Read as usual"
+        lines.concat(Helpers.lookups(claude_pid))
 
         lines.join("\n")
       end

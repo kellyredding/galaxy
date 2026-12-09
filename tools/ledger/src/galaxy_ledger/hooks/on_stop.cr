@@ -72,6 +72,9 @@ module GalaxyLedger
         # Claude Code writes the assistant response to the transcript AFTER the stop hook fires.
         extraction_spawned = spawn_extraction_async(ledger_session_id, current_sid)
 
+        # Extraction tells Galaxy.app to refresh the session when it finishes.
+        refresh_async(current_sid) unless extraction_spawned
+
         # Spawn async name suggestion process.
         # Short-circuits internally if name already finalized.
         name_suggestion_spawned = spawn_name_suggestion_async(ledger_session_id, current_sid)
@@ -323,7 +326,7 @@ module GalaxyLedger
 
         # Check if extraction is enabled in config
         config = Config.load
-        return false unless config.extraction.on_stop
+        return false unless config.extraction.enabled && config.extraction.on_stop
 
         # Spawn async extraction process with transcript path.
         # The subprocess handles exchange capture (with exponential backoff)
@@ -343,6 +346,18 @@ module GalaxyLedger
         rescue
           false
         end
+      end
+
+      private def refresh_async(current_sid : String)
+        Process.new(
+          Process.executable_path || "galaxy-ledger",
+          args: ["publish", "--event", "session.metrics", "--session", current_sid],
+          input: Process::Redirect::Close,
+          output: Process::Redirect::Close,
+          error: Process::Redirect::Close,
+        )
+      rescue
+        # Galaxy.app also refreshes from the status line.
       end
 
       private def spawn_name_suggestion_async(ledger_session_id : Int64, current_sid : String) : Bool

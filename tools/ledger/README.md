@@ -1,14 +1,13 @@
 # galaxy-ledger
 
-A context continuity system for Claude Code that automatically tracks learnings, decisions, and file interactions throughout a session, then restores them after `/clear` or compaction.
+A context continuity system for Claude Code that tracks what a session says and touches, then helps the agent pick it up again after `/clear` or compaction.
 
 ## Features
 
-- **Learning extraction** - Captures insights, decisions, and discoveries from conversations
-- **User direction capture** - Tracks preferences and constraints you specify
+- **Context restoration** - After `/clear` or auto-compact, points the agent at what to reread and what was said
 - **File operation tracking** - Records reads, edits, and writes
-- **Context restoration** - Restores relevant context after `/clear` or auto-compact
 - **SQLite storage** - Full-text search across all sessions
+- **Notes** (off by default) - Saves decisions, learnings and directions with a background Claude run after each message and reply: `galaxy-ledger config set extraction.enabled true`
 
 ## Installation
 
@@ -41,11 +40,11 @@ galaxy-ledger config                  # Show current config
 
 ## Hook Recursion Prevention
 
-Ledger extracts learnings by spawning `claude -p` one-shot subprocesses. Without safeguards, this would cause infinite recursion: the subprocess triggers hooks → hooks spawn extraction → extraction triggers hooks → ∞
+Ledger suggests session names, and extracts notes when that's on, by spawning `claude -p` one-shot subprocesses. Without safeguards, this would cause infinite recursion: the subprocess triggers hooks → hooks spawn extraction → extraction triggers hooks → ∞
 
 **Solution:** The `GALAXY_SKIP_HOOKS` environment variable.
 
-When ledger spawns Claude CLI for extraction, it sets `GALAXY_SKIP_HOOKS=1`. All hook handlers check for this and return early:
+When ledger spawns Claude CLI, it sets `GALAXY_SKIP_HOOKS=1`. All hook handlers check for this and return early:
 
 ```crystal
 return if ENV["GALAXY_SKIP_HOOKS"]? == "1"

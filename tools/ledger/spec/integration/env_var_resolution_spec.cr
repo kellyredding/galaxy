@@ -84,6 +84,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "on-compact" do
     it "resolves via env var and restores context" do
+      with_notes_on
       # Create original session with env var mapping
       original_hook_id = "env-compact-orig-#{rand(100000)}"
       env_id = "env-compact-durable-#{rand(100000)}"
@@ -120,6 +121,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "on-resume" do
     it "resolves via env var and injects awareness context" do
+      with_notes_on
       # Create original session with env var
       original_hook_id = "env-resume-orig-#{rand(100000)}"
       env_id = "env-resume-durable-#{rand(100000)}"
@@ -257,6 +259,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "full resume lifecycle" do
     it "maintains session continuity: startup → /clear → resume → /clear" do
+      with_notes_on
       env_id = "env-lifecycle-#{rand(100000)}"
 
       # Step 1: Initial on-startup (creates session)
@@ -374,6 +377,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
   describe "resume without env var (no persona)" do
     it "on-resume resolves via stdin to original session" do
+      with_notes_on
       # Step 1: Create original session via on-startup subprocess
       uuid_a = "env-nopersona-a-#{rand(100000)}"
       result = run_binary(

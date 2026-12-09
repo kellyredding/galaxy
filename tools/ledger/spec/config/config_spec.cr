@@ -10,6 +10,7 @@ describe GalaxyLedger::Config do
       config.thresholds.critical.should eq(85)
       config.warnings.at_warning_threshold.should eq(true)
       config.warnings.at_critical_threshold.should eq(true)
+      config.extraction.enabled.should eq(false)
       config.extraction.on_stop.should eq(true)
       config.extraction.on_guideline_read.should eq(true)
       config.storage.postgres_enabled.should eq(false)
@@ -53,6 +54,15 @@ describe GalaxyLedger::Config do
       config = GalaxyLedger::Config.default
       config.set("extraction.on_stop", "false")
       config.get("extraction.on_stop").should eq("false")
+      config.set("extraction.enabled", "true")
+      config.get("extraction.enabled").should eq("true")
+    end
+
+    it "leaves extraction off for a config file from before the setting" do
+      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
+      json["extraction"] = JSON.parse(%({"on_stop":true,"on_guideline_read":true}))
+
+      GalaxyLedger::Config.from_json(json.to_json).extraction.enabled.should be_false
     end
 
     it "sets and gets storage values" do

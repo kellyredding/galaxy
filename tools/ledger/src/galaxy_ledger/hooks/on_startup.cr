@@ -100,7 +100,7 @@ module GalaxyLedger
         end
 
         # Query existing session data (will be empty for fresh session)
-        restoration = Database.query_for_restoration(ledger_session_id)
+        restoration = Helpers.notes(ledger_session_id)
         files = Database.session_files(ledger_session_id)
 
         # Build systemMessage
@@ -191,12 +191,7 @@ module GalaxyLedger
         lines << "A persistent context ledger is active for this session. It"
         lines << "automatically captures the following as you work:"
         lines << ""
-        lines << "- **Guidelines**: Guideline files tracked by file type when read"
-        lines << "- **Implementation plans**: Plan files tracked by file type when read"
-        lines << "- **Decisions**: Key choices and their rationale (extracted at session"
-        lines << "  end)"
-        lines << "- **Learnings**: Insights and discoveries (extracted at session end)"
-        lines << "- **Session files**: Every file read, edited, written, or searched"
+        lines.concat(Helpers.captured)
         lines << ""
         lines << "All of the above are captured automatically by hooks \u2014 no agent"
         lines << "action needed for any of these."
@@ -205,12 +200,7 @@ module GalaxyLedger
         lines << "When you need to recall something from earlier in this session:"
         lines << ""
 
-        lines << "1. **List session files**: `galaxy-ledger list-files --pid #{claude_pid}`"
-        lines << "2. **Check code state**: `git diff` and `git log --oneline -20`"
-        lines << "3. **Session recall**: invoke the `galaxy:recall` skill for"
-        lines << "   tiered recipes \u2014 ledger FTS, paired turn dialogue,"
-        lines << "   time-range windows, surrounding-context queries, keyword scans"
-        lines << "4. **Normal exploration**: Grep, Glob, Read as usual"
+        lines.concat(Helpers.lookups(claude_pid))
         lines << ""
         lines << "### Artifact Awareness"
         lines << ""

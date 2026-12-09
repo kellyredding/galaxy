@@ -256,8 +256,8 @@ module GalaxyLedger
       Recall something from earlier in the current session —
       prior decisions, user directions, what was said about a
       topic, or context missing from your current conversation.
-      Uses tiered strategies — curated ledger FTS, structured
-      timeline queries, then keyword scan fallback. Invoke
+      Searches the session's saved conversation by keyword, by
+      turn or by time. Invoke
       proactively when the user asks "what did we decide about
       X", "when did I tell you Y", "what did you find about Z",
       or similar recall queries; also invoke when you realize
@@ -265,65 +265,57 @@ module GalaxyLedger
       in your current messages.
     ---
 
-    Recall context from the current session using Galaxy's ledger
-    and timeline stores. Escalate through tiers — cheapest and
-    most curated first, fall back only when the previous tier is
-    dry.
+    Recall context from the current session. Galaxy saves every
+    message to it and every reply, turn by turn. Search those
+    first, then read the turns that match.
 
     Substitute the Ledger PID from the SessionStart context
     (shown as `**Ledger PID**: N`) for `PID` in every command
     below. If you've lost it, recover with
     `galaxy-ledger sessions --json`.
 
-    ## Tier 1 — Curated ledger (always start here)
+    ## Tier 1 — Search what was said (start here)
 
-    The ledger captures decisions, learnings, and extracted
-    entries at each turn boundary. It's the fastest,
-    lowest-noise source. Try this first for any recall task.
+    Lists each turn that mentions KEYWORD, newest first, with
+    the words around it:
 
     ```bash
-    # Full-text search across curated ledger entries
-    galaxy-ledger search --query "KEYWORD" --pid PID
-
-    # Every file read/edited/written/searched this session
-    galaxy-ledger list-files --pid PID
+    galaxy-timeline list --pid PID --reverse --json \
+      --event-type turn:completed,turn:continued,session.input:sent,scrollback:reviewed \
+      | jq -r --arg k 'KEYWORD' '.events[] | . as $e | (.detail_data // "{}" | fromjson)
+          | [.message, .user_message, .follow_up_messages[]?.content, .assistant_response]
+          | map(strings) | join(" ") | gsub("\\s+"; " ")
+          | select(test($k; "i"))
+          | "\($e.occurred_at)  \($e.duration_identifier // "event \($e.id)")  ...\(match(".{0,100}(?:\($k)).{0,100}"; "i").string)..."' \
+      | head -20
     ```
 
-    Prefix matching works: `--query "snap"` matches "snapshot".
+    Try other words for the same thing before giving up. KEYWORD
+    is a regular expression: `install|deploy` finds either.
 
-    Stop here if you find what you need.
+    ## Tier 2 — Read the turns
 
-    ## Tier 2 — Timeline structured queries
-
-    The timeline captures every turn, hook, and tool call as a
-    raw event. Use it when you know the shape of what you want
-    (paired turn, time window, specific event type) but not the
-    exact words.
-
-    **Anchor on user messages:**
+    **The recent conversation,** word for word, with whose
+    message each one was:
 
     ```bash
-    # Reverse-chron scan of user-typed messages
-    galaxy-timeline list --pid PID \
-      --event-type turn:initiated --reverse --json
+    galaxy-timeline conversation --pid PID --exchanges 10 --messages 40
     ```
 
-    Low verbosity — just the user's asks. Note the
-    `duration_identifier` on any message that looks relevant.
-
-    **Drill into a paired turn:**
+    **One turn a search found,** both sides of it, by its
+    pairing key:
 
     ```bash
-    # Fetch both sides of a turn by its pairing key
     galaxy-timeline list --pid PID \
       --duration-identifier "turn--0c27e585-..." --json
     ```
 
     Returns the `turn:initiated` + `turn:completed` (or
     `turn:failed`, `turn:interrupted`, `turn:abandoned`) pair
-    in one call.
+    in one call. A match listed as `event N` is read with
+    `galaxy-timeline message N`.
 
-    **Scope to a time window:**
+    **Everything in a time window:**
 
     ```bash
     # Inclusive bounds — combine with --event-type to narrow
@@ -335,37 +327,19 @@ module GalaxyLedger
     galaxy-timeline list --pid PID --since 2026-04-17 --json
     ```
 
-    Useful for surrounding-context queries: all events
-    adjacent to a turn of interest.
+    Times are UTC. Useful for what happened around a turn of
+    interest.
 
-    **Common idiom:** anchor on user messages → note the
-    `duration_identifier` of a relevant one → drill in for the
-    paired response.
-
-    Stop here if you find what you need.
-
-    ## Tier 3 — Keyword scan fallback
-
-    Escalate here only when **both** Tier 1 (ledger FTS) and
-    Tier 2 (structured timeline queries) are dry, and you
-    still need to find prose inside turn events.
+    ## Tier 3 — Files and older notes
 
     ```bash
-    galaxy-timeline list --pid PID \
-      --event-type turn:initiated,turn:completed --reverse --json \
-      | jq -c '.events[]' \
-      | grep -i "KEYWORD"
+    # Every file read/edited/written/searched this session
+    galaxy-ledger list-files --pid PID
+
+    # Notes, if this session has any: Galaxy can save decisions
+    # and learnings as it goes, but often doesn't
+    galaxy-ledger search --query "KEYWORD" --pid PID
     ```
-
-    Each event becomes one JSON line; `grep` catches matches
-    regardless of which JSON field the text lives in. Some
-    false positives come from JSON key names (e.g. searching
-    for `duration_identifier` matches every row because it's
-    a field name) — if noise is high, split the scan to
-    `turn:initiated` or `turn:completed` alone.
-
-    When a match lands, parse its `duration_identifier` and
-    drill back into Tier 2 for the full pair.
     SKILL
 
     # All ledger-managed skills: name => SKILL.md content

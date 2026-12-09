@@ -287,8 +287,9 @@ module GalaxyLedger
           warnings.at_warning_threshold   Show warning at warning % (default: true)
           warnings.at_critical_threshold  Show critical at critical % (default: true)
 
-        extraction.*                 Learning extraction settings
-          extraction.on_stop              Extract learnings after responses (default: true)
+        extraction.*                 Notes saved by a background Claude run
+          extraction.enabled              Save notes after each message and reply (default: false)
+          extraction.on_stop              When enabled, after replies as well (default: true)
           extraction.on_guideline_read    Extract from guideline files (default: true)
 
         storage.*                    Storage settings

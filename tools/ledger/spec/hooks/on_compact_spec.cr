@@ -75,6 +75,7 @@ describe "OnCompact systemMessage" do
   end
 
   it "includes entry counts when data exists" do
+    with_notes_on
     3.times do |i|
       entry = GalaxyLedger::Entry.new(
         entry_type: "learning",
@@ -125,6 +126,7 @@ describe "OnCompact additionalContext" do
   end
 
   it "includes full restoration data (same as on-clear)" do
+    with_notes_on
     entry = GalaxyLedger::Entry.new(
       entry_type: "decision",
       content: "Use SQLite for compact test",
@@ -216,6 +218,7 @@ describe "OnCompact timeline recording" do
   end
 
   it "still produces full handoff with restoration data" do
+    with_notes_on
     test_session_id = "compact-timeline-data-#{Random.rand(10000)}"
     ledger_session_id = GalaxyLedger::Database.create_session(
       test_session_id, claude_pid: Process.pid.to_i64)

@@ -49,6 +49,9 @@ module GalaxyLedger
     class Extraction
       include JSON::Serializable
 
+      # Whether anything is extracted at all. Off when the file doesn't say.
+      property enabled : Bool = false
+
       @[JSON::Field(key: "on_stop")]
       property on_stop : Bool
 
@@ -56,6 +59,7 @@ module GalaxyLedger
       property on_guideline_read : Bool
 
       def initialize(
+        @enabled = false,
         @on_stop = true,
         @on_guideline_read = true,
       )
@@ -298,11 +302,12 @@ module GalaxyLedger
     end
 
     private def set_extraction(field : String?, value : String)
-      raise "Missing extraction field (e.g., extraction.on_stop)" unless field
+      raise "Missing extraction field (e.g., extraction.enabled)" unless field
 
       bool_value = parse_bool(value)
 
       case field
+      when "enabled"           then extraction.enabled = bool_value
       when "on_stop"           then extraction.on_stop = bool_value
       when "on_guideline_read" then extraction.on_guideline_read = bool_value
       else
@@ -311,9 +316,10 @@ module GalaxyLedger
     end
 
     private def get_extraction(field : String?) : String
-      raise "Missing extraction field (e.g., extraction.on_stop)" unless field
+      raise "Missing extraction field (e.g., extraction.enabled)" unless field
 
       case field
+      when "enabled"           then extraction.enabled.to_s
       when "on_stop"           then extraction.on_stop.to_s
       when "on_guideline_read" then extraction.on_guideline_read.to_s
       else

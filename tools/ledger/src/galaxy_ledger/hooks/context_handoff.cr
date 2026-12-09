@@ -50,7 +50,7 @@ module GalaxyLedger
         session_record = Database.get_session_by_id(ledger_session_id)
 
         # Query restoration data using the resolved ledger_session_id
-        restoration = Database.query_for_restoration(ledger_session_id)
+        restoration = Helpers.notes(ledger_session_id)
         files = Database.session_files(ledger_session_id)
 
         # Query artifact count via standalone artifacts CLI
