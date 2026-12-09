@@ -10,7 +10,8 @@ module Galaxy
                  "Current/Frameworks/LaunchServices.framework/Versions/Current/" \
                  "Support/lsregister"
 
-    record Finding, ok : Bool, text : String
+    # `unknown` is a check that couldn't tell: shown as such, never a problem.
+    record Finding, ok : Bool, text : String, unknown : Bool = false
 
     def run : Int32
       findings = [] of Finding
@@ -35,9 +36,10 @@ module Galaxy
       findings.concat(app_findings(manifest))
       findings.concat(registration_findings(registered_apps))
       findings << backup_finding_for_config
+      findings << full_disk_access_finding
 
       puts ""
-      findings.each { |f| puts "  #{f.ok ? "✓" : "✗"} #{f.text}" }
+      findings.each { |f| puts "  #{f.unknown ? "?" : f.ok ? "✓" : "✗"} #{f.text}" }
       problems = findings.count { |f| !f.ok }
       puts ""
       puts problems.zero? ? "All good." : "#{problems} problem#{problems == 1 ? "" : "s"}. `galaxy update` fixes most of them."
@@ -149,6 +151,44 @@ module Galaxy
       dir = config.effective_backup_path
       dirs = Dir.exists?(dir) ? Dir.children(dir) : [] of String
       backup_finding(config.backups.enabled, dirs, Time.local)
+    end
+
+    # A Full Disk Access grant made for an earlier signing identity goes stale
+    # silently: the switch reads off, and every launch prompts again before
+    # `op` can run. tccd logs each failed match, and reading its log prompts
+    # for nothing.
+    STALE_FDA = "Failed to match existing code requirement for subject " \
+                "com.kellyredding.Galaxy and service kTCCServiceSystemPolicyAllFiles"
+    PRIVACY_LOG_WINDOW = "30m"
+
+    def full_disk_access_finding(read_log : -> String? = -> { privacy_log }) : Finding
+      log = read_log.call
+      unless log
+        return Finding.new(true, "Full Disk Access: can't tell, the privacy log couldn't be read", unknown: true)
+      end
+
+      newest = log.lines.select(&.includes?(STALE_FDA)).last?
+      if newest
+        Finding.new(false, "Galaxy's Full Disk Access grant is stale (macOS failed to match it at #{newest[0, 19]}). " \
+                           "Fix it in System Settings › Privacy & Security › Full Disk Access: remove Galaxy, " \
+                           "add ~/Applications/Galaxy.app back, switch it on, and relaunch Galaxy.")
+      else
+        Finding.new(true, "No stale Full Disk Access grant in the last #{PRIVACY_LOG_WINDOW} of the privacy log")
+      end
+    end
+
+    # MEASURED (macOS 26): an hour's window took about 6 s, 30 minutes under 2.
+    def privacy_log : String?
+      output = IO::Memory.new
+      status = Process.run(
+        "/usr/bin/log",
+        ["show", "--last", PRIVACY_LOG_WINDOW, "--style", "compact",
+         "--predicate", %(process == "tccd" AND eventMessage CONTAINS "#{STALE_FDA}")],
+        output: output, error: Process::Redirect::Close,
+      )
+      status.success? ? output.to_s : nil
+    rescue File::Error
+      nil
     end
 
     def registered_apps : Array(String)

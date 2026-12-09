@@ -102,4 +102,44 @@ describe Galaxy::Doctor do
       Galaxy::Doctor.backup_finding(false, [] of String, today).ok.should be_true
     end
   end
+
+  describe ".full_disk_access_finding" do
+    header = "Timestamp               Ty Process[PID:TID]\n"
+    failure = ->(at : String, service : String) {
+      "#{at}.840 Df tccd[443:19a5fec7] [com.apple.TCC:access] Failed to match existing code " \
+      "requirement for subject com.kellyredding.Galaxy and service #{service}\n" \
+      "\tidentifier \"com.kellyredding.Galaxy\" and certificate leaf = H\"00\"\n"
+    }
+
+    it "reports a stale grant, at its newest failure, with the fix" do
+      log = header +
+            failure.call("2026-12-09 14:01:02", "kTCCServiceSystemPolicyAllFiles") +
+            failure.call("2026-12-09 14:21:02", "kTCCServiceSystemPolicyAllFiles")
+      finding = Galaxy::Doctor.full_disk_access_finding(-> { log.as(String?) })
+      finding.ok.should be_false
+      finding.unknown.should be_false
+      finding.text.should contain("stale")
+      finding.text.should contain("2026-12-09 14:21:02")
+      finding.text.should contain("Privacy & Security › Full Disk Access")
+    end
+
+    it "passes when the log holds no failed match" do
+      finding = Galaxy::Doctor.full_disk_access_finding(-> { header.as(String?) })
+      finding.ok.should be_true
+      finding.unknown.should be_false
+      finding.text.should contain("No stale Full Disk Access grant")
+    end
+
+    it "ignores another service's failed match" do
+      log = header + failure.call("2026-12-09 14:21:02", "kTCCServiceScreenCapture")
+      Galaxy::Doctor.full_disk_access_finding(-> { log.as(String?) }).ok.should be_true
+    end
+
+    it "says it can't tell, without failing, when the log can't be read" do
+      finding = Galaxy::Doctor.full_disk_access_finding(-> { nil.as(String?) })
+      finding.ok.should be_true
+      finding.unknown.should be_true
+      finding.text.should contain("can't tell")
+    end
+  end
 end
