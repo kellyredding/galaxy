@@ -1,9 +1,11 @@
-.PHONY: build install clean test test-all lint format check check-all dev deps sandbox e2e
+.PHONY: build install clean test test-serial test-all lint format check check-all dev deps sandbox e2e
 
 PREFIX ?= $(HOME)/.claude/galaxy
 BINDIR ?= $(PREFIX)/bin
 LOCAL_BINDIR ?= $(HOME)/.local/bin
 BUILDDIR ?= build
+# The largest suite, and mostly waiting on the processes its specs start.
+SPEC_SPLIT_N ?= 8
 
 include ../build.mk
 
@@ -16,6 +18,9 @@ lib/.shards-installed: shard.yml
 
 # Development
 test: format
+	../spec-split $(SPEC_SPLIT_N)
+
+test-serial: format
 	crystal spec
 
 # End-to-end accrual checks against a throwaway database.

@@ -18,6 +18,14 @@ install-guard:
 # including Makefile's first target.
 .DEFAULT_GOAL :=
 
+# `make test` builds one spec binary and runs it as this many copies side by
+# side (../spec-split); `make test-serial` is the one-process run, for a single
+# file or a debugger. A tool sets its own before including this file.
+SPEC_SPLIT_N ?= 4
+
+# check's steps run in the order written: the specs need the dev binary.
+.NOTPARALLEL:
+
 # The linker takes each binary's minimum macOS from this. Unset, it is the
 # building Mac's own version, and older Macs refuse to start the tool.
 export MACOSX_DEPLOYMENT_TARGET = 15.0

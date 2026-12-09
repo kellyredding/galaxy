@@ -1,9 +1,11 @@
-.PHONY: build install clean test lint format check dev deps
+.PHONY: build install clean test test-serial lint format check dev deps
 
 PREFIX ?= $(HOME)/.claude/galaxy
 BINDIR ?= $(PREFIX)/bin
 LOCAL_BINDIR ?= $(HOME)/.local/bin
 BUILDDIR ?= build
+# Its specs run in under a second: copies would only add start-up.
+SPEC_SPLIT_N ?= 1
 
 include ../build.mk
 
@@ -17,6 +19,9 @@ lib/.shards-installed: shard.yml
 
 # Development
 test:
+	../spec-split $(SPEC_SPLIT_N)
+
+test-serial:
 	crystal spec
 
 lint:

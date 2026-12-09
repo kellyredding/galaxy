@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Runs a tool's specs as N copies side by side: builds one binary of every
+# spec, then runs it N times, each copy taking every Nth example through
+# Crystal's SPEC_SPLIT. Run from the tool's folder (its `make test` does).
+#
+#   ../spec-split [N]     N from SPEC_SPLIT_N, else 8; 1 runs it once, plain
+#
+# Prints a line per copy and, for each that failed, its failures and the
+# `crystal spec spec/…:LINE` lines that rerun them. Each copy's whole output is
+# in build/spec-split/shard<i>.log. Exits 1 when a copy failed or none ran an
+# example.
+set -euo pipefail
+
+n="${1:-${SPEC_SPLIT_N:-8}}"
+if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+  echo "spec-split: N must be a whole number above 0, not '$n'" >&2
+  exit 2
+fi
+
+files=()
+while IFS= read -r f; do files+=("$f"); done < <(find spec -name '*_spec.cr' | LC_ALL=C sort)
+mkdir -p build
+crystal build -o build/spec-all "${files[@]}"
+
+if ((n == 1)); then
+  exec build/spec-all
+fi
+
+logs=build/spec-split
+mkdir -p "$logs"
+rm -f "${logs:?}"/shard*
+
+# Specs put Unix sockets under Dir.tempdir, and a socket's path is capped at
+# 104 bytes, so each copy's temp folder is kept short: under /tmp, not macOS's
+# own TMPDIR, whose /var/folders path alone took artifacts' sockets past it.
+# Resolved, since /tmp is a link; specs compare paths as written, so the folder
+# carries no doubled slash.
+run="$(mktemp -d "$(cd /tmp && pwd -P)/gxs.XXXX")"
+trap 'rm -rf "${run:?}"' EXIT
+
+started=$SECONDS
+pids=()
+for ((i = 0; i < n; i++)); do
+  mkdir -p "$run/$i"
+  (
+    began=$SECONDS
+    rc=0
+    TMPDIR="$run/$i/" SPEC_SPLIT="$i%$n" build/spec-all >"$logs/shard$i.log" 2>&1 || rc=$?
+    echo "$((SECONDS - began))" >"$logs/shard$i.secs"
+    exit "$rc"
+  ) &
+  pids+=("$!")
+done
+
+codes=()
+for pid in "${pids[@]}"; do
+  rc=0
+  wait "$pid" || rc=$?
+  codes+=("$rc")
+done
+
+failed=0
+total=0
+for ((i = 0; i < n; i++)); do
+  summary="$(grep -E '^[0-9]+ examples, ' "$logs/shard$i.log" | tail -n 1 || true)"
+  secs="$(cat "$logs/shard$i.secs" 2>/dev/null || echo '?')"
+  if [[ -n "$summary" ]]; then
+    total=$((total + ${summary%% *}))
+    summary="${summary%, 0 pending}"
+    echo "shard $i: ${summary/, 0 errors/}, $secs s"
+  else
+    echo "shard $i: no summary (exit ${codes[$i]}), $secs s"
+  fi
+  [[ "${codes[$i]}" == 0 && -n "$summary" ]] || failed=1
+done
+
+for ((i = 0; i < n; i++)); do
+  [[ "${codes[$i]}" != 0 ]] || continue
+  log="$logs/shard$i.log"
+  echo
+  echo "== shard $i failed (exit ${codes[$i]}); $log has its whole output"
+  if grep -q '^Failures:' "$log"; then
+    sed -n '/^Failures:/,$p' "$log"
+  else
+    tail -n 40 "$log"
+  fi
+done
+
+echo "$total examples in $n copies, $((SECONDS - started)) s"
+if ((total == 0)); then
+  echo "spec-split: no copy ran an example" >&2
+  exit 1
+fi
+exit "$failed"

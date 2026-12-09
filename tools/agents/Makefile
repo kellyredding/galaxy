@@ -1,4 +1,4 @@
-.PHONY: build install clean test lint format check dev deps
+.PHONY: build install clean test test-serial lint format check dev deps
 
 PREFIX ?= $(HOME)/.claude/galaxy
 BINDIR ?= $(PREFIX)/bin
@@ -15,6 +15,9 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 test: format
+	../spec-split $(SPEC_SPLIT_N)
+
+test-serial: format
 	crystal spec
 
 lint:
