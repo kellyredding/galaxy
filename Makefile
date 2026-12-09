@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test install-guard-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test install-guard-check scripts-check checkstatusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
 
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
@@ -207,10 +207,17 @@ hooks-test:
 install-guard-check:
 	./scripts/check-install-guard.sh
 
-# The pre-commit gate: the audit and the hooks' and install guard's tests, then
-# every tool's own lint + build + specs.
+# The tests of the repository's own scripts. scripts/land runs these whenever a
+# landing touches anything outside one tool or the app.
+scripts-check: hooks-test install-guard-check
+
+TOOLS = statusline ledger artifacts timeline agents diff files galaxy
+
+# The pre-commit gate: the audit and the scripts' tests, then every tool's own
+# lint + build + specs, side by side, each tool's output whole in its own log
+# (scripts/checks). make 3.81, the one macOS ships, can't keep -j's output
+# apart by target, which is why a script runs them rather than -j.
 #
-# Deliberately not wired into `all`, which is a build target — but the audit is
-# worth running on its own far more often than this, since `check` takes a few
-# minutes with the ledger suite in it.
-check: audit hooks-test install-guard-check statusline-check ledger-check artifacts-check timeline-check agents-check diff-check files-check galaxy-check
+# Deliberately not wired into `all`, which is a build target.
+check: audit scripts-check
+	scripts/checks $(TOOLS)

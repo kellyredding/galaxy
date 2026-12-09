@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#
+# checks: run the named checks side by side, each tool's `make check` (or the
+# app's, for `app`) with its output in a log of its own, and print each one's
+# result once all have ended: a line when it passed, the end of its log when it
+# failed. The root `make check` runs every tool's through it, and scripts/land
+# runs the ones its change needs.
+#
+#   scripts/checks <tool | app> ...
+#
+# Logs: tools/<tool>/build/check.log and GalaxyApp/build/check.log.
+# Exit 0 every check passed; 1 one failed; 2 usage.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+ck_usage() {
+  echo "usage: scripts/checks <tool | app> ...  (tools:$(cd tools && for m in */Makefile; do printf ' %s' "${m%/Makefile}"; done))" >&2
+  exit 2
+}
+[ $# -gt 0 ] || ck_usage
+
+ck_dir() {
+  if [ "$1" = app ]; then echo GalaxyApp; else echo "tools/$1"; fi
+}
+for name in "$@"; do
+  dir="$(ck_dir "$name")"
+  [ "$name" = app ] || [ -f "$dir/Makefile" ] || ck_usage
+done
+
+# Each check in a process group of its own (set -m), so an interrupted run can
+# stop every check it started, and nothing else. The tool's own make runs its
+# steps in order, so it isn't handed this make's job slots.
+set -m
+ck_one() {
+  local dir="$1" log="$1/build/check.log" started=$SECONDS status=0
+  mkdir -p "$dir/build"
+  env -u MAKEFLAGS -u MFLAGS make --no-print-directory -C "$dir" check </dev/null >"$log" 2>&1 || status=$?
+  echo "$status $((SECONDS - started))" >"$dir/build/check.status"
+}
+pids=""
+ck_stop() {
+  local pid
+  for pid in $pids; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  exit 130
+}
+trap ck_stop INT TERM
+
+echo "checks: $* side by side"
+started=$SECONDS
+for name in "$@"; do
+  dir="$(ck_dir "$name")"
+  rm -f "$dir/build/check.status"
+  ck_one "$dir" &
+  pids="$pids $!"
+done
+for pid in $pids; do wait "$pid" || true; done
+trap - INT TERM
+set +m
+
+failed=""
+for name in "$@"; do
+  dir="$(ck_dir "$name")"
+  read -r status seconds <"$dir/build/check.status" || { status=1 seconds="?"; }
+  if [ "$status" = 0 ]; then
+    summary="$(grep -E '^[0-9]+ examples( in|, )' "$dir/build/check.log" | tail -n 1 || true)"
+    echo "$name passed in $seconds s${summary:+ ($summary)}"
+  else
+    failed="$failed $name"
+    echo "$name failed in $seconds s (exit $status); the last 60 lines of $dir/build/check.log:"
+    tail -n 60 "$dir/build/check.log" | sed 's/^/  | /'
+  fi
+done
+echo "checks: done in $((SECONDS - started)) s"
+[ -z "$failed" ] || {
+  echo "checks: failed:$failed" >&2
+  exit 1
+}
