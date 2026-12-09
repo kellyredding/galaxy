@@ -3,6 +3,13 @@
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
 
+# Two xcodebuilds into one derived-data folder at once break each other, so
+# even `make -j` runs these targets one at a time.
+.NOTPARALLEL:
+
+# Every smoke tool, each also in project.yml's Smoke scheme.
+SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke
+
 # Xcode registers every app it builds with Launch Services. The installed copy
 # in ~/Applications is the one that should receive galaxy:// links, so each
 # build unregisters what it just made.
@@ -48,9 +55,12 @@ build: metal-toolchain generate validate-js
 release: metal-toolchain generate validate-js
 	$(call build_app,Release,ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
 
-# Sandboxed smoke checks: build the standalone tools and run them. No app
-# launch — each runs as its own process.
-smoke: smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse
+# Sandboxed smoke checks: build every standalone tool in one xcodebuild run
+# (the Smoke scheme), then run them side by side. No app launch — each runs as
+# its own process. The smoke-* targets below build and run one alone.
+smoke: generate
+	xcodebuild -scheme Smoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	scripts/run-smokes.sh $(DERIVED_DATA)/Build/Products/Debug $(SMOKE_TARGETS)
 
 # The ⌘/ catalog and its availability gates. Links Galactic so the concept
 # searches run through the real matcher and the real glyph table, which is why
@@ -109,19 +119,19 @@ smoke-mouse: generate
 # Release app at launch. Its own folder, so it never mixes with Debug's.
 SMOKE_RELEASE_DATA = $(DERIVED_DATA)/smoke-release
 SMOKE_RELEASE_PRODUCTS = $(SMOKE_RELEASE_DATA)/Build/Products/Release
-SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke
 
+# The canary compiles with swiftc into a folder of its own, so it runs while
+# xcodebuild builds; its report prints once both are done.
 smoke-release: generate
-	set -e; for target in $(SMOKE_TARGETS); do \
-	  xcodebuild -scheme $$target -configuration Release -derivedDataPath $(SMOKE_RELEASE_DATA) \
-	    -destination 'platform=macOS' ONLY_ACTIVE_ARCH=YES build; \
-	done; \
-	for target in $(SMOKE_TARGETS); do \
-	  echo "== $$target (Release)"; \
-	  DYLD_FRAMEWORK_PATH="$(SMOKE_RELEASE_PRODUCTS)/PackageFrameworks" \
-	    ./$(SMOKE_RELEASE_PRODUCTS)/$$target; \
-	done
-	scripts/canary.sh $(DERIVED_DATA)/canary
+	@mkdir -p $(DERIVED_DATA)/canary
+	scripts/canary.sh $(DERIVED_DATA)/canary >$(DERIVED_DATA)/canary/report.log 2>&1 & canary=$$!; \
+	status=0; \
+	{ xcodebuild -scheme Smoke -configuration Release -derivedDataPath $(SMOKE_RELEASE_DATA) \
+	    -destination 'platform=macOS' ONLY_ACTIVE_ARCH=YES build && \
+	  scripts/run-smokes.sh $(SMOKE_RELEASE_PRODUCTS) $(SMOKE_TARGETS); } || status=$$?; \
+	wait $$canary || status=1; \
+	cat $(DERIVED_DATA)/canary/report.log; \
+	exit $$status
 
 # Whether this Swift still miscompiles the shape Canary/main.swift holds.
 canary:

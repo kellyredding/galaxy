@@ -67,6 +67,9 @@ targets:
   KeystrokeSmoke:
     type: tool
     platform: macOS
+    # Its own scheme, generated. MEASURED (Xcode 27.2): with the Smoke scheme
+    # below, Xcode stopped making one for this target alone; why, unknown.
+    scheme: {}
     sources:
       - GalaxyApp/Models/Keystrokes/KeystrokeEntry.swift
       - GalaxyApp/Models/Keystrokes/KeystrokeContext.swift
@@ -227,3 +230,19 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "5.10"
+
+schemes:
+  # Every smoke target in one xcodebuild run, built side by side: each run costs
+  # seconds of start-up even with nothing to compile. No app, so nothing to
+  # unregister from Launch Services. A new smoke target joins this list and the
+  # Makefile's SMOKE_TARGETS.
+  Smoke:
+    build:
+      targets:
+        KeystrokeSmoke: all
+        ListSmoke: all
+        SessionsPanelSmoke: all
+        TurnHistorySmoke: all
+        LockSmoke: all
+        SidebarSmoke: all
+        MouseSmoke: all
