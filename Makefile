@@ -1,4 +1,4 @@
-.PHONY: all clean audit check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
 
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
@@ -191,9 +191,22 @@ clean: statusline-clean ledger-clean artifacts-clean timeline-clean agents-clean
 audit:
 	./scripts/check-disclosure.sh
 
-# The pre-commit gate: the audit, then every tool's own lint + build + specs.
+# --- Commit hooks ---
+
+# Turns on the hooks in .githooks/ for this checkout: no commit on main, and
+# the audit before every commit. Once per checkout, canon and each workspace;
+# scripts/land refuses a checkout that hasn't run it.
+hooks:
+	git config core.hooksPath .githooks
+
+# The hooks against a scratch repository: what they let through and refuse.
+hooks-test:
+	./scripts/test-hooks
+
+# The pre-commit gate: the audit and the hooks' test, then every tool's own
+# lint + build + specs.
 #
 # Deliberately not wired into `all`, which is a build target — but the audit is
 # worth running on its own far more often than this, since `check` takes a few
 # minutes with the ledger suite in it.
-check: audit statusline-check ledger-check artifacts-check timeline-check agents-check diff-check files-check galaxy-check
+check: audit hooks-test statusline-check ledger-check artifacts-check timeline-check agents-check diff-check files-check galaxy-check

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+#
+# test-hooks: runs the commit hooks in .githooks/ in a scratch repository set
+# up as a checkout is (core.hooksPath .githooks, beside the audit they run),
+# and checks what they let through and what they refuse. Everything lives in
+# one temp folder, removed on exit. Run by make check.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+th_cleanup() { rm -rf "${tmp:?}"; }
+trap th_cleanup EXIT
+
+# The scratch repository commits as a placeholder, the user's own git config
+# stays out of it, and the audit reads an empty denylist.
+: >"$tmp/empty"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  GIT_AUTHOR_NAME=hooks-test GIT_AUTHOR_EMAIL=hooks-test@example.com \
+  GIT_COMMITTER_NAME=hooks-test GIT_COMMITTER_EMAIL=hooks-test@example.com \
+  GALAXY_DENYLIST="$tmp/empty"
+unset GALAXY_ALLOW_NO_DENYLIST
+
+passed=0
+failed=0
+th_check() {
+  local name="$1"
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+    echo "  ok    $name"
+  else
+    failed=$((failed + 1))
+    echo "  FAIL  $name" >&2
+  fi
+}
+
+# The last output names what it wanted, or is shown.
+th_says() {
+  grep -qF -- "$1" "$tmp/out" || {
+    sed 's/^/        /' "$tmp/out" >&2
+    return 1
+  }
+}
+
+r="$tmp/r"
+git init --quiet -b development "$r"
+mkdir -p "$r/.githooks" "$r/scripts"
+cp "$root/.githooks/pre-commit" "$r/.githooks/"
+cp "$root/scripts/check-disclosure.sh" "$r/scripts/"
+git -C "$r" add -A
+git -C "$r" commit --quiet -m "test(hooks): start"
+git -C "$r" config core.hooksPath .githooks
+
+# Writes <line> to <file>, stages it unless told not to, and commits; the
+# output goes to $tmp/out. Whatever the commit refused is put back after.
+th_commit_line() {
+  local file="$1" line="$2" stage="${3:-stage}" status=0
+  printf '%s\n' "$line" >>"$r/$file"
+  [ "$stage" = unstaged ] || git -C "$r" add -A
+  git -C "$r" commit --quiet --allow-empty -m "test(hooks): add a line" >"$tmp/out" 2>&1 || status=$?
+  git -C "$r" reset --quiet --hard
+  git -C "$r" clean --quiet -fd
+  return "$status"
+}
+
+# A dotted quad from the documentation range, put together here so this file
+# itself holds none for the audit to find.
+quad="$(printf '%s.%s' 192.0.2 7)"
+
+echo "hooks"
+
+git -C "$r" switch --quiet -c main
+status=0
+th_commit_line notes.txt "a version bump" || status=$?
+th_check "refuses a commit on main" test "$status" != 0
+th_check "refuses a commit on main: says why" th_says "never commit on main"
+th_check "refuses a commit on main: names development" th_says "feature branch off development"
+git -C "$r" switch --quiet development
+git -C "$r" branch --quiet -D main
+
+git -C "$r" switch --quiet -c kr/hooks01-test
+th_check "passes a commit on a feature branch with a clean audit" \
+  th_commit_line notes.txt "a plain line"
+
+status=0
+th_commit_line host.txt "host = $quad" || status=$?
+th_check "refuses a staged file the audit trips on" test "$status" != 0
+th_check "refuses a staged file the audit trips on: names the file" th_says "host.txt:1"
+th_check "refuses a staged file the audit trips on: says it was the audit" \
+  th_says "refused by the disclosure audit"
+
+th_check "passes with an untracked file the commit doesn't take" \
+  th_commit_line stray.txt "host = $quad" unstaged
+
+echo "hooks: $passed passed, $failed failed"
+[ "$failed" = 0 ]

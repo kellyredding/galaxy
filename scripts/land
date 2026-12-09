@@ -10,6 +10,7 @@
 # GalaxyApp/, run on the tree that lands, outside the lock; that tree is
 # audited again under the lock before anything moves, since a pushed leak
 # can't be taken back, and a merge commit is refused, so history stays linear.
+# A checkout whose commit hooks aren't turned on (make hooks) is refused.
 # A branch that development has moved past is sent back to rebase; with
 # --retry N, this script rebases, runs the checks again, and lands again
 # itself, up to N times.
@@ -67,6 +68,16 @@ branch="$(git symbolic-ref --quiet --short HEAD)" ||
   land_refuse "this checkout is on development: land from a feature branch"
 land_clean ||
   land_refuse "this checkout has uncommitted or untracked changes: commit them first"
+
+# A relative core.hooksPath is read from the checkout's top, as git reads it.
+hooks="$(git config --get core.hooksPath || true)"
+case "$hooks" in
+  "") hooks_dir="" ;;
+  /*) hooks_dir="$hooks" ;;
+  *) hooks_dir="$checkout/$hooks" ;;
+esac
+[ "${hooks_dir%/}" = "$checkout/.githooks" ] ||
+  land_refuse "this checkout's commit hooks aren't turned on (core.hooksPath is ${hooks:-unset}), so its commits skip the audit: run make hooks, and land again; nothing moved"
 
 # Check, then take turns: each try lands under a lock in the main checkout's
 # git directory. The checks and any rebase run between tries, outside the

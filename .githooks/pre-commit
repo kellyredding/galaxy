@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#
+# pre-commit: no commit on main, then the disclosure audit, which reads every
+# tracked file and so every file this commit stages. Turned on per checkout by
+# `make hooks`; scripts/land audits again, since --no-verify skips this.
+
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+
+if [ "$(git symbolic-ref --quiet --short HEAD || true)" = main ]; then
+  echo "pre-commit: refused; never commit on main, not even a version bump. main moves only by fast-forwarding to development at a release: commit on a feature branch off development (git switch development && git switch -c kr/feature-name01-task-name)" >&2
+  exit 1
+fi
+
+if ! audit="$("$root/scripts/check-disclosure.sh" 2>&1)"; then
+  printf '%s\n' "$audit" >&2
+  echo "pre-commit: refused by the disclosure audit" >&2
+  exit 1
+fi

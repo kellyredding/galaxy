@@ -89,6 +89,7 @@ others fails there.
 ## Build and check without installing
 
 ```bash
+make hooks                 # once per checkout: turn on the commit hooks
 make check                 # disclosure audit, then every tool's lint + specs
 make app-check             # the app's Debug build and its smoke checks
 make -C tools/ledger dev   # one tool's development binary
@@ -119,6 +120,12 @@ developer, so there are no pull requests.
   If the fast-forward refuses, `development` has moved: rebase the branch onto
   it and try again, rather than merging.
 - Nothing is ever committed on `main` directly.
+
+Run `make hooks` once in every checkout: the main one and each kx workspace.
+It turns on `.githooks/`, whose pre-commit refuses a commit while `main` is
+checked out and runs the disclosure audit, refusing on a finding.
+`scripts/land` refuses a checkout without them, since a commit there skips the
+audit.
 
 ## Release
 
