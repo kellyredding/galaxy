@@ -6,10 +6,12 @@
 #
 # Several agents build in checkouts of their own and land into one main
 # checkout. Landings take turns (a lock in the main checkout's git
-# directory). make check, and make app-check when the branch touches
-# GalaxyApp/, run on the tree that lands, outside the lock; that tree is
-# audited again under the lock before anything moves, since a pushed leak
-# can't be taken back, and a merge commit is refused, so history stays linear.
+# directory). The audit and the checks the branch's paths need run on the tree
+# that lands, outside the lock: a change only under tools/<tool>/ runs that
+# tool's check, one under GalaxyApp/ the app's, and any other path every
+# check, the scripts' tests included. The tree is audited again under the lock
+# before anything moves, since a pushed leak can't be taken back, and a merge
+# commit is refused, so history stays linear.
 # A checkout whose commit hooks aren't turned on (make hooks) is refused.
 # A branch that development has moved past is sent back to rebase; with
 # --retry N, this script rebases, runs the checks again, and lands again
@@ -38,6 +40,32 @@ land_fetch() { git fetch --quiet --no-write-fetch-head "$canon" "+development:$c
 land_base() { git merge-base HEAD "$canon_ref"; }
 land_moved() { ! git merge-base --is-ancestor "$canon_ref" HEAD; }
 land_clean() { [ -z "$(git status --porcelain)" ]; }
+
+# The checks the changed paths on stdin need, for scripts/checks: a tool's
+# name, app, or every tool and app, then "scripts-check" when any path is
+# shared.
+# A file directly under tools/, such as build.mk, is shared by every tool, and
+# a tool without a Makefile (one removed) counts as shared too.
+land_checks_for() {
+  local path tool names="" all=""
+  while IFS= read -r path; do
+    case "$path" in
+      "") ;;
+      tools/*/*)
+        tool="${path#tools/}"
+        tool="${tool%%/*}"
+        if [ -f "tools/$tool/Makefile" ]; then names="$names $tool"; else all=1; fi
+        ;;
+      GalaxyApp/*) names="$names app" ;;
+      *) all=1 ;;
+    esac
+  done
+  if [ -n "$all" ]; then
+    names="$(cd tools && for m in */Makefile; do printf ' %s' "${m%/Makefile}"; done) app scripts-check"
+  fi
+  # shellcheck disable=SC2086 # a list of check names, one per line
+  printf '%s\n' $names | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//'
+}
 
 canon=""
 retry=0
@@ -114,13 +142,24 @@ if [ -z "${LAND_LOCKED:-}" ]; then
       fi
     fi
 
-    checks="check"
-    git diff --quiet "$(land_base)" HEAD -- GalaxyApp || checks="check app-check"
-    for target in $checks; do
-      echo "land: running make $target" >&2
-      make --no-print-directory "$target" </dev/null >&2 ||
-        land_refuse "make $target failed: fix it, commit, and land again; nothing moved"
-    done
+    checks="$(git diff --no-renames --name-only "$(land_base)" HEAD | land_checks_for)"
+    echo "land: running make audit" >&2
+    make --no-print-directory audit </dev/null >&2 ||
+      land_refuse "make audit failed: fix it, commit, and land again; nothing moved"
+    case " $checks " in
+      *" scripts-check "*)
+        checks="${checks% scripts-check}"
+        echo "land: running make scripts-check" >&2
+        make --no-print-directory scripts-check </dev/null >&2 ||
+          land_refuse "make scripts-check failed: fix it, commit, and land again; nothing moved"
+        ;;
+    esac
+    if [ -n "$checks" ]; then
+      echo "land: running the checks for $checks" >&2
+      # shellcheck disable=SC2086 # a list of check names
+      scripts/checks $checks </dev/null >&2 ||
+        land_refuse "a check failed: fix it, commit, and land again; nothing moved"
+    fi
     land_clean ||
       land_refuse "the checks left uncommitted or untracked changes: commit or remove them, and land again"
 
