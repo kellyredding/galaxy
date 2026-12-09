@@ -255,5 +255,11 @@ if $first_install; then
 else
   say "Restart Galaxy when you're ready to switch to the new version."
 fi
+
+# What the new build says of itself and this Mac. A problem it finds is for
+# reading, and never fails an install that's done.
+say ""
+say "${BOLD}galaxy doctor${NC}"
+"$BIN_DIR/galaxy" doctor || true
 exit 0
 }
