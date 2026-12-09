@@ -1,0 +1,74 @@
+# Driven sessions
+
+A program outside Galaxy (a project lead in A Plus, a script, another session)
+can create and drive a session with `galaxy session …`. **`galaxy session
+--help` is the command reference:** the commands, which need the token and
+which the lock, the send file, events, stopping, dismissing, renaming and
+links. This page is what a driver needs to know beyond it.
+
+## What a driven session is
+
+- **Only `galaxy session new` makes one,** and it stays driven, with one owner
+  and a token. The user's Force release in the Ledger tab is the only way in
+  without the token.
+- **While it's locked, the user can't put input in:** typing, paste, drops,
+  reviews and the inbox's manual controls are refused. Esc (one press) and Stop
+  still work. Galaxy's own submissions and the owner's messages go through. The
+  shell pane is never locked.
+- **It always launches in vibe mode,** with `AskUserQuestion`, `EnterPlanMode`
+  and `ExitPlanMode` disallowed and an inline `galaxy-ledger allow-permission`
+  hook (`DrivenLaunch`). `Session.startProcess` applies all of it on every
+  launch, so it survives `/clear`, handoff, resume and a restart of Galaxy.
+- **`new` refuses a folder Claude Code hasn't trusted,** because nobody can
+  answer the trust dialog in a locked session. Trust is keyed by the folder's
+  `realpath`.
+- **`galaxy://session?id=<id>`** brings Galaxy forward and selects the session.
+  An unknown or dismissed id selects nothing and is logged on the `url`
+  channel of `~/.claude/galaxy/galaxy.log`.
+
+## Two sockets
+
+Commands are request and reply on `~/.claude/galaxy/galaxy.sock`. Events stream
+on `galaxy-watch.sock` beside it, each as `{event_id, type, session_id,
+occurred_at}` and nothing else: read the details with `galaxy session read`.
+Each subscriber gets a bounded buffer and is dropped, never waited on, when it
+falls behind, and Galaxy holds 32 watch subscribers in all (`WatchBackpressure`).
+
+## The opening turn holds the inbox
+
+A session's inbox holds everything until its opening turn ends, for every
+session, not only driven ones. Claude Code's SessionStart hook, where
+`session:ready` comes from, runs before Claude Code submits a launch prompt, so
+"ready" arrives before a persona's opening turn starts: MEASURED (Claude Code
+2.1.330), 214 to 237 ms before, every time (`OpeningWait`).
+
+So Galaxy decides at launch whether an opening is coming, from `claude-persona
+show <persona> --json`, and on a resume it waits for its own `/galaxy:resume`
+turn. A driven session records `session:input-ready` when the hold lifts, and
+`new` and `resume` wait for it. Mark Session Ready releases an opening that
+never comes.
+
+## A clear reaches a driver as three events and a turn
+
+A clear, whether Galaxy's auto-clear, the menu or the driver's `clear`:
+
+1. records the timeline event `context:cleared` (`context:compacted` for a
+   compaction), from the ledger's `on_clear` and `on_compact` hooks;
+2. then a `session:ready` with ref `clear` (or `compact`), which has no
+   timeline row;
+3. Galaxy waits for that ready and sends `/handoff` as an ordinary prompt, so a
+   `turn:initiated` and a turn end follow.
+
+Every one reaches `galaxy session watch` subscribers.
+
+**The handoff re-reads only guideline files.** Its required reading lists only
+paths containing `/agent-guidelines/` (the ledger's `file_type_detector.cr`). A
+skill loaded with the Skill tool, or a `SKILL.md` read directly, isn't re-read,
+so a driver that needs a skill after a clear must ask for it again.
+
+## Diagnosing
+
+- `galaxy session status <id>` shows the lock, the running state, the inbox's
+  depth and the context.
+- The Ledger tab shows the owner, the lock and the token.
+- Every lock change, input, stop and exit is a timeline event.

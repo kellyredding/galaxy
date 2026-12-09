@@ -91,6 +91,11 @@ Run `galaxy-files --help` for the commands.
 
 Each tool is self-contained in its own directory under `tools/`. Tools may be written in different languages, but currently all are written in [Crystal](https://crystal-lang.org/).
 
+- [SETUP.md](SETUP.md): building, installing your changes, branches and releases
+- [docs/sessions.md](docs/sessions.md): what Stop does to a session, and the guard Resume runs first
+- [docs/driven-sessions.md](docs/driven-sessions.md): driving a session from another program, beside `galaxy session --help`
+- [docs/troubleshooting.md](docs/troubleshooting.md): Full Disk Access and 1Password, a split conversation, a dead keystroke, stale Launch Services registrations
+
 ### Prerequisites
 
 - Crystal >= 1.0.0
