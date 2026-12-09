@@ -1114,6 +1114,11 @@ final class EventCoordinator {
                             session.ledgerSessionId
                         else { continue }
 
+                        session.setWaitingAgents(
+                            count: result.waitingCount(for: lsid),
+                            on: result.waitingTasks(for: lsid)
+                        )
+
                         let fresh = result.count(for: lsid)
                         guard fresh
                             != session.runningAgentCount

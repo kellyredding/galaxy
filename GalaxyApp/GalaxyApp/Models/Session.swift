@@ -222,6 +222,24 @@ class Session: Identifiable, ObservableObject {
         runningAgentCount = next
     }
 
+    /// Of `runningAgentCount`, the agents whose turn ended with background work
+    /// they launched still open, and that work. Unpublished: only `galaxy
+    /// session` reports them, and nothing on screen should redraw for them.
+    private(set) var waitingAgentCount = 0
+    private(set) var waitingOn: [WaitingTask] = []
+
+    /// Replace both with what reconcile just reported.
+    func setWaitingAgents(count: Int, on tasks: [WaitingTask]) {
+        waitingAgentCount = max(0, count)
+        waitingOn = tasks
+    }
+
+    /// From the agents list, which names the waiting agents but not their work.
+    func setWaitingAgents(_ agentIds: Set<String>) {
+        waitingAgentCount = agentIds.count
+        waitingOn = WaitingAgentsReport.kept(waitingOn, waiting: agentIds)
+    }
+
     /// When the current turn started (startTurn called).
     /// Used to compute turn duration for notification/unread gates.
     private(set) var turnStartTime: Date?
@@ -2082,6 +2100,7 @@ class Session: Identifiable, ObservableObject {
             // next tick, since a session that has visibly
             // exited should not still be advertising work.
             self.runningAgentCount = 0
+            self.setWaitingAgents(count: 0, on: [])
 
             // A dead process can't have an active scrollback —
             // the TerminalHostView is being torn down by SwiftUI

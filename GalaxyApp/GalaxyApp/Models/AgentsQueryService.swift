@@ -105,11 +105,37 @@ class AgentsQueryService {
     /// ledger session id, taken after the sweep.
     struct ReconcileResult: Decodable {
         let skipped: Bool
+        /// Live agents, waiting ones included.
         let running: [String: Int]
+        let waiting: [String: Int]
+        let waitingOn: [String: [WaitingTask]]
+
+        private enum CodingKeys: String, CodingKey {
+            case skipped, running, waiting
+            case waitingOn = "waiting_on"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            skipped = try container.decode(Bool.self, forKey: .skipped)
+            running = try container.decode([String: Int].self, forKey: .running)
+            // Absent from a galaxy-agents older than the app.
+            waiting = try container.decodeIfPresent([String: Int].self, forKey: .waiting) ?? [:]
+            waitingOn = try container.decodeIfPresent(
+                [String: [WaitingTask]].self, forKey: .waitingOn) ?? [:]
+        }
 
         /// Count for a session, absent meaning none running.
         func count(for ledgerSessionId: Int64) -> Int {
             running[String(ledgerSessionId)] ?? 0
+        }
+
+        func waitingCount(for ledgerSessionId: Int64) -> Int {
+            waiting[String(ledgerSessionId)] ?? 0
+        }
+
+        func waitingTasks(for ledgerSessionId: Int64) -> [WaitingTask] {
+            waitingOn[String(ledgerSessionId)] ?? []
         }
     }
 

@@ -181,6 +181,7 @@ targets:
       - GalaxyApp/Models/Driven/DrivenExit.swift
       - GalaxyApp/Models/Driven/DrivenRename.swift
       - GalaxyApp/Models/Driven/SessionWhoami.swift
+      - GalaxyApp/Models/Driven/WaitingAgents.swift
       # The link a driver's own UI opens a worker with.
       - GalaxyApp/Models/SessionLink.swift
       - GalaxyApp/Models/OpeningWait.swift

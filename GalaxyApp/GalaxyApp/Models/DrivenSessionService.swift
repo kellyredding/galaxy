@@ -547,6 +547,10 @@ enum DrivenSessionReport {
         report["running"] = session.isRunning && !session.hasExited
         report["in_turn"] = session.isInTurn
         report["running_agents"] = session.runningAgentCount
+        report.merge(
+            WaitingAgentsReport.fields(
+                count: session.waitingAgentCount, tasks: session.waitingOn, now: Date())
+        ) { _, waiting in waiting }
         report["inbox_depth"] = session.inbox.entries.count
         report["dismissed"] = false
         return report
@@ -568,6 +572,7 @@ enum DrivenSessionReport {
         report["running"] = false
         report["in_turn"] = false
         report["running_agents"] = 0
+        report.merge(WaitingAgentsReport.fields(count: 0, tasks: [], now: Date())) { _, waiting in waiting }
         report["inbox_depth"] = state.inboxDepth ?? 0
         report["dismissed"] = true
         return report

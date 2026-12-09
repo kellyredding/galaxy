@@ -119,6 +119,14 @@ describe "galaxy session" do
     stdout.should contain("not\n  session:ended")
   end
 
+  it "documents waiting agents and that a restart kills their work" do
+    _, stdout, _ = galaxy(["session", "help"])
+    stdout.should contain("waiting_agents")
+    stdout.should contain(%([{"agent": "<agent id>", "task": "Wait until make check exits",))
+    stdout.should contain("running_agents counts waiting agents too")
+    stdout.should contain("A restart of Galaxy kills\n  waiting work as well")
+  end
+
   it "tells a driver to read before resending unconfirmed input, under a new id" do
     _, stdout, _ = galaxy(["session", "help"])
     stdout.should contain(%(session.input:unconfirmed\n  with {"input_id","sent_event_id"}))

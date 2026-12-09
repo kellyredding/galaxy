@@ -897,6 +897,9 @@ struct AgentsView: View {
                 session.setRunningAgentCount(
                     result.filter(\.isLive).count
                 )
+                session.setWaitingAgents(
+                    Set(result.filter { $0.status == "waiting" }.map(\.agentId))
+                )
 
                 model.adopt(
                     result, sorted: sorted, presortedFor: order)

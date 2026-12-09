@@ -55,7 +55,8 @@ module Galaxy
   #   session.list    {owner?, include_dismissed} -> {ok, sessions:[session]}
   #   session: {id, name, owner, locked, last_locked_at, last_released_at,
   #     last_released_by ("owner"|"user"|null), running, in_turn,
-  #     running_agents, inbox_depth, context_percentage, directory, persona,
+  #     running_agents, waiting_agents, waiting_on [{agent, task, age_s}],
+  #     inbox_depth, context_percentage, directory, persona,
   #     ledger_session_id, claude_session_id, dismissed}; times ISO 8601 UTC.
   #   status answers for a dismissed session too, with dismissed:true.
   #
@@ -681,6 +682,20 @@ module Galaxy
           galaxy session dismiss <id> --token T
         Quitting Galaxy produces no session:exited; after a restart, status is
         what says a session is stopped.
+
+      AGENTS:
+        status and list report running_agents, the session's subagents
+        still alive, and waiting_agents, how many of those have ended their
+        turn with background work they launched still open: a background
+        Bash, a Monitor or an async agent. waiting_on names that work:
+          [{"agent": "<agent id>", "task": "Wait until make check exits",
+            "age_s": 840}]
+        task is the description it was launched with, age_s how long ago.
+        running_agents counts waiting agents too, so running_agents minus
+        waiting_agents is what is still working. A restart of Galaxy kills
+        waiting work as well, so before calling a restart safe check both
+        fields. waiting_on is refreshed about once a minute and can trail a
+        new waiting_agents count by that much.
 
       DISMISS AND RESTORE (the menu's Dismiss session / Restore Session...):
         dismiss takes a stopped session out of the sidebar into the dismissed

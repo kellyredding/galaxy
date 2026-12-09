@@ -250,6 +250,54 @@ check("whoami reads the ledger session ids a request carries, ignoring anything 
         && SessionWhoami.ledgerSessionIds(from: nil).isEmpty
 }
 
+// MARK: - Waiting agents
+
+let reconcileWaitingOn = Data(#"""
+    {"1449":[
+      {"agent_id":"a0cd","task_id":"b1bly7l1d","description":"post-rebase make check finishing",
+       "launched_at":"2027-01-15T07:46:00Z","age_s":240},
+      {"agent_id":"a0cd","task_id":"bu39b3uvr","description":null,"launched_at":null,"age_s":null}]}
+    """#.utf8)
+
+check("reconcile's waiting work decodes with its description and launch time") {
+    let decoded = try JSONDecoder().decode([String: [WaitingTask]].self, from: reconcileWaitingOn)
+    let tasks = decoded["1449"] ?? []
+    return tasks == [
+        WaitingTask(
+            agentId: "a0cd", taskId: "b1bly7l1d", description: "post-rebase make check finishing",
+            launchedAt: fixedTime.addingTimeInterval(-840)),
+        WaitingTask(agentId: "a0cd", taskId: "bu39b3uvr", description: nil, launchedAt: nil),
+    ]
+}
+
+check("session list reports waiting agents and what each waits on, aged at the moment it asks") {
+    let tasks = try JSONDecoder().decode([String: [WaitingTask]].self, from: reconcileWaitingOn)["1449"] ?? []
+    let fields = WaitingAgentsReport.fields(count: 1, tasks: tasks, now: fixedTime)
+    let data = try JSONSerialization.data(withJSONObject: fields)
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let waitingOn = object?["waiting_on"] as? [[String: Any]] ?? []
+    return object?["waiting_agents"] as? Int == 1 && waitingOn.count == 2
+        && waitingOn[0]["agent"] as? String == "a0cd"
+        && waitingOn[0]["task"] as? String == "post-rebase make check finishing"
+        && waitingOn[0]["age_s"] as? Int == 840
+        && waitingOn[1]["task"] as? String == "bu39b3uvr"
+        && waitingOn[1]["age_s"] is NSNull
+}
+
+check("a session with no waiting agents reports zero and an empty list") {
+    let fields = WaitingAgentsReport.fields(count: 0, tasks: [], now: fixedTime)
+    return fields["waiting_agents"] as? Int == 0 && (fields["waiting_on"] as? [Any])?.isEmpty == true
+}
+
+check("an agent no longer waiting takes its work out of the list") {
+    let tasks = [
+        WaitingTask(agentId: "a", taskId: "1", description: nil, launchedAt: nil),
+        WaitingTask(agentId: "b", taskId: "2", description: nil, launchedAt: nil),
+    ]
+    return WaitingAgentsReport.kept(tasks, waiting: ["b"]).map(\.taskId) == ["2"]
+        && WaitingAgentsReport.kept(tasks, waiting: []).isEmpty
+}
+
 // MARK: - Session links
 
 check("a session link names the session, whatever the id's case") {
