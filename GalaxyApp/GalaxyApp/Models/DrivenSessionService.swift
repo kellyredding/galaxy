@@ -1,4 +1,5 @@
 import Foundation
+import Galactic
 
 /// What a driven session's owner can do to it, plus the person's force release.
 ///
@@ -25,7 +26,7 @@ final class DrivenSessionService {
         name: String?,
         owner: String,
         placement rawPlacement: Any? = nil
-    ) -> DrivenReply {
+    ) async -> DrivenReply {
         let owner = owner.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !owner.isEmpty else { return .failure(.init(message: "an owner is required")) }
 
@@ -49,6 +50,17 @@ final class DrivenSessionService {
             let toml = NSHomeDirectory() + "/.claude-persona/personas/\(persona).toml"
             guard FileManager.default.fileExists(atPath: toml) else {
                 return .failure(.init(message: "no such persona: \(persona)"))
+            }
+            if let refusal = await personaFolderRefusal(persona) {
+                return .failure(.init(message: refusal))
+            }
+        }
+
+        // Waited for after every await above, so no drag can start between
+        // the gate opening and the session being filed.
+        if rawPlacement != nil {
+            guard await SidebarService.shared.dragGate.waitUntilIdle() else {
+                return .failure(SidebarDragGate.refusal)
             }
         }
 
@@ -245,10 +257,21 @@ final class DrivenSessionService {
         }
     }
 
-    /// Answers once decided; see `SessionManager.resumeDriven`.
+    /// Answers once decided; see `SessionManager.resumeDriven`. The persona's
+    /// folders are checked again, since they may have changed since `new`.
     func resume(id: String, token: String, stopHolder: Bool) async -> DrivenReply {
+        let first = authorize(id: id, token: token, requireLock: true)
+        guard case .success(let (session, _)) = first else { return first.map { _ in [:] } }
+
+        if session.hasExited, let persona = session.personaName,
+            let refusal = await personaFolderRefusal(persona)
+        {
+            return .failure(.init(message: refusal))
+        }
+
+        // Checked again: the lock or the session may have changed meanwhile.
         let authorized = authorize(id: id, token: token, requireLock: true)
-        guard case .success(let (session, _)) = authorized else {
+        guard case .success(let (current, _)) = authorized, current === session else {
             return authorized.map { _ in [:] }
         }
         return await manager.resumeDriven(session, stopHolder: stopHolder)
@@ -392,11 +415,7 @@ final class DrivenSessionService {
             else {
                 return .failure(.init(message: "create needs a directory and an owner"))
             }
-            if detail["placement"] != nil {
-                let gate = SidebarService.shared.dragGate
-                guard await gate.waitUntilIdle() else { return .failure(SidebarDragGate.refusal) }
-            }
-            return create(
+            return await create(
                 directory: directory,
                 persona: detail["persona"] as? String,
                 name: detail["name"] as? String,
@@ -426,6 +445,27 @@ final class DrivenSessionService {
     }
 
     // MARK: - Private
+
+    /// Why a locked session launched with this persona would stop at Claude
+    /// Code's prompt about one of its extra folders, or nil when none would.
+    private func personaFolderRefusal(_ persona: String) async -> String? {
+        guard let launcher = manager.claudePersonaPath else { return nil }
+        let shown: Data
+        do {
+            shown = try await ProcessRunner(binaryPath: launcher)
+                .run(args: ["show", persona, "--json"], timeout: 10)
+        } catch {
+            return "could not read persona \(persona)'s folders: \(error.localizedDescription)"
+        }
+        guard let folders = ClaudeTrust.personaDirectories(personaJSON: shown) else {
+            return "could not read persona \(persona)'s folders from claude-persona show --json"
+        }
+        guard !folders.isEmpty else { return nil }
+        let decision = await Task.detached(priority: .userInitiated) {
+            ClaudeTrust.decide(folders: folders, git: GitLocator.gitPath)
+        }.value
+        return ClaudeTrust.refusal(persona: persona, decision: decision)
+    }
 
     private func openSession(_ id: String) -> Session? {
         manager.sessions.first {

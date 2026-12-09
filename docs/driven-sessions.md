@@ -22,6 +22,10 @@ links. This page is what a driver needs to know beyond it.
 - **`new` refuses a folder Claude Code hasn't trusted,** because nobody can
   answer the trust dialog in a locked session. Trust is keyed by the folder's
   `realpath`.
+- **`new` and `resume` refuse a persona whose extra folders Claude Code
+  hasn't trusted,** naming each with "open claude in <folder> once and
+  accept". Inside a git repository only its top level and the folders below it
+  count; outside one, any trusted ancestor does (`ClaudeTrust`).
 - **`galaxy://session?id=<id>`** brings Galaxy forward and selects the session.
   An unknown or dismissed id selects nothing and is logged on the `url`
   channel of `~/.claude/galaxy/galaxy.log`.

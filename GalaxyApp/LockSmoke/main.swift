@@ -686,6 +686,166 @@ check("the refusal names the folder and what to do, and a trusted folder has non
         && ClaudeTrust.refusal(for: "/work/repo", decision: .trusted) == nil
 }
 
+// MARK: - A persona's extra folders
+
+// Scratch folders under /tmp, so each is given as /tmp/… while Claude Code keys
+// it by its /private/tmp/… realpath, and a fake home for `~`.
+let gitForSmoke = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"]
+    .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/git"
+
+struct FolderFixture {
+    let home: String
+    let real: String
+
+    init() throws {
+        home = "/tmp/lock-smoke-folders-\(UUID().uuidString)"
+        let fm = FileManager.default
+        for folder in [
+            "trusted-repo/sub", "mid-repo/mid/deep", "parent/nested-repo/sub", "parent/plain/deeper",
+            "loose",
+        ] {
+            try fm.createDirectory(atPath: "\(home)/\(folder)", withIntermediateDirectories: true)
+        }
+        for repo in ["trusted-repo", "mid-repo", "parent/nested-repo"] {
+            try Self.gitInit("\(home)/\(repo)")
+        }
+        guard let real = realPathOf(URL(fileURLWithPath: home)), real.hasPrefix("/private/") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        self.real = real
+    }
+
+    /// Keyed by realpath, as Claude Code saves trust.
+    func config() throws -> Data {
+        try trustConfig([
+            "\(real)/trusted-repo": ["hasTrustDialogAccepted": true],
+            "\(real)/mid-repo/mid": ["hasTrustDialogAccepted": true],
+            "\(real)/parent": ["hasTrustDialogAccepted": true],
+        ])
+    }
+
+    func decide(_ folders: [String], git: String = gitForSmoke) throws -> ClaudeTrust.FoldersDecision {
+        ClaudeTrust.decide(folders: folders, config: try config(), home: home, git: git)
+    }
+
+    func remove() { try? FileManager.default.removeItem(atPath: home) }
+
+    private static func gitInit(_ path: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: gitForSmoke)
+        process.arguments = ["init", "-q", path]
+        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
+
+check("a persona's JSON lists its folders, and one without any lists none") {
+    let listed = Data(#"{"name":"galaxy-dev","directories":["~/projects/a","/work/b"]}"#.utf8)
+    let none = Data(#"{"name":"plain"}"#.utf8)
+    return ClaudeTrust.personaDirectories(personaJSON: listed) == ["~/projects/a", "/work/b"]
+        && ClaudeTrust.personaDirectories(personaJSON: none) == []
+        && ClaudeTrust.personaDirectories(personaJSON: Data("not json".utf8)) == nil
+        && ClaudeTrust.personaDirectories(personaJSON: Data(#"{"directories":[]}"#.utf8)) == nil
+}
+
+check("~ expands against the home it is given") {
+    ClaudeTrust.expand("~", home: "/h") == "/h"
+        && ClaudeTrust.expand("~/projects/a", home: "/h") == "/h/projects/a"
+        && ClaudeTrust.expand("/work/b", home: "/h") == "/work/b"
+}
+
+check("git finds a scratch repo's top level from a folder inside it, and none outside one") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    let top = ClaudeTrust.gitTopLevel(of: "\(fixture.home)/trusted-repo/sub", git: gitForSmoke)
+    return top.flatMap { realPathOf(URL(fileURLWithPath: $0)) } == "\(fixture.real)/trusted-repo"
+        && ClaudeTrust.gitTopLevel(of: "\(fixture.home)/loose", git: gitForSmoke) == nil
+}
+
+check("a trusted repo top level, and a folder inside that repo, are trusted") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide(["\(fixture.home)/trusted-repo"]) == .trusted
+        && fixture.decide(["\(fixture.home)/trusted-repo/sub"]) == .trusted
+}
+
+check("inside a repo, a trusted folder between the top level and the folder covers it") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide(["\(fixture.home)/mid-repo/mid/deep"]) == .trusted
+        && fixture.decide(["\(fixture.home)/mid-repo"]) == .untrusted(["\(fixture.real)/mid-repo"])
+}
+
+check("a repo inside a trusted parent is untrusted, named by its top level once") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    let nested = "\(fixture.real)/parent/nested-repo"
+    return try fixture.decide(["\(fixture.home)/parent/nested-repo"]) == .untrusted([nested])
+        && fixture.decide([
+            "\(fixture.home)/parent/nested-repo", "\(fixture.home)/parent/nested-repo/sub",
+        ]) == .untrusted([nested])
+}
+
+check("a plain folder under a trusted ancestor is trusted") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide(["\(fixture.home)/parent/plain"]) == .trusted
+        && fixture.decide(["\(fixture.home)/parent/plain/deeper"]) == .trusted
+}
+
+check("a plain folder no ancestor of which is trusted is untrusted, named as given") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide(["~/loose"]) == .untrusted(["\(fixture.home)/loose"])
+}
+
+check("~, /tmp and /private/tmp spellings decide alike") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide(["~/trusted-repo/sub", "~/parent/plain"]) == .trusted
+        && fixture.decide(["\(fixture.real)/trusted-repo/sub", "\(fixture.real)/parent/plain"])
+            == .trusted
+        && fixture.decide(["~/parent/nested-repo"])
+            == .untrusted(["\(fixture.real)/parent/nested-repo"])
+}
+
+check("every untrusted folder is named, and a missing folder is skipped") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide([
+        "~/trusted-repo", "~/loose", "~/parent/nested-repo", "~/absent",
+    ]) == .untrusted(["\(fixture.home)/loose", "\(fixture.real)/parent/nested-repo"])
+}
+
+check("a git that fails is taken as no repository") {
+    let fixture = try FolderFixture()
+    defer { fixture.remove() }
+    return try fixture.decide(["~/parent/nested-repo"], git: "/nonexistent/git") == .trusted
+        && fixture.decide(["~/loose"], git: "/nonexistent/git")
+            == .untrusted(["\(fixture.home)/loose"])
+}
+
+check("an unreadable config decides no folder") {
+    guard
+        case .unreadable = ClaudeTrust.decide(
+            folders: ["/tmp"], config: Data("{".utf8), home: "/h", git: gitForSmoke)
+    else { return false }
+    return ClaudeTrust.refusal(persona: "p", decision: .unreadable("could not parse"))?
+        .contains("cannot tell whether Claude Code trusts persona p's folders") == true
+}
+
+check("the folders refusal names each folder with what to do, once") {
+    let one = ClaudeTrust.refusal(persona: "galaxy-dev", decision: .untrusted(["/w/a"])) ?? ""
+    let two = ClaudeTrust.refusal(persona: "galaxy-dev", decision: .untrusted(["/w/a", "/w/b"])) ?? ""
+    return one == "persona galaxy-dev adds a folder Claude Code has not trusted, and a driven "
+        + "session cannot answer its prompt: open claude in /w/a once and accept"
+        && two.hasSuffix("open claude in /w/a once and accept; open claude in /w/b once and accept")
+        && two.contains("adds 2 folders")
+        && ClaudeTrust.refusal(persona: "galaxy-dev", decision: .trusted) == nil
+}
+
 // MARK: - Opening turn
 
 check("a persona's JSON says whether a fresh launch opens with a turn") {
