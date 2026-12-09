@@ -1,5 +1,10 @@
 # Shared by every tool's Makefile: `include ../build.mk`.
 
+# Crystal's shared default cache holds one spec binary for every checkout, so
+# two checkouts' specs at once can run, or delete, each other's. One per tool
+# per checkout; a cache set from outside still wins.
+export CRYSTAL_CACHE_DIR ?= $(CURDIR)/build/crystal-cache
+
 # The linker takes each binary's minimum macOS from this. Unset, it is the
 # building Mac's own version, and older Macs refuse to start the tool.
 export MACOSX_DEPLOYMENT_TARGET = 15.0
