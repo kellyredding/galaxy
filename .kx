@@ -1,0 +1,35 @@
+# Galaxy as a kx project: workspaces for building side by side, the landing
+# command, and the build output each workspace keeps for itself. No services.
+# A local .kx.local (gitignored) is merged over this file, per Mac.
+
+commands:
+  pull:
+    description: "Bring this workspace's branch up to date from origin (development, after a landing), and prune remote branches that are gone"
+    steps:
+      - "git pull --ff-only"
+      - "git remote prune origin"
+  land:
+    description: "Land this workspace's branch on canon's development and push it, rebasing and rerunning the checks up to 4 times if development moved; leaves the workspace on development"
+    steps:
+      - 'scripts/land --canon "$(command kx @canon)" --retry 4'
+
+workspace:
+  keep:
+    - GalaxyApp/build
+    - dist
+    - tools/agents/build
+    - tools/agents/lib
+    - tools/artifacts/build
+    - tools/artifacts/lib
+    - tools/diff/build
+    - tools/diff/lib
+    - tools/files/build
+    - tools/files/lib
+    - tools/galaxy/build
+    - tools/galaxy/lib
+    - tools/ledger/build
+    - tools/ledger/lib
+    - tools/statusline/build
+    - tools/statusline/lib
+    - tools/timeline/build
+    - tools/timeline/lib

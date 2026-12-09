@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+#
+# land: put this checkout's branch on the main checkout's development, push
+# it, and leave this checkout on development at the landed commit, up to
+# date, with the branch deleted.
+#
+# Several agents build in checkouts of their own and land into one main
+# checkout. Landings take turns (a lock in the main checkout's git
+# directory). make check, and make app-check when the branch touches
+# GalaxyApp/, run on the tree that lands, outside the lock; that tree is
+# audited again under the lock before anything moves, since a pushed leak
+# can't be taken back, and a merge commit is refused, so history stays linear.
+# A branch that development has moved past is sent back to rebase; with
+# --retry N, this script rebases, runs the checks again, and lands again
+# itself, up to N times.
+#
+#   scripts/land --canon <main checkout> [--retry N]
+#
+# Exit 0 landed; 1 refused, saying why (a failed check included); 2 usage;
+# 3 development moved: a rebase that conflicted (undone), the retries used up,
+# or development moved with no --retry. Rebase, and land again.
+# LAND_WAIT (seconds, default 600) bounds the wait for another landing.
+
+set -euo pipefail
+
+# This script's path, absolute, so the run under the lock finds it from the
+# checkout's root wherever it was started.
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+
+# Where the main checkout's development is fetched: a ref of this checkout's
+# own, so its development branch and FETCH_HEAD stay as they are.
+canon_ref=refs/land/canon-development
+
+land_usage() { echo "usage: scripts/land --canon <main checkout> [--retry N]" >&2; exit 2; }
+land_refuse() { echo "land: $*" >&2; exit 1; }
+land_fetch() { git fetch --quiet --no-write-fetch-head "$canon" "+development:$canon_ref"; }
+land_base() { git merge-base HEAD "$canon_ref"; }
+land_moved() { ! git merge-base --is-ancestor "$canon_ref" HEAD; }
+land_clean() { [ -z "$(git status --porcelain)" ]; }
+
+canon=""
+retry=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --canon) [ $# -ge 2 ] || land_usage; canon="$2"; shift 2 ;;
+    --retry)
+      [ $# -ge 2 ] || land_usage
+      case "$2" in '' | *[!0-9]*) land_usage ;; esac
+      retry="$2"
+      shift 2
+      ;;
+    *) land_usage ;;
+  esac
+done
+[ -n "$canon" ] || land_usage
+canon="$(cd "$canon" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)" ||
+  land_refuse "the main checkout isn't a git checkout"
+checkout="$(git rev-parse --show-toplevel 2>/dev/null)" ||
+  land_refuse "run it from inside the checkout to land"
+[ "$checkout" != "$canon" ] ||
+  land_refuse "run it from the checkout to land, not from the main checkout"
+cd "$checkout"
+
+branch="$(git symbolic-ref --quiet --short HEAD)" ||
+  land_refuse "this checkout is detached: switch to the branch to land"
+[ "$branch" != development ] ||
+  land_refuse "this checkout is on development: land from a feature branch"
+land_clean ||
+  land_refuse "this checkout has uncommitted or untracked changes: commit them first"
+
+# Check, then take turns: each try lands under a lock in the main checkout's
+# git directory. The checks and any rebase run between tries, outside the
+# lock, so no other landing waits behind them.
+if [ -z "${LAND_LOCKED:-}" ]; then
+  land_fetch
+  merge="$(git rev-list --merges --max-count=1 "$(land_base)..HEAD")"
+  [ -z "$merge" ] ||
+    land_refuse "this branch holds a merge commit ($(git log -1 --format='%h %s' "$merge")). History stays linear, so development is never merged into a branch: rebase onto it instead (git fetch $canon development && git rebase FETCH_HEAD, which drops the merge), and land again; nothing moved"
+
+  wait="${LAND_WAIT:-600}"
+  lock="$(git -C "$canon" rev-parse --absolute-git-dir)/land.lock"
+  tries=0
+  while :; do
+    if land_moved; then
+      if [ "$tries" -ge "$retry" ]; then
+        if [ "$retry" = 0 ]; then
+          echo "land: development has moved on. Rebase onto it, and land again:" >&2
+        else
+          echo "land: development moved again on each of $retry retries. Rebase onto it, and land again:" >&2
+        fi
+        echo "  git fetch $canon development && git rebase FETCH_HEAD" >&2
+        exit 3
+      fi
+      tries=$((tries + 1))
+      echo "land: development has moved on; rebasing onto it (retry $tries of $retry)" >&2
+      if ! git rebase --quiet "$canon_ref" >/dev/null 2>&1; then
+        git rebase --abort 2>/dev/null || true
+        {
+          echo "land: rebasing onto development conflicted, so it was undone. Rebase by hand, and land again:"
+          echo "  git fetch $canon development && git rebase FETCH_HEAD"
+        } >&2
+        exit 3
+      fi
+    fi
+
+    checks="check"
+    git diff --quiet "$(land_base)" HEAD -- GalaxyApp || checks="check app-check"
+    for target in $checks; do
+      echo "land: running make $target" >&2
+      make --no-print-directory "$target" </dev/null >&2 ||
+        land_refuse "make $target failed: fix it, commit, and land again; nothing moved"
+    done
+    land_clean ||
+      land_refuse "the checks left uncommitted or untracked changes: commit or remove them, and land again"
+
+    status=0
+    LAND_LOCKED=1 LAND_CHECKED="$(git rev-parse 'HEAD^{tree}')" \
+      /usr/bin/lockf -s -k -t 0 "$lock" "$self" --canon "$canon" || status=$?
+    if [ "$status" = 75 ]; then
+      echo "land: another landing is in progress; waiting up to ${wait} s" >&2
+      status=0
+      LAND_LOCKED=1 LAND_CHECKED="$(git rev-parse 'HEAD^{tree}')" \
+        /usr/bin/lockf -s -k -t "$wait" "$lock" "$self" --canon "$canon" || status=$?
+      [ "$status" != 75 ] || land_refuse "another landing held the lock for ${wait} s"
+    fi
+    [ "$status" = 3 ] || exit "$status"
+    land_fetch
+  done
+fi
+
+[ "$(git rev-parse 'HEAD^{tree}')" = "${LAND_CHECKED:-}" ] ||
+  land_refuse "this checkout changed after its checks ran; land again"
+[ "$(git -C "$canon" symbolic-ref --quiet --short HEAD || true)" = development ] ||
+  land_refuse "the main checkout ($canon) isn't on development"
+[ -z "$(git -C "$canon" status --porcelain)" ] ||
+  land_refuse "the main checkout ($canon) has uncommitted or untracked changes; landing would sweep them up"
+
+land_fetch
+if land_moved; then exit 3; fi
+
+# A fast-forward lands exactly this tree, so audit it before anything moves.
+make --no-print-directory audit </dev/null >&2 ||
+  land_refuse "the audit failed on what would land; nothing moved"
+
+sha="$(git rev-parse HEAD)"
+git -C "$canon" fetch --quiet "$checkout" "$branch"
+git -C "$canon" merge --quiet --ff-only FETCH_HEAD
+git -C "$canon" push --quiet origin development ||
+  land_refuse "landed on the main checkout's development, but the push failed; push it from there"
+
+# development moves to the landed commit while HEAD is already there, so no
+# file is touched and nothing rebuilds. One with commits of its own is left be.
+git fetch --quiet origin
+if git show-ref --verify --quiet refs/heads/development &&
+  ! git merge-base --is-ancestor development "$sha"; then
+  git switch --quiet --detach "$sha"
+  echo "land: left this checkout detached on the landed commit: its development has commits of its own" >&2
+else
+  git branch --quiet -f development "$sha"
+  git switch --quiet development
+  if git show-ref --verify --quiet refs/remotes/origin/development; then
+    git branch --quiet --set-upstream-to=origin/development development
+  fi
+fi
+git branch --quiet -d "$branch"
+echo "landed $(git log -1 --format='%h on development: %s' "$sha")"

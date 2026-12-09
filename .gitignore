@@ -16,4 +16,7 @@ GalaxyApp/GalaxyApp.xcodeproj/project.pbxproj
 # Release archives written by bin/package
 dist/
 
+# kx's per-Mac overlay of .kx
+.kx.local
+
 # Tool-specific ignores are in each tool's .gitignore
