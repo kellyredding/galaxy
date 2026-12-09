@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse check
+.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse smoke-release canary check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -85,6 +85,33 @@ smoke-mouse: generate
 	xcodebuild -scheme MouseSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/MouseSmoke
+
+# Every smoke check again, built as the installed app is: Release, so -O and
+# whole-module, for this Mac's chip. Every install runs it (bin/package), not
+# every landing.
+#
+# MEASURED (Swift 6.4.2, Xcode 27.2): an optimizer bug lost a value a Debug
+# build kept, and A+'s Debug-only smoke passed the code that crashed its
+# Release app at launch. Its own folder, so it never mixes with Debug's.
+SMOKE_RELEASE_DATA = $(DERIVED_DATA)/smoke-release
+SMOKE_RELEASE_PRODUCTS = $(SMOKE_RELEASE_DATA)/Build/Products/Release
+SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke MouseSmoke
+
+smoke-release: generate
+	set -e; for target in $(SMOKE_TARGETS); do \
+	  xcodebuild -scheme $$target -configuration Release -derivedDataPath $(SMOKE_RELEASE_DATA) \
+	    -destination 'platform=macOS' ONLY_ACTIVE_ARCH=YES build; \
+	done; \
+	for target in $(SMOKE_TARGETS); do \
+	  echo "== $$target (Release)"; \
+	  DYLD_FRAMEWORK_PATH="$(SMOKE_RELEASE_PRODUCTS)/PackageFrameworks" \
+	    ./$(SMOKE_RELEASE_PRODUCTS)/$$target; \
+	done
+	scripts/canary.sh $(DERIVED_DATA)/canary
+
+# Whether this Swift still miscompiles the shape Canary/main.swift holds.
+canary:
+	scripts/canary.sh $(DERIVED_DATA)/canary
 
 # The pre-commit gate: everything that can fail without launching the app.
 #

@@ -116,6 +116,12 @@ for t in "${TOOLS[@]}"; do
   run_logged "build-$t" make -C "tools/$t" build
 done
 
+# Debug-built smoke checks can pass code the optimizer then breaks, so every
+# install first runs them as the app ships, before the slow build and signing.
+say "Running the smoke checks built as the app ships (Release)"
+run_logged "smoke-release" make -C GalaxyApp smoke-release
+sed -n '/^canary:/,$p' "$logdir/smoke-release.log" | sed 's/^/  /' >&2
+
 say "Building Galaxy.app (Release)"
 run_logged "build-app" make -C GalaxyApp release
 app_product="GalaxyApp/build/Build/Products/Release/Galaxy.app"
