@@ -34,6 +34,20 @@ occurred_at}` and nothing else: read the details with `galaxy session read`.
 Each subscriber gets a bounded buffer and is dropped, never waited on, when it
 falls behind, and Galaxy holds 32 watch subscribers in all (`WatchBackpressure`).
 
+A subscriber can follow the whole sidebar instead of one session
+(`galaxy session watch sidebar`): every marker change and session move, live
+only, each line with `"session_id":"sidebar"` and its facts in `detail`, since
+markers have no timeline to read them from.
+
+## Arranging the sidebar
+
+`galaxy session layout`, `galaxy session move` and `galaxy marker` let any
+agent read and arrange the sidebar; their help is the reference. An item the
+caller made or drives changes with its token. Anything else, another agent's or
+the user's, is refused with `error_type` `not_yours` (exit 4) until it is run
+again with `--force`, which the refusal says to use only after asking. The
+rules are Foundation-only (`Models/Sidebar/`) and checked by `SidebarSmoke`.
+
 ## The opening turn holds the inbox
 
 A session's inbox holds everything until its opening turn ends, for every

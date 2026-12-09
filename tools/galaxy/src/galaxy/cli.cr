@@ -5,7 +5,7 @@ require "uri"
 module Galaxy
   class CLI
     # Galaxy's own commands — checked before delegation
-    GALAXY_COMMANDS = %w[help version update doctor config backups session]
+    GALAXY_COMMANDS = %w[help version update doctor config backups session marker]
 
     def self.run(args : Array(String))
       # Ahead of the option parser, which would reject `--local` as an unknown
@@ -19,6 +19,10 @@ module Galaxy
       # does not know.
       if args.first? == "session"
         SessionCLI.run(args[1..])
+        return
+      end
+      if args.first? == "marker"
+        SidebarCLI.marker(args[1..])
         return
       end
 
@@ -317,6 +321,7 @@ module Galaxy
         Run 'claude-persona help' for the full reference.
 
         galaxy session                  Drive sessions from another program
+        galaxy marker                   Arrange the sidebar's markers
         galaxy config                   Manage Galaxy configuration
         galaxy backups                  Manage backups
         galaxy update                   Update Galaxy (--local: your checkout)
@@ -335,6 +340,7 @@ module Galaxy
         galaxy --resume <id>            Resume a session
 
         galaxy session                  Drive sessions from another program
+        galaxy marker                   Arrange the sidebar's markers
         galaxy config                   Manage Galaxy configuration
         galaxy backups                  Manage backups
         galaxy update                   Update Galaxy (--local: your checkout)

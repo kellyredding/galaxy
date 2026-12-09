@@ -12,8 +12,10 @@ module Galaxy
   #   {"v":1,"event":"session.<op>","ledger_session_id":0,
   #    "session_identifiers":[],"ts":<unix>,"detail_data":{...}}
   # Every reply is a JSON object: {"ok":true,...} or {"ok":false,"error":"…"}.
-  #   session.create  {directory, persona?, name?, owner}
-  #                   -> {ok, id, token, name, owner}
+  #   session.create  {directory, persona?, name?, owner, placement?}
+  #                   -> {ok, id, token, name, owner, marker_id?}
+  #       placement {"under": "<marker id>"} files it there (sidebar_cli.cr
+  #       holds the sidebar's own requests: layout, move and markers).
   #   session.lock    {id, token}               -> {ok, id, locked:true}
   #   session.release {id, token}               -> {ok, id, locked:false}
   #   session.send    {id, token, input}        -> {ok, id, input_id, duplicate}
@@ -77,10 +79,19 @@ module Galaxy
   #   so dropping is always safe.
   module SessionCLI
     class Failure < Exception
+      getter exit_code : Int32
+
+      def initialize(message : String, @exit_code : Int32 = 1)
+        super(message)
+      end
     end
 
     EXIT_TIMEOUT   = 2
     EXIT_DISMISSED = 3
+    # Refusals a program acts on, by the reply's error_type.
+    EXIT_NOT_YOURS = 4
+    EXIT_BUSY      = 5
+    ERROR_EXITS    = {"not_yours" => EXIT_NOT_YOURS, "sidebar_busy" => EXIT_BUSY}
 
     FULL_ID      = /\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\z/
     MIN_SHORT_ID = 6
@@ -111,6 +122,8 @@ module Galaxy
       when "status"                    then cmd_status(rest)
       when "whoami"                    then cmd_whoami(rest)
       when "list"                      then cmd_list(rest)
+      when "layout"                    then SidebarCLI.layout(rest)
+      when "move"                      then SidebarCLI.session_move(rest)
       when "read"                      then cmd_read(rest)
       when "wait"                      then cmd_watch(rest, stop_on_first: true)
       when "watch"                     then cmd_watch(rest, stop_on_first: false)
@@ -119,7 +132,7 @@ module Galaxy
       end
     rescue ex : Failure
       STDERR.puts "Error: #{ex.message}"
-      exit(1)
+      exit(ex.exit_code)
     end
 
     # --- commands ---
@@ -131,11 +144,13 @@ module Galaxy
       owner : String? = nil
       wait = true
       timeout : Time::Span? = nil
+      under : String? = nil
       parse(args, "new") do |p|
         p.on("--dir=DIR", "Working directory (default: current)") { |v| dir = v }
         p.on("--persona=NAME", "claude-persona persona") { |v| persona = v }
         p.on("--name=NAME", "Session name shown in Galaxy") { |v| name = v }
         p.on("--as=OWNER", "Owner name (required)") { |v| owner = v }
+        p.on("--under=MARKER", "File it at the end of this marker's section") { |v| under = v }
         p.on("--no-wait", "Answer at once, without waiting for the session to take input") { wait = false }
         p.on("--timeout=SECONDS", "Stop waiting after this long (exit #{EXIT_TIMEOUT})") { |v| timeout = seconds(v) }
       end
@@ -151,6 +166,10 @@ module Galaxy
       detail = {"directory" => JSON::Any.new(directory), "owner" => JSON::Any.new(owner_name)}
       persona.try { |v| detail["persona"] = JSON::Any.new(v) }
       name.try { |v| detail["name"] = JSON::Any.new(v) }
+      if marker = under
+        marker_id = SidebarCLI::Resolver.new.id(marker, "marker", "--under")
+        detail["placement"] = JSON::Any.new({"under" => JSON::Any.new(marker_id)})
+      end
       reply = request("session.create", detail)
       return print_reply(reply) unless wait
       # A new session has no earlier rows, so everything it records counts.
@@ -304,9 +323,13 @@ module Galaxy
           end
         end
       end
-      id = resolve_id(positional.first? || fail("#{name} needs a session id"))
-
-      client = watch_client(id, STDOUT, EventFilter.new(events), stop_on_first, timeout)
+      raw = positional.first? || fail("#{name} needs a session id")
+      client = if raw == SIDEBAR
+                 fail("--after doesn't apply to the sidebar, which has no timeline") if after
+                 sidebar_watch_client(STDOUT, EventFilter.new(events), stop_on_first, timeout)
+               else
+                 watch_client(resolve_id(raw), STDOUT, EventFilter.new(events), stop_on_first, timeout)
+               end
       case client.run(after)
       in WatchClient::Outcome::Matched      then exit(0)
       in WatchClient::Outcome::OutputClosed then exit(0)
@@ -404,7 +427,27 @@ module Galaxy
       )
     end
 
+    # Follows every sidebar change: live only, since nothing records a
+    # marker's history to fill a gap from.
+    private def self.sidebar_watch_client(
+      output : IO,
+      filter : EventFilter,
+      stop_on_first : Bool,
+      timeout : Time::Span?,
+    ) : WatchClient
+      WatchClient.new(
+        SIDEBAR, output, filter,
+        ->(_cursor : Int64) { ([] of WatchLine).as(Array(WatchLine)?) },
+        -> { nil.as(Int64?) },
+        stop_on_first: stop_on_first,
+        deadline: timeout.try { |t| Time.monotonic + t },
+      )
+    end
+
     # --- plumbing ---
+
+    # `watch sidebar` and `wait sidebar` follow the sidebar instead of a session.
+    SIDEBAR = "sidebar"
 
     private def self.seconds(value : String) : Time::Span
       s = value.to_f?
@@ -412,7 +455,7 @@ module Galaxy
       s.seconds
     end
 
-    private def self.request(event : String, detail : Hash(String, JSON::Any)) : JSON::Any
+    def self.request(event : String, detail : Hash(String, JSON::Any)) : JSON::Any
       reply = begin
         SocketClient.request(event, detail)
       rescue SocketClient::NotRunning
@@ -424,13 +467,14 @@ module Galaxy
         fail("Galaxy did not answer #{event}: this Galaxy may not support driven sessions")
       end
       unless reply["ok"]?.try(&.as_bool?)
-        fail(reply["error"]?.try(&.as_s?) || "Galaxy refused #{event}")
+        code = reply["error_type"]?.try(&.as_s?).try { |t| ERROR_EXITS[t]? } || 1
+        raise Failure.new(reply["error"]?.try(&.as_s?) || "Galaxy refused #{event}", code)
       end
       reply
     end
 
     # The reply minus its ok flag: what a driver acts on.
-    private def self.print_reply(reply : JSON::Any, extra = {} of String => JSON::Any)
+    def self.print_reply(reply : JSON::Any, extra = {} of String => JSON::Any)
       fields = reply.as_h.reject { |k, _| k == "ok" }.merge(extra)
       puts fields.to_json
     end
@@ -496,20 +540,21 @@ module Galaxy
       resolve_id(positional.first? || fail("#{name} needs a session id"))
     end
 
-    private def self.parse(
+    def self.parse(
       args : Array(String),
       name : String,
       positional : Array(String) = [] of String,
+      command : String = "session",
       &block : OptionParser ->
     )
       parser = OptionParser.new do |p|
-        p.banner = "Usage: galaxy session #{name} [options]"
+        p.banner = "Usage: galaxy #{command} #{name} [options]"
         block.call(p)
         p.on("-h", "--help", "Show this help") do
           puts p
           exit(0)
         end
-        p.invalid_option { |flag| fail("unknown flag '#{flag}' for session #{name}") }
+        p.invalid_option { |flag| fail("unknown flag '#{flag}' for #{command} #{name}") }
         p.missing_option { |flag| fail("#{flag} needs a value") }
         p.unknown_args { |before, after| positional.concat(before).concat(after) }
       end
@@ -522,7 +567,7 @@ module Galaxy
       id
     end
 
-    private def self.fail(message : String) : NoReturn
+    def self.fail(message : String) : NoReturn
       raise Failure.new(message)
     end
 
@@ -530,9 +575,11 @@ module Galaxy
       <<-HELP
       galaxy session - Drive Galaxy sessions from another program
 
+      #{SidebarCLI::GUIDANCE}
+
       USAGE:
         galaxy session new --as OWNER [--dir DIR] [--persona NAME] [--name NAME]
-                               [--no-wait] [--timeout SECONDS]
+                               [--under MARKER] [--no-wait] [--timeout SECONDS]
         galaxy session send    <id> --token T <file.json>
         galaxy session discard <id> --token T --input INPUT_ID
         galaxy session lock    <id> --token T
@@ -546,9 +593,13 @@ module Galaxy
         galaxy session status  <id>
         galaxy session whoami
         galaxy session list    [--owner NAME] [--include-dismissed]
+        galaxy session layout  [--as NAME] [--json]
+        galaxy session move    <id> (--under MARKER [--first|--last] | --after ITEM | --first | --last)
+                               [--token T] [--force] [--as NAME]
         galaxy session read    <id> [--after EVENT_ID] [--limit N]
         galaxy session wait    <id> [--after EVENT_ID] [--events TYPES] [--timeout SECONDS]
         galaxy session watch   <id> [--after EVENT_ID] [--events TYPES]
+        galaxy session watch   sidebar [--events TYPES]
 
       A session made by `new` is driven: it is locked to its owner from the
       start, launches in vibe mode with no permission prompts, question UI or
@@ -649,6 +700,43 @@ module Galaxy
         his own renames keep working too. Answers {"id","name"}; recorded as
         session:renamed with {"name","previous_name","initiated_by":"driver"}.
 
+      THE SIDEBAR:
+        layout prints the sidebar in order: each marker, then the sessions
+        under it, with ids, owners and makers (Kelly's when there is none).
+        --as NAME marks the items NAME owns as yours; it's a hint, and only a
+        token decides. --json prints
+          {"items":[{"kind":"marker","id","name","emoji","created_by","yours"},
+                    {"kind":"session","id","name","owner","marker_id","yours"}]}
+        with created_by, owner and marker_id null for Kelly's, Kelly's and
+        above every marker. Markers themselves: galaxy marker --help.
+
+        move puts one session somewhere else, in one step: --under MARKER at
+        the end of its section (or straight below it with --first), --after
+        ITEM straight after a session or marker, or --first/--last alone at
+        the top or bottom of the sidebar. Your own driven session moves with
+        its token (--token or GALAXY_SESSION_TOKEN), lock or no lock. Any
+        other session, another agent's or Kelly's, is refused with exit #{EXIT_NOT_YOURS}:
+          Error: session "notes" (1A2B3C4D, Kelly's) isn't yours: ask Kelly first, then run it again with --force
+        Ask Kelly. Once he says yes, run it again with --force; --as NAME puts
+        your name on the record. It answers
+          {"id","moved","index","marker_id","after_id","forced"}
+        moved false when it was already there. <id>, MARKER and ITEM are ids
+        from layout, or a unique head or tail of one.
+
+        new --under MARKER files the new session at the end of that marker's
+        section as it's made, and adds "marker_id" to the reply.
+
+        Every move, an agent's or Kelly's drag (recorded once, where it
+        ended), is session:moved in the session's timeline, with
+        {"session_id","name","owner","marker_id","previous_marker_id",
+         "after_id","index","previous_index","initiated_by","forced","by"}.
+        initiated_by is "driver" or "user"; by is the name the change is
+        recorded under, null for Kelly's. watch sidebar prints every sidebar
+        change, session moves and marker changes alike, live only, each line
+        with "session_id":"sidebar" and its facts in "detail". While Kelly is
+        dragging in the sidebar a change waits up to 2s, then exits #{EXIT_BUSY}; try
+        again in a moment.
+
       WHOAMI:
         whoami prints the Galaxy session the command runs inside, driven or
         not, in the same JSON as status: its id, name and the rest. It looks
@@ -679,8 +767,9 @@ module Galaxy
         timeline cannot. Treat each notification as the signal to read.
 
       OUTPUT:
-        Every command prints JSON. Errors go to stderr as "Error: ..." with
-        exit status 1.
+        Every command prints JSON, except layout without --json. Errors go to
+        stderr as "Error: ..." with exit status 1; #{EXIT_NOT_YOURS} when --force is needed,
+        #{EXIT_BUSY} when Kelly is mid-drag in the sidebar.
       HELP
     end
   end
