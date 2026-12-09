@@ -57,6 +57,19 @@ enum WatchSubscribeRequest {
         else { return nil }
         return id
     }
+
+    /// `{"v":1,"subscribe":"sidebar"}` follows the whole sidebar instead of
+    /// one session: every marker change and every session move. Its lines
+    /// carry `"session_id":"sidebar"`, echoing the subscription as a
+    /// session's lines echo its id, and their facts in `detail`.
+    static let sidebar = "sidebar"
+
+    static func subscribesToSidebar(_ line: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            return false
+        }
+        return object["subscribe"] as? String == sidebar
+    }
 }
 
 /// Bounds what one subscriber may have outstanding, so a reader that stops

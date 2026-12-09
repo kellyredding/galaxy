@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse smoke-release canary lint-log test-scripts metal-toolchain check
+.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-release canary lint-log test-scripts metal-toolchain check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -50,7 +50,7 @@ release: metal-toolchain generate validate-js
 
 # Sandboxed smoke checks: build the standalone tools and run them. No app
 # launch — each runs as its own process.
-smoke: smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-mouse
+smoke: smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse
 
 # The ⌘/ catalog and its availability gates. Links Galactic so the concept
 # searches run through the real matcher and the real glyph table, which is why
@@ -87,6 +87,12 @@ smoke-driven: generate
 	xcodebuild -scheme LockSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/LockSmoke
 
+# The sidebar's rules for programs: moves, markers, refusals and events.
+# Foundation and CryptoKit only, so it needs no framework path to run.
+smoke-sidebar: generate
+	xcodebuild -scheme SidebarSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	./$(DERIVED_DATA)/Build/Products/Debug/SidebarSmoke
+
 # Which views take the first click on a window that isn't key. Links Galactic
 # for its web views, so like the keystrokes it needs the framework path.
 smoke-mouse: generate
@@ -103,7 +109,7 @@ smoke-mouse: generate
 # Release app at launch. Its own folder, so it never mixes with Debug's.
 SMOKE_RELEASE_DATA = $(DERIVED_DATA)/smoke-release
 SMOKE_RELEASE_PRODUCTS = $(SMOKE_RELEASE_DATA)/Build/Products/Release
-SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke MouseSmoke
+SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke
 
 smoke-release: generate
 	set -e; for target in $(SMOKE_TARGETS); do \

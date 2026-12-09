@@ -16,11 +16,15 @@ final class DrivenSessionService {
 
     // MARK: - Creating
 
+    /// `placement`, when given, files the session in the sidebar as it is
+    /// made (`session new --under`); checked first, so a bad one makes
+    /// nothing.
     func create(
         directory: String,
         persona: String?,
         name: String?,
-        owner: String
+        owner: String,
+        placement rawPlacement: Any? = nil
     ) -> DrivenReply {
         let owner = owner.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !owner.isEmpty else { return .failure(.init(message: "an owner is required")) }
@@ -48,6 +52,12 @@ final class DrivenSessionService {
             }
         }
 
+        let placement: SidebarPlacement?
+        switch SidebarRequest.newSessionPlacement(rawPlacement, rows: manager.sidebarEntries()) {
+        case .success(let value): placement = value
+        case .failure(let failure): return .failure(failure)
+        }
+
         let driven = DrivenState.issue(owner: owner)
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let session = manager.createSession(
@@ -59,12 +69,24 @@ final class DrivenSessionService {
             activate: false
         )
         GalaxyLog.events("driven session \(session.sessionRef) created for \(owner)")
-        return .success([
+        var reply: [String: Any] = [
             "id": session.id.uuidString,
             "token": driven.token,
             "name": session.sidebarTitle,
             "owner": owner,
-        ])
+        ]
+        if let placement {
+            let rows = manager.sidebarEntries()
+            let filed = SidebarLayout.moving(session.id, to: placement, in: rows).flatMap { after in
+                manager.applySidebar(SidebarChange(rows: after, events: [], reply: [:]))
+            }
+            if case .failure(let failure) = filed {
+                GalaxyLog.events("driven session \(session.sessionRef) left at the bottom: \(failure.message)")
+            }
+            reply["marker_id"] = SidebarPlanner.nullable(
+                SidebarLayout.section(of: session.id, in: manager.sidebarEntries())?.uuidString)
+        }
+        return .success(reply)
     }
 
     // MARK: - The lock
@@ -358,6 +380,9 @@ final class DrivenSessionService {
 
     /// One `galaxy session` request, answered in the shape the CLI reads.
     func answer(event: String, detail: [String: Any]) async -> DrivenReply {
+        if event.hasPrefix("sidebar.") {
+            return await SidebarService.shared.answer(event: event, detail: detail)
+        }
         let id = detail["id"] as? String ?? ""
         let token = detail["token"] as? String ?? ""
         switch event {
@@ -367,11 +392,16 @@ final class DrivenSessionService {
             else {
                 return .failure(.init(message: "create needs a directory and an owner"))
             }
+            if detail["placement"] != nil {
+                let gate = SidebarService.shared.dragGate
+                guard await gate.waitUntilIdle() else { return .failure(SidebarDragGate.refusal) }
+            }
             return create(
                 directory: directory,
                 persona: detail["persona"] as? String,
                 name: detail["name"] as? String,
-                owner: owner)
+                owner: owner,
+                placement: detail["placement"])
         case "session.lock": return lock(id: id, token: token)
         case "session.release": return release(id: id, token: token)
         case "session.send": return await send(id: id, token: token, input: detail["input"])

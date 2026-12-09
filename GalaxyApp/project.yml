@@ -188,6 +188,29 @@ targets:
       base:
         SWIFT_VERSION: "5.10"
 
+  # The sidebar's rules for programs, on the same bargain as ListSmoke:
+  # `Models/Sidebar/` stays Foundation-only (CryptoKit for a marker token's
+  # digest), so every move, refusal, fall-through and recorded event is decided
+  # and checked without SessionManager or a window. Named to sort after
+  # GalaxyApp, as LockSmoke is.
+  SidebarSmoke:
+    type: tool
+    platform: macOS
+    sources:
+      - GalaxyApp/Models/Sidebar/SidebarLayout.swift
+      - GalaxyApp/Models/Sidebar/SidebarAuthority.swift
+      - GalaxyApp/Models/Sidebar/SidebarPlanner.swift
+      - GalaxyApp/Models/Sidebar/SidebarRequest.swift
+      - GalaxyApp/Models/Sidebar/SidebarDragGate.swift
+      - GalaxyApp/Models/Sidebar/PersistedSessionMarker.swift
+      - GalaxyApp/Models/Driven/DrivenReply.swift
+      - GalaxyApp/Models/Driven/DrivenState.swift
+      - GalaxyApp/Models/Driven/WatchLine.swift
+      - SidebarSmoke
+    settings:
+      base:
+        SWIFT_VERSION: "5.10"
+
   # Click-through: asks the views the question AppKit asks a window that isn't
   # key, and fails when a class Galaxy's windows hold is left saying no. Links
   # Galactic for the reader's and the scrollback's web views, which is why its

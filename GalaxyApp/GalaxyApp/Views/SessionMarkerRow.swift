@@ -340,10 +340,8 @@ struct SessionMarkerRow: View {
     /// just lines if emoji is also empty); empty emoji → marker
     /// renders without a leading glyph.
     private func commitEdit() {
-        marker.name = editingNameText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        marker.emoji = editingEmoji
-        SessionPersistence.shared.markDirty()
+        SessionManager.shared.renameMarker(
+            markerId: marker.id, name: editingNameText, emoji: editingEmoji)
         isEditing = false
         isPickerShowing = false
     }

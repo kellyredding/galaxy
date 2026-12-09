@@ -19,7 +19,8 @@ class SessionManager: ObservableObject {
     /// Most existing call sites read `sessions` (computed below) and
     /// don't need to change. Mutations must go through dedicated
     /// helpers (`appendSession`, `removeSessionItem`, `swapItems`,
-    /// `createMarker`, `removeMarker`) so persistence stays in sync.
+    /// `createMarker`, `removeMarker`, `applySidebar`) so persistence stays
+    /// in sync.
     @Published var sidebarItems: [SidebarItem] = []
 
     /// Read-only ordered list of sessions, derived from
@@ -1981,33 +1982,98 @@ class SessionManager: ObservableObject {
         SessionPersistence.shared.markDirty()
     }
 
+    // MARK: - Sidebar changes
+
+    /// The sidebar as `SidebarPlanner` decides against it.
+    func sidebarEntries() -> [SidebarEntry] {
+        sidebarItems.map { item in
+            switch item {
+            case .session(let s):
+                return .session(
+                    s.id, name: s.sidebarTitle, owner: s.driven?.owner, token: s.driven?.token)
+            case .marker(let m):
+                return m.toPersistedState().entry
+            }
+        }
+    }
+
+    /// Puts the sidebar in the decided order in one assignment, saves once,
+    /// and records the change. Refused rather than applied when the change
+    /// would drop or invent a session: it was decided against a sidebar that
+    /// has since changed, and applying it would lose a session.
+    func applySidebar(_ change: SidebarChange) -> Result<Void, DrivenFailure> {
+        let current = Dictionary(sidebarItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let decided = Set(change.rows.filter { $0.kind == .session }.map(\.id))
+        guard decided == Set(sessions.map(\.id)) else {
+            return .failure(.init(message: "the sidebar changed while this was decided; try again"))
+        }
+        sidebarItems = change.rows.map { row in
+            if let item = current[row.id] {
+                if case .marker(let marker) = item {
+                    if marker.name != row.name { marker.name = row.name }
+                    if marker.emoji != row.emoji { marker.emoji = row.emoji }
+                }
+                return item
+            }
+            var digest: String?
+            if case .digest(let value) = row.key { digest = value }
+            return .marker(
+                SessionMarker(
+                    id: row.id, name: row.name, emoji: row.emoji,
+                    createdBy: row.owner, tokenDigest: digest))
+        }
+        SessionPersistence.shared.markDirty()
+        recordSidebar(change.events)
+        return .success(())
+    }
+
+    /// Every change reaches the sidebar's watchers; a session's move also
+    /// gets a row in its own timeline, which its watchers then hear of.
+    func recordSidebar(_ events: [SidebarEvent]) {
+        for event in events {
+            DrivenWatch.publishSidebar(event.type, detail: event.detail)
+            guard let sessionID = event.sessionID,
+                let session = sessions.first(where: { $0.id == sessionID })
+            else { continue }
+            let detail = event.detail
+            session.whenLedgerSessionKnown { ledgerSessionId in
+                TimelineService.record(
+                    ledgerSessionId: ledgerSessionId,
+                    eventType: event.type,
+                    source: "galaxy-app/sidebar",
+                    detailData: detail
+                )
+            }
+        }
+    }
+
     // MARK: - Marker CRUD
 
     /// Append a new marker to the bottom of the sidebar.
     /// Empty names and empty emojis are both allowed; an empty
     /// marker (no name, no emoji) renders as just the flanking
     /// horizontal lines.
-    @discardableResult
-    func createMarker(
-        name: String, emoji: String = ""
-    ) -> SessionMarker {
-        let trimmed = name.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        let marker = SessionMarker(name: trimmed, emoji: emoji)
-        sidebarItems.append(.marker(marker))
-        SessionPersistence.shared.markDirty()
-        return marker
+    func createMarker(name: String, emoji: String = "") {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let change = SidebarPlanner.createMarker(
+            name: trimmed, emoji: emoji, at: .last, by: .user, createdBy: nil, token: nil,
+            in: sidebarEntries())
+        if case .success(let change) = change { _ = applySidebar(change) }
+    }
+
+    /// Kelly's edit in the window: name and emoji together.
+    func renameMarker(markerId: UUID, name: String, emoji: String) {
+        let change = SidebarPlanner.renameMarker(
+            markerId, name: name.trimmingCharacters(in: .whitespacesAndNewlines), emoji: emoji,
+            by: .user, in: sidebarEntries())
+        if case .success(let change) = change { _ = applySidebar(change) }
     }
 
     /// Remove a marker from the sidebar. Idempotent — no-ops if
     /// the id is not found (e.g., double-click on the X).
     func removeMarker(markerId: UUID) {
-        guard let idx = sidebarItems.firstIndex(where: {
-            $0.marker?.id == markerId
-        }) else { return }
-        sidebarItems.remove(at: idx)
-        SessionPersistence.shared.markDirty()
+        let change = SidebarPlanner.removeMarker(markerId, by: .user, in: sidebarEntries())
+        if case .success(let change) = change { _ = applySidebar(change) }
     }
 
     /// Present a confirmation dialog and remove the marker if

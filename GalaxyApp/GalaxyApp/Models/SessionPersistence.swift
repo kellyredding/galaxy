@@ -12,7 +12,7 @@ import Foundation
 /// failure by returning nil for the *whole file*, so the cost is not the new
 /// field defaulting: it is every session and every marker gone, with one line
 /// in the log. The tolerant decoder on `PersistedSidebarState` below and the
-/// `decodeIfPresent` note on `PersistedSessionMarker` above are the same rule
+/// `decodeIfPresent` note on `PersistedSessionMarker` are the same rule
 /// arrived at twice.
 struct PersistedSession: Codable {
     // Identity (unrecoverable without persistence)
@@ -72,19 +72,6 @@ struct PersistedSession: Codable {
 struct PersistedClosedSession: Codable {
     let session: PersistedSession
     let closedAt: Date
-}
-
-/// Codable representation of a session marker for disk persistence.
-/// Lightweight — markers are pure metadata. `emoji` is optional for
-/// backward compatibility with v3 files written before the emoji
-/// feature shipped; old marker entries decode with `emoji = nil`
-/// and resolve to empty string in the in-memory model. New writes
-/// always include the field. No schema version bump needed —
-/// `decodeIfPresent` is the migration.
-struct PersistedSessionMarker: Codable {
-    let id: UUID
-    let name: String
-    let emoji: String?
 }
 
 /// One element of the sidebar's ordered list. The `kind`

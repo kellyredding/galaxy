@@ -19,6 +19,14 @@ enum DrivenWatch {
     static func finish(_ event: String, sessionID: UUID, detail: [String: String]) {
         finisher?(event, sessionID, detail)
     }
+
+    /// Set alongside `publisher`: hands one sidebar change to the sidebar's
+    /// subscribers.
+    static var sidebarPublisher: ((_ event: String, _ detail: [String: Any]) -> Void)?
+
+    static func publishSidebar(_ event: String, detail: [String: Any]) {
+        sidebarPublisher?(event, detail)
+    }
 }
 
 /// Streams a session's events to whoever subscribes, on galaxy-watch.sock.
@@ -47,6 +55,7 @@ final class WatchSocketListener {
         /// every line, and the session it names.
         var requestedID: String?
         var sessionID: UUID?
+        var followsSidebar = false
         var backpressure = WatchBackpressure()
 
         init(connection: NWConnection) { self.connection = connection }
@@ -159,6 +168,20 @@ final class WatchSocketListener {
         }
     }
 
+    /// Hands one sidebar change to the sidebar's subscribers. Encoded here,
+    /// on the main queue, so only bytes cross to `queue`.
+    func publishSidebar(event: String, ts: Int64, detail: [String: Any]) {
+        let line = WatchLine.encode(
+            event: event, ref: nil, ts: ts, sessionID: WatchSubscribeRequest.sidebar, detail: detail)
+        guard !line.isEmpty else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            for subscriber in self.subscribers.values where subscriber.followsSidebar {
+                self.send(line, to: subscriber)
+            }
+        }
+    }
+
     /// Sends a session's last event to its subscribers, then hangs up on
     /// them: nothing more will come for a session that left the sidebar.
     func finish(event: String, ts: Int64, sessionID: UUID, detail: [String: String]) {
@@ -238,6 +261,12 @@ final class WatchSocketListener {
             return
         }
         let line = subscriber.handshake[..<newline]
+        if WatchSubscribeRequest.subscribesToSidebar(Data(line)) {
+            subscriber.requestedID = WatchSubscribeRequest.sidebar
+            subscriber.followsSidebar = true
+            send(WatchLine.subscribed(WatchSubscribeRequest.sidebar), to: subscriber)
+            return
+        }
         guard let requestedID = WatchSubscribeRequest.sessionID(from: Data(line)),
             let sessionID = UUID(uuidString: requestedID)
         else {

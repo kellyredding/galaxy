@@ -38,6 +38,16 @@ class SessionDragCoordinator: ObservableObject {
     /// Called when preview crosses 50% threshold and a swap is needed
     var onSwapNeeded: ((Int, Int) -> Void)?
 
+    /// Called as a drag begins, and as it ends with the dragged item's id, so
+    /// the net move is recorded once and a program's move waits it out.
+    var onDragBegan: (() -> Void)?
+    var onDragEnded: ((UUID?) -> Void)?
+
+    /// The item's index in the sidebar now. A row's own index can trail a
+    /// move a program just made, and a drag started from a stale one would
+    /// swap the wrong rows.
+    var currentIndex: ((UUID) -> Int?)?
+
     // MARK: - Auto-scroll support
 
     /// Sidebar visible bounds in screen coordinates (set by ExpandedSessionSidebar)
@@ -58,7 +68,9 @@ class SessionDragCoordinator: ObservableObject {
     /// Current auto-scroll direction: -1 = up, 0 = none, +1 = down
     private var autoScrollDirection: Int = 0
 
-    func startDrag(itemId: UUID, index: Int, startY: CGFloat) {
+    func startDrag(itemId: UUID, index rowIndex: Int, startY: CGFloat) {
+        let index = currentIndex?(itemId) ?? rowIndex
+        onDragBegan?()
         isDragging = true
         draggedItemId = itemId
         dragStartY = startY
@@ -195,6 +207,8 @@ class SessionDragCoordinator: ObservableObject {
     }
 
     func endDrag() {
+        let draggedId = draggedItemId
+        defer { onDragEnded?(draggedId) }
         isDragging = false
         draggedItemId = nil
         previewPosition.offsetY = 0

@@ -100,6 +100,15 @@ struct ExpandedSessionSidebar: View {
             dragCoordinator.onSwapNeeded = { fromIndex, toIndex in
                 sessionManager.swapItems(fromIndex, toIndex)
             }
+            dragCoordinator.currentIndex = { id in
+                sessionManager.sidebarItems.firstIndex { $0.id == id }
+            }
+            dragCoordinator.onDragBegan = {
+                MainActor.assumeIsolated { SidebarService.shared.dragBegan() }
+            }
+            dragCoordinator.onDragEnded = { id in
+                MainActor.assumeIsolated { SidebarService.shared.dragEnded(itemID: id) }
+            }
 
             // Initial git status fetch on appear
             if !sessionManager.sessions.isEmpty {

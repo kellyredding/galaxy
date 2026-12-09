@@ -6,10 +6,14 @@ struct DrivenFailure: Error, Equatable {
     /// Set when a resume is refused because another process holds the
     /// conversation, so the driver can decide whether to stop it.
     var holderPid: Int32?
+    /// A stable name for a refusal a program may act on, sent as
+    /// `error_type`; the message is for people and may be reworded.
+    var errorType: String?
 
-    init(message: String, holderPid: Int32? = nil) {
+    init(message: String, holderPid: Int32? = nil, errorType: String? = nil) {
         self.message = message
         self.holderPid = holderPid
+        self.errorType = errorType
     }
 }
 
@@ -25,6 +29,8 @@ enum DrivenReplyCoding {
         "session.clear", "session.resume", "session.stop", "session.dismiss",
         "session.restore", "session.rename", "session.status", "session.list",
         "session.whoami", "session.discard",
+        "sidebar.layout", "sidebar.session.move", "sidebar.marker.create",
+        "sidebar.marker.rename", "sidebar.marker.move", "sidebar.marker.remove",
     ]
 
     static func encode(_ reply: DrivenReply) -> Data {
@@ -36,6 +42,7 @@ enum DrivenReplyCoding {
         case .failure(let failure):
             object = ["ok": false, "error": failure.message]
             if let pid = failure.holderPid { object["holder_pid"] = Int(pid) }
+            if let type = failure.errorType { object["error_type"] = type }
         }
         guard JSONSerialization.isValidJSONObject(object),
             let data = try? JSONSerialization.data(

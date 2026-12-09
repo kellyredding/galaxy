@@ -185,6 +185,10 @@ final class EventCoordinator {
                 event: event, ref: nil, ts: Int64(Date().timeIntervalSince1970),
                 sessionID: sessionID, detail: detail)
         }
+        DrivenWatch.sidebarPublisher = { [weak self] event, detail in
+            self?.watchListener.publishSidebar(
+                event: event, ts: Int64(Date().timeIntervalSince1970), detail: detail)
+        }
         DrivenWatch.finisher = { [weak self] event, sessionID, detail in
             self?.watchListener.finish(
                 event: event, ts: Int64(Date().timeIntervalSince1970),

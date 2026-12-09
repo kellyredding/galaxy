@@ -21,23 +21,32 @@ class SessionMarker: Identifiable, ObservableObject {
     /// of the cluster).
     @Published var emoji: String
 
-    init(name: String = "", emoji: String = "") {
-        self.id = UUID()
+    /// The agent that made it with `galaxy marker new`, and the digest of the
+    /// token it was given. Both nil for a marker made in the window: Kelly's.
+    let createdBy: String?
+    let tokenDigest: String?
+
+    init(
+        id: UUID = UUID(), name: String = "", emoji: String = "",
+        createdBy: String? = nil, tokenDigest: String? = nil
+    ) {
+        self.id = id
         self.name = name
         self.emoji = emoji
+        self.createdBy = createdBy
+        self.tokenDigest = tokenDigest
     }
 
     /// Restore from persisted state — preserves the existing UUID
     /// so sidebar order references remain valid across launches.
-    /// `emoji` defaults to empty when absent in the persisted
-    /// payload (markers created before the emoji feature shipped).
-    init(restoring state: PersistedSessionMarker) {
-        self.id = state.id
-        self.name = state.name
-        self.emoji = state.emoji ?? ""
+    convenience init(restoring state: PersistedSessionMarker) {
+        self.init(
+            id: state.id, name: state.name, emoji: state.emoji ?? "",
+            createdBy: state.createdBy, tokenDigest: state.tokenDigest)
     }
 
     func toPersistedState() -> PersistedSessionMarker {
-        PersistedSessionMarker(id: id, name: name, emoji: emoji)
+        PersistedSessionMarker(
+            id: id, name: name, emoji: emoji, createdBy: createdBy, tokenDigest: tokenDigest)
     }
 }
