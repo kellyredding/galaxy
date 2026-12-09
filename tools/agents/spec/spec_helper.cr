@@ -303,6 +303,45 @@ def launch_record(id : String, kind : Symbol = :bash) : String
   }.to_json
 end
 
+# A launch as Claude Code records it: the tool call, with the description it
+# was made with, then its result naming the work and when it started.
+def described_launch(
+  id : String,
+  description : String,
+  tool : String = "Bash",
+  timestamp : String = "2026-12-09T22:45:38.610Z",
+) : Array(String)
+  call_id = "toolu_#{id}"
+  result = if tool == "Monitor"
+             {"persistent" => JSON::Any.new(false), "taskId" => JSON::Any.new(id)}
+           else
+             {"backgroundTaskId" => JSON::Any.new(id), "stdout" => JSON::Any.new("")}
+           end
+  call = {
+    "type"    => "assistant",
+    "message" => {
+      "content" => [{
+        "type"  => "tool_use",
+        "id"    => call_id,
+        "name"  => tool,
+        "input" => {"command" => "sleep 1", "description" => description},
+      }],
+    },
+  }.to_json
+  launched = {
+    "type"      => JSON::Any.new("user"),
+    "timestamp" => JSON::Any.new(timestamp),
+    "message"   => JSON::Any.new({
+      "content" => JSON::Any.new([JSON::Any.new({
+        "type"        => JSON::Any.new("tool_result"),
+        "tool_use_id" => JSON::Any.new(call_id),
+      })]),
+    }),
+    "toolUseResult" => JSON::Any.new(result),
+  }.to_json
+  [call, launched]
+end
+
 # The record Claude Code writes when background work reports back.
 def notification_record(id : String, status : String = "completed") : String
   {

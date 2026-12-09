@@ -59,6 +59,23 @@ describe GalaxyAgents::BackgroundWork do
     end
   end
 
+  describe ".launches" do
+    it "names each launch by its tool call's description and time" do
+      write_transcript("bw7",
+        described_launch("m1", "Watch the build", tool: "Monitor", timestamp: "2026-12-09T22:45:34.743Z") +
+        described_launch("b1", "Wait until make check exits") +
+        [launch_record("bare")])
+
+      launches = GalaxyAgents::BackgroundWork.launches(agent_path("bw7"))
+      launches.keys.should eq(["m1", "b1", "bare"])
+      launches["m1"].description.should eq("Watch the build")
+      launches["m1"].launched_at.should eq(Time.utc(2026, 12, 9, 22, 45, 34, nanosecond: 743_000_000))
+      launches["b1"].description.should eq("Wait until make check exits")
+      launches["bare"].description.should be_nil
+      launches["bare"].launched_at.should be_nil
+    end
+  end
+
   describe ".closed" do
     it "reads notifications of every status and explicit stops" do
       write_transcript("bw2", [
@@ -78,6 +95,17 @@ describe GalaxyAgents::BackgroundWork do
 
       GalaxyAgents::BackgroundWork.outstanding(agent_path("bw3"), [] of String)
         .should eq(Set{"ci"})
+    end
+
+    it "keeps what each unclosed launch was launched as" do
+      write_transcript("bw8",
+        described_launch("done", "Run the specs") +
+        described_launch("ci", "Wait until make check exits") +
+        [notification_record("done")])
+
+      launches = GalaxyAgents::BackgroundWork.outstanding_launches(agent_path("bw8"), [] of String)
+      launches.map(&.id).should eq(["ci"])
+      launches.first.description.should eq("Wait until make check exits")
     end
 
     it "is cleared by a notification delivered to the parent" do

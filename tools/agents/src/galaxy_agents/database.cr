@@ -670,23 +670,34 @@ module GalaxyAgents
       rows
     end
 
-    # Running-agent counts keyed by ledger session id.
+    # A session's live agents: working, and waiting on background work.
+    record LiveCounts, running : Int64 = 0_i64, waiting : Int64 = 0_i64 do
+      def live : Int64
+        running + waiting
+      end
+    end
+
+    # Live-agent counts keyed by ledger session id, running and waiting apart.
     #
-    # Sessions with no running agents are absent rather than
+    # Sessions with no live agents are absent rather than
     # zero — the caller knows which sessions it cares about and
     # reads a missing key as zero.
-    def self.running_counts_by_session : Hash(Int64, Int64)
-      counts = {} of Int64 => Int64
+    def self.live_counts_by_session : Hash(Int64, LiveCounts)
+      counts = {} of Int64 => LiveCounts
       begin
         open do |db|
           db.query(<<-SQL) do |rs|
-            SELECT ledger_session_id, COUNT(*)
+            SELECT ledger_session_id, status, COUNT(*)
             FROM agents
             WHERE status IN #{LIVE_SQL}
-            GROUP BY ledger_session_id
+            GROUP BY ledger_session_id, status
           SQL
             rs.each do
-              counts[rs.read(Int64)] = rs.read(Int64)
+              session_id = rs.read(Int64)
+              status = rs.read(String)
+              count = rs.read(Int64)
+              current = counts.fetch(session_id, LiveCounts.new)
+              counts[session_id] = status == "waiting" ? current.copy_with(waiting: count) : current.copy_with(running: count)
             end
           end
         end

@@ -156,6 +156,8 @@ describe "CLI reconcile command", tags: "integration" do
     parsed = JSON.parse(result[:output])
     parsed["skipped"].as_bool.should be_true
     parsed["swept"].as_a.should be_empty
+    parsed["waiting"].as_h.should be_empty
+    parsed["waiting_on"].as_h.should be_empty
 
     detail = run_binary([
       "show", "--ledger-session-id", "4",
@@ -446,6 +448,61 @@ describe "CLI reconcile command", tags: "integration" do
         parsed["finished"].as_a.should be_empty
         parsed["running"]["31"].as_i.should eq(1)
         show_agent("wf2", "31")["status"].as_s.should eq("waiting")
+      end
+    end
+
+    # The agent's last turn ended with a Monitor and a background Bash it never
+    # stopped. It still counts as running, and is reported apart as waiting,
+    # naming the work it waits on.
+    it "reports a finished agent's unclosed Monitor and Bash as what it waits on" do
+      with_live_process do |owner|
+        run_binary([
+          "start", "--ledger-session-id", "35",
+          "--agent-id", "wf6", "--agent-type", "general-purpose",
+        ])
+        write_transcript("wf6",
+          described_launch("b1bly7l1d", "post-rebase make check finishing",
+            tool: "Monitor", timestamp: "2026-12-09T22:45:34.743Z") +
+          described_launch("bu39b3uvr", "Wait until make check exits",
+            timestamp: "2026-12-09T22:45:38.610Z") +
+          [clean_record])
+        run_binary([
+          "stop", "--ledger-session-id", "35", "--agent-id", "wf6",
+          "--agent-transcript-path", agent_transcript("wf6"),
+          "--last-message-stdin",
+        ], stdin: "Landed; the checks passed.")
+        build_ledger_db([{35_i64, owner}])
+        flush_wal
+
+        parsed = reconcile_live(grace: "0")
+        parsed["finished"].as_a.should be_empty
+        parsed["running"]["35"].as_i.should eq(1)
+        parsed["waiting"]["35"].as_i.should eq(1)
+
+        tasks = parsed["waiting_on"]["35"].as_a
+        tasks.map(&.["agent_id"].as_s).uniq.should eq(["wf6"])
+        tasks.map(&.["task_id"].as_s).should eq(["b1bly7l1d", "bu39b3uvr"])
+        tasks.map(&.["description"].as_s).should eq([
+          "post-rebase make check finishing", "Wait until make check exits",
+        ])
+        tasks[1]["launched_at"].as_s.should eq("2026-12-09T22:45:38Z")
+        tasks[1]["age_s"].as_i64.should be >= 0
+
+        show_agent("wf6", "35")["status"].as_s.should eq("waiting")
+      end
+    end
+
+    it "reports no waiting work once the agent is finished" do
+      with_live_process do |owner|
+        put_waiting("wf7", 36_i64)
+        build_ledger_db([{36_i64, owner}])
+        write_parent_transcript([notification_record("ci")])
+        flush_wal
+        sleep 1.1.seconds
+
+        parsed = reconcile_live(grace: "0")
+        parsed["waiting"].as_h.has_key?("36").should be_false
+        parsed["waiting_on"].as_h.has_key?("36").should be_false
       end
     end
 

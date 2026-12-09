@@ -22,10 +22,28 @@ module GalaxyAgents
     TASK_ID     = /<task-id>([^<]+)<\/task-id>/
     STOPPED_ID  = /"name":"TaskStop".*?"(?:task_id|shell_id)":"([^"]+)"/
 
+    # One piece of background work: the description its tool call gave it, and
+    # when the launch was recorded.
+    record Launch, id : String, description : String?, launched_at : Time?
+
     # Ids of the background work a transcript launched.
     def self.launched(path : String) : Set(String)
-      ids = Set(String).new
-      return ids unless File.exists?(path)
+      starts(path).keys.to_set
+    end
+
+    # The background work a transcript launched, by id, in launch order.
+    def self.launches(path : String) : Hash(String, Launch)
+      started = starts(path)
+      descriptions = descriptions(path, started.values.compact_map(&.[0]).to_set)
+      started.to_h do |id, (tool_use_id, at)|
+        {id, Launch.new(id, tool_use_id.try { |t| descriptions[t]? }, at)}
+      end
+    end
+
+    # Each launch's id, with the tool call that made it and when.
+    private def self.starts(path : String) : Hash(String, {String?, Time?})
+      found = {} of String => {String?, Time?}
+      return found unless File.exists?(path)
 
       File.each_line(path) do |line|
         next unless line.includes?(%("toolUseResult")) &&
@@ -33,13 +51,15 @@ module GalaxyAgents
                     line.includes?(%("isAsync")) ||
                     line.includes?(%("taskId")))
 
-        result = begin
-          JSON.parse(line)["toolUseResult"]?.try(&.as_h?)
+        entry = begin
+          JSON.parse(line).as_h?
         rescue
           nil
         end
-        next unless result
+        result = entry.try(&.["toolUseResult"]?).try(&.as_h?)
+        next unless entry && result
 
+        ids = [] of String
         LAUNCH_KEYS.each do |key|
           if id = result[key]?.try(&.as_s?)
             ids << id unless id.empty?
@@ -50,10 +70,60 @@ module GalaxyAgents
             ids << id unless id.empty?
           end
         end
+        next if ids.empty?
+
+        tool_use_id = tool_use_id(entry)
+        at = entry["timestamp"]?.try(&.as_s?).try do |t|
+          Time.parse_rfc3339(t) rescue nil
+        end
+        ids.each { |id| found[id] = {tool_use_id, at} }
       end
-      ids
+      found
     rescue
-      Set(String).new
+      {} of String => {String?, Time?}
+    end
+
+    private def self.tool_use_id(entry : Hash(String, JSON::Any)) : String?
+      blocks = entry["message"]?.try(&.as_h?).try(&.["content"]?).try(&.as_a?)
+      return nil unless blocks
+      blocks.each do |block|
+        if id = block.as_h?.try(&.["tool_use_id"]?).try(&.as_s?)
+          return id
+        end
+      end
+      nil
+    end
+
+    # The description each of these tool calls was made with. A second pass,
+    # so a transcript that launched nothing is read once, as before.
+    private def self.descriptions(path : String, tool_use_ids : Set(String)) : Hash(String, String)
+      found = {} of String => String
+      return found if tool_use_ids.empty?
+
+      File.each_line(path) do |line|
+        next unless line.includes?(%("tool_use")) &&
+                    tool_use_ids.any? { |id| line.includes?(id) }
+
+        blocks = begin
+          JSON.parse(line).as_h?.try(&.["message"]?).try(&.as_h?)
+            .try(&.["content"]?).try(&.as_a?)
+        rescue
+          nil
+        end
+        next unless blocks
+        blocks.each do |block|
+          call = block.as_h?
+          next unless call && call["type"]?.try(&.as_s?) == "tool_use"
+          id = call["id"]?.try(&.as_s?)
+          next unless id && tool_use_ids.includes?(id)
+          description = call["input"]?.try(&.as_h?).try(&.["description"]?).try(&.as_s?)
+          found[id] = description if description && !description.empty?
+        end
+        break if found.size == tool_use_ids.size
+      end
+      found
+    rescue
+      {} of String => String
     end
 
     # Ids a transcript records as finished: a task notification, whatever
@@ -85,12 +155,24 @@ module GalaxyAgents
       agent_path : String,
       session_transcripts : Array(String),
     ) : Set(String)
-      pending = launched(agent_path)
-      return pending if pending.empty?
+      unclosed(launched(agent_path), [agent_path] + session_transcripts)
+    end
 
-      ([agent_path] + session_transcripts).each do |path|
-        pending -= closed(path)
+    # The same work as `outstanding`, with what it was launched as.
+    def self.outstanding_launches(
+      agent_path : String,
+      session_transcripts : Array(String),
+    ) : Array(Launch)
+      all = launches(agent_path)
+      open = unclosed(all.keys.to_set, [agent_path] + session_transcripts)
+      all.values.select { |launch| open.includes?(launch.id) }
+    end
+
+    private def self.unclosed(ids : Set(String), paths : Array(String)) : Set(String)
+      pending = ids
+      paths.each do |path|
         break if pending.empty?
+        pending -= closed(path)
       end
       pending
     end

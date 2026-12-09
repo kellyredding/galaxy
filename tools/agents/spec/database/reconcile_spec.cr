@@ -199,8 +199,8 @@ describe "reconcile" do
     end
   end
 
-  describe ".running_counts_by_session" do
-    it "counts only running rows, keyed by session" do
+  describe ".live_counts_by_session" do
+    it "counts only live rows, keyed by session" do
       GalaxyAgents::Database.start_agent(
         1_i64, "a1", "Explore",
       )
@@ -214,9 +214,25 @@ describe "reconcile" do
         2_i64, "b1", "stopped", last_message: "done")
 
       counts = GalaxyAgents::Database
-        .running_counts_by_session
-      counts[1_i64].should eq(2)
+        .live_counts_by_session
+      counts[1_i64].live.should eq(2)
       counts.has_key?(2_i64).should be_false
+    end
+
+    it "counts running and waiting apart" do
+      GalaxyAgents::Database.start_agent(1_i64, "a1", "Explore")
+      GalaxyAgents::Database.start_agent(1_i64, "a2", "fork")
+      GalaxyAgents::Database.start_agent(1_i64, "a3", "fork")
+      GalaxyAgents::Database.wait_agent(1_i64, "a2", last_message: "CI is still running")
+      GalaxyAgents::Database.wait_agent(1_i64, "a3", last_message: "CI is still running")
+      GalaxyAgents::Database.start_agent(2_i64, "b1", "fork")
+      GalaxyAgents::Database.wait_agent(2_i64, "b1", last_message: "CI is still running")
+
+      counts = GalaxyAgents::Database.live_counts_by_session
+      counts[1_i64].should eq(GalaxyAgents::Database::LiveCounts.new(running: 1_i64, waiting: 2_i64))
+      counts[1_i64].live.should eq(3)
+      counts[2_i64].running.should eq(0)
+      counts[2_i64].waiting.should eq(1)
     end
   end
 
@@ -436,7 +452,7 @@ describe "reconcile" do
       agent.status.should eq("abandoned")
 
       GalaxyAgents::Database
-        .running_counts_by_session
+        .live_counts_by_session
         .has_key?(1_i64).should be_false
     end
   end

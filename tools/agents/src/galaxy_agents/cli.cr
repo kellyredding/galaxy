@@ -581,10 +581,12 @@ module GalaxyAgents
       if ENV["GALAXY_AGENTS_SKIP_RECONCILE"]? == "1"
         puts(
           {
-            skipped: true,
-            dry_run: dry_run,
-            swept:   [] of String,
-            running: {} of String => Int64,
+            skipped:    true,
+            dry_run:    dry_run,
+            swept:      [] of String,
+            running:    {} of String => Int64,
+            waiting:    {} of String => Int64,
+            waiting_on: {} of String => Array(String),
           }.to_json,
         )
         return
@@ -599,6 +601,7 @@ module GalaxyAgents
       cancelled = [] of {Database::RunningOwner, AgentOutcome::Cancellation}
       orphaned = [] of Database::RunningOwner
       finished = [] of Database::RunningOwner
+      still_waiting = [] of {Database::RunningOwner, Array(BackgroundWork::Launch)}
 
       Database.running_with_owner_pids.each do |row|
         if death = AgentOutcome.error_death(row.agent_id)
@@ -610,8 +613,13 @@ module GalaxyAgents
           cancelled << {row, cancel}
         elsif !ProcessLiveness.claude_alive?(row.owner_pid)
           orphaned << row
-        elsif row.waiting? && waiting_done?(row)
-          finished << row
+        elsif row.waiting?
+          pending = outstanding_work(row)
+          if waiting_done?(row, pending)
+            finished << row
+          else
+            still_waiting << {row, pending}
+          end
         end
       end
 
@@ -720,7 +728,8 @@ module GalaxyAgents
 
       # Read after the sweep, so a caller can never render a
       # pre-sweep number and sit wrong until the next tick.
-      counts = Database.running_counts_by_session
+      counts = Database.live_counts_by_session
+      now = Time.utc
 
       puts(
         JSON.build do |json|
@@ -787,10 +796,39 @@ module GalaxyAgents
                 end
               end
             end
+            # Running and waiting together, as callers have always read it.
             json.field "running" do
               json.object do
                 counts.each do |session_id, count|
-                  json.field session_id.to_s, count
+                  json.field session_id.to_s, count.live
+                end
+              end
+            end
+            json.field "waiting" do
+              json.object do
+                counts.each do |session_id, count|
+                  json.field session_id.to_s, count.waiting if count.waiting > 0
+                end
+              end
+            end
+            json.field "waiting_on" do
+              json.object do
+                still_waiting.group_by { |(row, _)| row.ledger_session_id }.each do |session_id, rows|
+                  json.field session_id.to_s do
+                    json.array do
+                      rows.each do |(row, pending)|
+                        pending.each do |launch|
+                          json.object do
+                            json.field "agent_id", row.agent_id
+                            json.field "task_id", launch.id
+                            json.field "description", launch.description
+                            json.field "launched_at", launch.launched_at.try(&.to_rfc3339)
+                            json.field "age_s", launch.launched_at.try { |at| Math.max(0_i64, (now - at).total_seconds.to_i64) }
+                          end
+                        end
+                      end
+                    end
+                  end
                 end
               end
             end
@@ -1357,19 +1395,33 @@ module GalaxyAgents
 
     # Whether a waiting agent is done: its background work has all reported
     # back without waking it, or it has waited longer than anything should.
-    private def self.waiting_done?(row : Database::RunningOwner) : Bool
+    private def self.waiting_done?(
+      row : Database::RunningOwner,
+      pending : Array(BackgroundWork::Launch),
+    ) : Bool
       if paused = row.completed_at.try { |at| Time.parse_utc(at, "%Y-%m-%d %H:%M:%S") rescue nil }
         return true if Time.utc - paused >= max_wait
       end
 
-      path = row.transcript_path || AgentOutcome.transcript_path(row.agent_id)
-      return false unless path && File.exists?(path)
+      path = waiting_transcript(row)
+      return false unless path
+      pending.empty? && BackgroundWork.quiet?(path, waiting_grace)
+    end
 
-      pending = BackgroundWork.outstanding(
+    # The background work a waiting agent launched and has not heard back from.
+    private def self.outstanding_work(row : Database::RunningOwner) : Array(BackgroundWork::Launch)
+      path = waiting_transcript(row)
+      return [] of BackgroundWork::Launch unless path
+
+      BackgroundWork.outstanding_launches(
         path,
         BackgroundWork.session_transcripts(path, row.ledger_session_id),
       )
-      pending.empty? && BackgroundWork.quiet?(path, waiting_grace)
+    end
+
+    private def self.waiting_transcript(row : Database::RunningOwner) : String?
+      path = row.transcript_path || AgentOutcome.transcript_path(row.agent_id)
+      path if path && File.exists?(path)
     end
 
     # Determine if a stopped agent succeeded or failed.
@@ -1863,6 +1915,12 @@ module GalaxyAgents
         has been quiet for 30 seconds, or that has waited two hours.
         Publishes agent:stopped.
 
+        "running" counts each session's live agents, waiting ones
+        included. "waiting" counts those of them waiting on background
+        work they launched, and "waiting_on" lists that work: the
+        description it was launched with, when, and how long ago in
+        seconds.
+
         Set GALAXY_AGENTS_SKIP_RECONCILE=1 to disable sweeping;
         the output then reports "skipped": true.
 
@@ -1872,7 +1930,11 @@ module GalaxyAgents
                         "ledger_session_id":1}],
            "swept":[{"agent_id":"…","agent_type":"…",
                      "ledger_session_id":1,"owner_pid":123}],
-           "running":{"2":1}}
+           "running":{"2":2},"waiting":{"2":1},
+           "waiting_on":{"2":[{"agent_id":"…","task_id":"…",
+                               "description":"Wait until make check exits",
+                               "launched_at":"2026-12-09T22:45:38Z",
+                               "age_s":840}]}}
       HELP
     end
 
