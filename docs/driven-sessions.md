@@ -19,13 +19,20 @@ links. This page is what a driver needs to know beyond it.
   and `ExitPlanMode` disallowed and an inline `galaxy-ledger allow-permission`
   hook (`DrivenLaunch`). `Session.startProcess` applies all of it on every
   launch, so it survives `/clear`, handoff, resume and a restart of Galaxy.
-- **`new` refuses a folder Claude Code hasn't trusted,** because nobody can
-  answer the trust dialog in a locked session. Trust is keyed by the folder's
-  `realpath`.
+- **`new` and `resume` refuse a start folder Claude Code hasn't trusted,**
+  because nobody can answer the trust dialog in a locked session. Trust is
+  keyed by the folder's `realpath`. A start folder is trusted by its own entry;
+  otherwise inside a git repository by its top level or a trusted folder
+  between that and the start folder; outside one by a trusted folder above it
+  but below `~`, as long as it holds no `.mcp.json`, `.claude/settings.json` or
+  `.claude/settings.local.json`.
 - **`new` and `resume` refuse a persona whose extra folders Claude Code
   hasn't trusted,** naming each with "open claude in <folder> once and
   accept". Inside a git repository only its top level and the folders below it
-  count; outside one, any trusted ancestor does (`ClaudeTrust`).
+  count; outside one, any trusted ancestor below `~` does (`ClaudeTrust`).
+- **The `~` and project-file rules come from Claude Code's docs,** not a
+  test: they say trust on `~` is never saved, and that a folder trusted
+  through a parent still asks about its own settings and MCP servers.
 - **`galaxy://session?id=<id>`** brings Galaxy forward and selects the session.
   An unknown or dismissed id selects nothing and is logged on the `url`
   channel of `~/.claude/galaxy/galaxy.log`.

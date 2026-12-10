@@ -37,9 +37,7 @@ final class DrivenSessionService {
             return .failure(.init(message: "no such directory: \(directory)"))
         }
 
-        if let refusal = ClaudeTrust.refusal(
-            for: directory, decision: ClaudeTrust.decide(directory: directory))
-        {
+        if let refusal = await startFolderRefusal(directory) {
             return .failure(.init(message: refusal))
         }
 
@@ -257,11 +255,19 @@ final class DrivenSessionService {
         }
     }
 
-    /// Answers once decided; see `SessionManager.resumeDriven`. The persona's
-    /// folders are checked again, since they may have changed since `new`.
+    /// Answers once decided; see `SessionManager.resumeDriven`. The start
+    /// folder and the persona's folders are checked again, since their trust
+    /// may have changed since `new`.
     func resume(id: String, token: String, stopHolder: Bool) async -> DrivenReply {
         let first = authorize(id: id, token: token, requireLock: true)
         guard case .success(let (session, _)) = first else { return first.map { _ in [:] } }
+
+        // A missing folder is left to resumeDriven, which names it as gone.
+        if session.hasExited, FileManager.default.fileExists(atPath: session.workingDirectory),
+            let refusal = await startFolderRefusal(session.workingDirectory)
+        {
+            return .failure(.init(message: refusal))
+        }
 
         if session.hasExited, let persona = session.personaName,
             let refusal = await personaFolderRefusal(persona)
@@ -445,6 +451,15 @@ final class DrivenSessionService {
     }
 
     // MARK: - Private
+
+    /// Why a locked session started in this folder would stop at Claude Code's
+    /// trust dialog, or nil when it wouldn't.
+    private func startFolderRefusal(_ directory: String) async -> String? {
+        let decision = await Task.detached(priority: .userInitiated) {
+            ClaudeTrust.decide(directory: directory, git: GitLocator.gitPath)
+        }.value
+        return ClaudeTrust.refusal(for: directory, decision: decision)
+    }
 
     /// Why a locked session launched with this persona would stop at Claude
     /// Code's prompt about one of its extra folders, or nil when none would.

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Whether Claude Code already trusts a folder: a locked session cannot answer
-/// the trust dialog. MEASURED (Claude Code 2.1.269): trust is per folder, and a
-/// trusted `~/projects` did not cover a repository inside it.
+/// the trust dialog. MEASURED (Claude Code 2.1.269): a trusted `~/projects` did
+/// not cover a repository inside it.
 enum ClaudeTrust {
     enum Decision: Equatable {
         case trusted
@@ -13,19 +13,32 @@ enum ClaudeTrust {
 
     static var configPath: String { NSHomeDirectory() + "/.claude.json" }
 
-    static func decide(directory: String) -> Decision {
+    /// Runs `git`, bounded, so never on the main actor.
+    static func decide(directory: String, git: String) -> Decision {
         guard let data = FileManager.default.contents(atPath: configPath) else {
             return .unreadable("could not read \(configPath)")
         }
-        return decide(directory: directory, config: data)
+        return decide(directory: directory, config: data, home: NSHomeDirectory(), git: git)
     }
 
-    static func decide(directory: String, config: Data) -> Decision {
+    /// A start folder is trusted by its own entry, or as an extra folder is,
+    /// except a plain one holding `projectFiles`. INFERRED from Claude Code's
+    /// docs, not tested: trust through a parent still asks about those files.
+    static func decide(directory: String, config: Data, home: String, git: String) -> Decision {
         guard let projects = projects(in: config) else {
             return .unreadable("could not parse \(configPath)")
         }
-        return accepted(directory, in: projects) ? .trusted : .untrusted
+        if accepted(directory, in: projects) { return .trusted }
+        guard let real = realPath(directory) else { return .untrusted }
+        let top = gitTopLevel(of: real, git: git).map { realPath($0) ?? $0 }
+        guard lineage(of: real, repoTop: top, home: home).contains(where: { accepted($0, in: projects) })
+        else { return .untrusted }
+        if top != nil { return .trusted }
+        let fm = FileManager.default
+        return projectFiles.contains { fm.fileExists(atPath: real + "/" + $0) } ? .untrusted : .trusted
     }
+
+    static let projectFiles = [".mcp.json", ".claude/settings.json", ".claude/settings.local.json"]
 
     private static func projects(in config: Data) -> [String: Any]? {
         guard let root = try? JSONSerialization.jsonObject(with: config) as? [String: Any] else {
@@ -69,7 +82,7 @@ enum ClaudeTrust {
 
     /// Each folder as Claude Code decides an `--add-dir`. MEASURED (Claude Code
     /// 2.1.341): inside a git repository only the top level and the folders
-    /// below it count; outside one, any ancestor does.
+    /// below it count; outside one, an ancestor does.
     static func decide(folders: [String], config: Data, home: String, git: String) -> FoldersDecision {
         guard let projects = projects(in: config) else {
             return .unreadable("could not parse \(configPath)")
@@ -79,7 +92,7 @@ enum ClaudeTrust {
             let expanded = expand(folder, home: home)
             guard let real = realPath(expanded) else { continue }
             let top = gitTopLevel(of: real, git: git).map { realPath($0) ?? $0 }
-            if lineage(of: real, repoTop: top).contains(where: { accepted($0, in: projects) }) {
+            if lineage(of: real, repoTop: top, home: home).contains(where: { accepted($0, in: projects) }) {
                 continue
             }
             let open = top ?? expanded
@@ -95,18 +108,31 @@ enum ClaudeTrust {
     }
 
     /// The folder and the ancestors whose trust covers it, nearest first.
-    private static func lineage(of real: String, repoTop top: String?) -> [String] {
+    /// INFERRED from Claude Code's docs, not tested: trust on `~` is never
+    /// saved, so outside a repository neither it nor a folder above it counts.
+    private static func lineage(of real: String, repoTop top: String?, home: String) -> [String] {
         if let top, top != "/", real != top, !real.hasPrefix(top + "/") {
             return [real, top]
         }
-        var chain: [String] = []
+        let barred = top == nil ? homeAndAbove(home) : []
+        var chain = [real]
         var path = real
-        while true {
-            chain.append(path)
-            if path == top || path == "/" || path.isEmpty { break }
+        while path != top, path != "/", !path.isEmpty {
             path = (path as NSString).deletingLastPathComponent
+            if !barred.contains(path) { chain.append(path) }
         }
         return chain
+    }
+
+    private static func homeAndAbove(_ home: String) -> Set<String> {
+        var barred = Set<String>()
+        for spelling in candidates(for: home) {
+            var path = spelling
+            while !path.isEmpty, barred.insert(path).inserted, path != "/" {
+                path = (path as NSString).deletingLastPathComponent
+            }
+        }
+        return barred
     }
 
     /// `git rev-parse --show-toplevel`, or nil when the folder is in no
