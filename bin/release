@@ -125,15 +125,42 @@ fi
 if $reuse; then
   say "Reusing the archive a dry run checked and built for ${head:0:12} (--fresh to redo)"
 else
-  say "Running every check (make check, app-check)"
+  say "Running every check side by side (make check, make app-check)"
   # Passing checks print a great deal to stderr (expected spec errors, Xcode's
-  # simulator warnings), so their output is kept in a log shown only on failure.
-  check_log="$(mktemp -t galaxy-release-checks)"
-  if ! { make check && make app-check; } > "$check_log" 2>&1; then
-    tail -40 "$check_log" >&2
-    die "a check failed; full log: $check_log"
-  fi
-  rm -f "$check_log"
+  # simulator warnings), so each keeps a log shown only on failure. They share
+  # no folder: the tools' builds are under tools/, the app's in GalaxyApp/build.
+  check_logs="$(mktemp -d -t galaxy-release-checks)"
+  checks=(check app-check)
+  check_pids=()
+  # Each check in a process group of its own (set -m), so an interrupted run
+  # stops both, and nothing else.
+  # shellcheck disable=SC2329 # run by the trap below
+  rl_stop() {
+    local pid
+    for pid in ${check_pids[@]+"${check_pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+    exit 130
+  }
+  trap rl_stop INT TERM
+  set -m
+  for c in "${checks[@]}"; do
+    make "$c" </dev/null >"$check_logs/$c.log" 2>&1 &
+    check_pids+=("$!")
+  done
+  failed=""
+  for i in "${!checks[@]}"; do
+    c="${checks[$i]}"
+    if wait "${check_pids[$i]}"; then
+      echo "    make $c passed"
+    else
+      failed="${failed:+$failed, }make $c"
+      printf '\n--- make %s failed; the last 40 lines of %s\n' "$c" "$check_logs/$c.log" >&2
+      tail -40 "$check_logs/$c.log" >&2
+    fi
+  done
+  set +m
+  trap - INT TERM
+  [[ -z "$failed" ]] || die "failed: $failed; nothing was packaged. Logs: $check_logs"
+  rm -rf "${check_logs:?}"
   # A check that writes into the tree would make packaging refuse it, so name
   # the file here rather than leave that refusal to explain itself.
   [[ -z "$(git status --porcelain)" ]] \

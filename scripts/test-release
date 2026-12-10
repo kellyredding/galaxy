@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+#
+# test-release: runs bin/release --dry-run in a scratch repository whose make
+# check, make app-check and bin/package are stand-ins, with stand-ins for gh and
+# op first on PATH. Checks that the two checks run side by side, and that a
+# failed check, or one that changes the tree, stops the release, naming it,
+# before anything is packaged. Everything lives in one temp folder, removed on
+# exit. Run by make check.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+tr_cleanup() { rm -rf "${tmp:?}"; }
+trap tr_cleanup EXIT
+unset MAKEFLAGS MFLAGS MAKELEVEL
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  GIT_AUTHOR_NAME=release-test GIT_AUTHOR_EMAIL=release-test@example.com \
+  GIT_COMMITTER_NAME=release-test GIT_COMMITTER_EMAIL=release-test@example.com \
+  GALAXY_SIGNING_OP_ACCOUNT=release-test.example.com \
+  GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM
+
+# --- The scratch repository, on main and pushed --------------------------------
+
+r="$tmp/r"
+mkdir -p "$r/bin/lib" "$r/release-notes"
+cp "$root/bin/release" "$r/bin/"
+cp "$root/bin/lib/universal.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
+echo 1.2.3 >"$r/VERSION"
+echo "- a change" >"$r/release-notes/v1.2.3.md"
+cat >"$r/Makefile" <<'EOF'
+.PHONY: check app-check
+check:
+	@"$(TR_STUB)" check
+app-check:
+	@"$(TR_STUB)" app-check
+EOF
+# shellcheck disable=SC2016 # the stand-in's own $TR_DIR
+printf '#!/bin/sh\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
+chmod +x "$r/bin/package"
+git init --quiet -b main "$r"
+git -C "$r" add -A
+git -C "$r" commit --quiet -m "chore(release): 1.2.3"
+git init --quiet --bare "$tmp/origin.git"
+git -C "$r" remote add origin "$tmp/origin.git"
+git -C "$r" push --quiet origin main
+
+# One stand-in check, run from the repository's root as make runs it: records
+# itself in $TR_DIR/calls, fails when named in TR_FAIL, writes a file into the
+# tree when named in TR_DIRTY, and waits (up to 20 s) for the other check to
+# start, noting in $TR_DIR/alone when it gave up.
+cat >"$tmp/stub" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+name="$1"
+echo "$name" >>"$TR_DIR/calls"
+mkdir -p "$TR_DIR/started"
+touch "$TR_DIR/started/$name"
+i=0
+while [ "$(find "$TR_DIR/started" -type f | wc -l)" -lt 2 ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 100 ]; then echo "$name" >>"$TR_DIR/alone"; break; fi
+  sleep 0.2
+done
+case " ${TR_DIRTY:-} " in *" $name "*) echo stray >"$name-stray.txt" ;; esac
+case " ${TR_FAIL:-} " in *" $name "*) echo "$name: the stand-in fails on purpose"; exit 1 ;; esac
+exit 0
+EOF
+chmod +x "$tmp/stub"
+
+mkdir -p "$tmp/bin"
+# shellcheck disable=SC2016 # the stand-in's own $1 and $2
+printf '#!/bin/sh\n[ "$1 $2" = "auth status" ] && exit 0\n[ "$1 $2" = "release view" ] && { echo "release not found" >&2; exit 1; }\necho "gh $*" >>"$TR_DIR/calls"; exit 1\n' >"$tmp/bin/gh"
+# shellcheck disable=SC2016 # the stand-in's own $*
+printf '#!/bin/sh\necho "op $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/op"
+chmod +x "$tmp/bin/gh" "$tmp/bin/op"
+
+# --- Running it --------------------------------------------------------------
+
+passed=0
+failed=0
+tr_check() {
+  local name="$1"
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+    echo "  ok    $name"
+  else
+    failed=$((failed + 1))
+    echo "  FAIL  $name" >&2
+  fi
+}
+
+# Runs bin/release --dry-run with the stand-ins and the given variables
+# (TR_FAIL=..., TR_DIRTY=...), from a clean tree; its output goes to $tmp/out
+# and its exit status to $status.
+status=0
+tr_release() {
+  rm -rf "${tmp:?}/d" "${tmp:?}/t"
+  git -C "$r" clean --quiet -fdx
+  mkdir -p "$tmp/d" "$tmp/t"
+  : >"$tmp/d/calls"
+  status=0
+  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" \
+    "$r/bin/release" --dry-run >"$tmp/out" 2>&1 || status=$?
+}
+
+# The last output names what it wanted, or is shown.
+tr_says() {
+  grep -qF -- "$1" "$tmp/out" || {
+    sed 's/^/        /' "$tmp/out" >&2
+    return 1
+  }
+}
+tr_packaged() { grep -qx package "$tmp/d/calls"; }
+tr_not_packaged() { ! tr_packaged; }
+
+echo "release"
+
+# The stand-in bin/package exits 3, which the release passes on.
+tr_release TR_FAIL=
+tr_check "packages once both checks pass" tr_packaged
+tr_check "packages once both checks pass: exits with packaging's status" test "$status" = 3
+tr_check "packages once both checks pass: after both" \
+  test "$(grep -nx package "$tmp/d/calls" | cut -d: -f1)" = 3
+tr_check "runs make check and make app-check side by side" test ! -e "$tmp/d/alone"
+tr_check "calls neither op nor gh to publish" test -z "$(grep -E '^(op|gh) ' "$tmp/d/calls" || true)"
+
+for tr_case in check app-check; do
+  tr_release TR_FAIL="$tr_case"
+  tr_check "stops when make $tr_case fails" test "$status" = 1
+  tr_check "stops when make $tr_case fails: names it" tr_says "failed: make $tr_case;"
+  tr_check "stops when make $tr_case fails: shows its log" tr_says "$tr_case: the stand-in fails on purpose"
+  tr_check "stops when make $tr_case fails: before packaging" tr_not_packaged
+done
+
+tr_release TR_FAIL="check app-check"
+tr_check "names both checks when both fail" tr_says "failed: make check, make app-check;"
+tr_check "names both checks when both fail: before packaging" tr_not_packaged
+
+tr_release TR_DIRTY=app-check
+tr_check "stops when a check changes the tree" test "$status" = 1
+tr_check "stops when a check changes the tree: names the file" tr_says "app-check-stray.txt"
+tr_check "stops when a check changes the tree: before packaging" tr_not_packaged
+
+echo "release: $passed passed, $failed failed"
+[ "$failed" = 0 ]
