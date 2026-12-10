@@ -35,12 +35,22 @@ export MACOSX_DEPLOYMENT_TARGET = 15.0
 # rerun with `-arch x86_64` added; Crystal's bundled static libraries hold both.
 #
 #   $(call universal_build,<binary name>,<entry file>)
+#
+# The two compiles run side by side, each with a cache of its own in the tool's
+# build folder: not under CRYSTAL_CACHE_DIR, which every tool may share and
+# where a compile deletes all but the ten newest folders.
+UNIVERSAL_CACHE_DIR = $(CURDIR)/build/crystal-cache-release
 define universal_build
 	@mkdir -p $(BUILDDIR)
-	crystal build --release --no-debug -o $(BUILDDIR)/$(1)-arm64 $(2)
-	crystal build --release --no-debug --cross-compile \
+	CRYSTAL_CACHE_DIR=$(UNIVERSAL_CACHE_DIR)-arm64 \
+	  crystal build --release --no-debug -o $(BUILDDIR)/$(1)-arm64 $(2) & arm64=$$!; \
+	status=0; \
+	CRYSTAL_CACHE_DIR=$(UNIVERSAL_CACHE_DIR)-x86_64 \
+	  crystal build --release --no-debug --cross-compile \
 	  --target x86_64-apple-macosx$(MACOSX_DEPLOYMENT_TARGET) \
-	  -o $(BUILDDIR)/$(1)-x86_64 $(2) > $(BUILDDIR)/$(1)-link-x86_64.sh
+	  -o $(BUILDDIR)/$(1)-x86_64 $(2) > $(BUILDDIR)/$(1)-link-x86_64.sh || status=$$?; \
+	wait $$arm64 || status=1; \
+	exit $$status
 	sh -c "$$(sed 's/^cc /cc -arch x86_64 /' $(BUILDDIR)/$(1)-link-x86_64.sh)"
 	lipo -create -output $(BUILDDIR)/$(1) $(BUILDDIR)/$(1)-arm64 $(BUILDDIR)/$(1)-x86_64
 endef
