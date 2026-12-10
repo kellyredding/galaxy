@@ -111,19 +111,77 @@ run_logged() {
 
 # --- Build -----------------------------------------------------------------
 
-for t in "${TOOLS[@]}"; do
-  say "Building $t"
-  run_logged "build-$t" make -C "tools/$t" build
-done
+# The smoke checks and the app build each generate the same project file, so it
+# is generated once here and neither regenerates it (make -o) while the other
+# builds from it.
+say "Generating the Xcode project"
+run_logged "generate" make -C GalaxyApp generate
 
 # Debug-built smoke checks can pass code the optimizer then breaks, so every
-# install first runs them as the app ships, before the slow build and signing.
-say "Running the smoke checks built as the app ships (Release)"
-run_logged "smoke-release" make -C GalaxyApp smoke-release
+# install runs them as the app ships. All of it runs side by side, each build in
+# folders of its own, and nothing is staged or signed unless every one passed.
+builds=()
+for t in "${TOOLS[@]}"; do builds+=("build-$t"); done
+builds+=(smoke-release build-app)
+
+pk_build() {
+  case "$1" in
+    build-app) make -C GalaxyApp -o generate release ;;
+    smoke-release) make -C GalaxyApp -o generate smoke-release ;;
+    build-*) make -C "tools/${1#build-}" build ;;
+  esac
+}
+
+# One build, its output in its log and its time in seconds beside it.
+pk_run() {
+  local name="$1" started=$SECONDS status=0
+  pk_build "$name" </dev/null >"$logdir/$name.log" 2>&1 || status=$?
+  echo "$((SECONDS - started))" >"$logdir/$name.seconds"
+  return "$status"
+}
+
+# Each build in a process group of its own (set -m), so an interrupted run
+# stops every build it started, and nothing else.
+pids=()
+# shellcheck disable=SC2329 # run by the trap below
+pk_stop() {
+  local pid
+  for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  exit 130
+}
+trap pk_stop INT TERM
+
+say "Building ${#TOOLS[@]} tools, the smoke checks (Release) and Galaxy.app (Release) side by side"
+set -m
+for b in "${builds[@]}"; do
+  pk_run "$b" &
+  pids+=("$!")
+done
+failed=()
+for i in "${!builds[@]}"; do
+  b="${builds[$i]}"
+  status=0
+  wait "${pids[$i]}" || status=$?
+  seconds="$(cat "$logdir/$b.seconds" 2>/dev/null || echo '?')"
+  if (( status == 0 )); then
+    printf '    %s passed in %s s\n' "$b" "$seconds"
+  else
+    failed+=("$b")
+    printf '    %s FAILED in %s s (exit %s)\n' "$b" "$seconds" "$status"
+  fi
+done
+set +m
+trap - INT TERM
+
+if (( ${#failed[@]} > 0 )); then
+  for b in "${failed[@]}"; do
+    printf '\n--- %s: the last 40 lines of %s\n' "$b" "$logdir/$b.log" >&2
+    tail -40 "$logdir/$b.log" >&2
+  done
+  die "failed: ${failed[*]}; nothing was staged or signed. Logs: $logdir"
+fi
 sed -n '/^canary:/,$p' "$logdir/smoke-release.log" | sed 's/^/  /' >&2
 
-say "Building Galaxy.app (Release)"
-run_logged "build-app" make -C GalaxyApp release
 app_product="GalaxyApp/build/Build/Products/Release/Galaxy.app"
 [[ -d "$app_product" ]] || die "the app build produced nothing at $app_product"
 

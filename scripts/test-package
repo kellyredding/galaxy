@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+#
+# test-package: runs bin/package in a scratch repository whose tool builds, app
+# build and smoke checks are stand-ins, with stand-ins for Xcode's, Crystal's
+# and the signing commands first on PATH. Checks that the project is generated
+# once, every build runs side by side, and a failed tool build, smoke check or
+# app build stops the run, naming it, before anything is staged or signed.
+# Everything lives in one temp folder, removed on exit. Run by make check.
+# shellcheck disable=SC2016 # the stand-ins' own variables, quoted as they run
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+tp_cleanup() { rm -rf "${tmp:?}"; }
+trap tp_cleanup EXIT
+unset MAKEFLAGS MFLAGS MAKELEVEL
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  GIT_AUTHOR_NAME=package-test GIT_AUTHOR_EMAIL=package-test@example.com \
+  GIT_COMMITTER_NAME=package-test GIT_COMMITTER_EMAIL=package-test@example.com
+
+# The tools bin/package builds, read from it so the two can't drift apart.
+read -r -a tools <<<"$(sed -n 's/^TOOLS=(\(.*\))$/\1/p' "$root/bin/package")"
+[ "${#tools[@]}" -gt 0 ] || { echo "test-package: no TOOLS=(...) in bin/package" >&2; exit 1; }
+builds=$((${#tools[@]} + 2))
+
+# --- The scratch repository ------------------------------------------------
+
+r="$tmp/r"
+mkdir -p "$r/bin/lib" "$r/GalaxyApp"
+cp "$root/bin/package" "$r/bin/"
+cp "$root/bin/lib/universal.sh" "$root/bin/lib/signing-env.sh" "$root/bin/lib/sign-app.sh" "$r/bin/lib/"
+echo 1.2.3 >"$r/VERSION"
+for t in "${tools[@]}"; do
+  mkdir -p "$r/tools/$t"
+  printf '.PHONY: build\nbuild:\n\t@"$(TP_STUB)" build-%s\n' "$t" >"$r/tools/$t/Makefile"
+done
+# Shaped as the real one is: both builds depend on generate.
+cat >"$r/GalaxyApp/Makefile" <<'EOF'
+.PHONY: generate smoke-release release
+generate:
+	@"$(TP_STUB)" generate
+smoke-release: generate
+	@"$(TP_STUB)" smoke-release
+release: generate
+	@"$(TP_STUB)" build-app
+EOF
+git init --quiet -b development "$r"
+git -C "$r" add -A
+git -C "$r" commit --quiet -m "test(package): start"
+
+# One stand-in build step, run from its own folder as make runs it: records
+# itself in $TP_DIR/calls, fails when named in TP_FAIL, dies of SIGTERM when
+# named in TP_KILL, and leaves behind what the real step would. With
+# TP_BARRIER=N it waits (up to 20 s) until N steps have started, noting in
+# $TP_DIR/alone any that gave up, so steps run one after another show there.
+cat >"$tmp/stub" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+name="$1"
+echo "$name" >>"$TP_DIR/calls"
+case " ${TP_KILL:-} " in *" $name "*) kill -TERM $$ ;; esac
+case " ${TP_FAIL:-} " in *" $name "*) echo "$name: the stand-in fails on purpose"; exit 1 ;; esac
+if [ "$name" != generate ] && [ -n "${TP_BARRIER:-}" ]; then
+  mkdir -p "$TP_DIR/started"
+  touch "$TP_DIR/started/$name"
+  i=0
+  while [ "$(find "$TP_DIR/started" -type f | wc -l)" -lt "$TP_BARRIER" ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 100 ]; then echo "$name" >>"$TP_DIR/alone"; break; fi
+    sleep 0.2
+  done
+fi
+case "$name" in
+  generate) ;;
+  smoke-release) echo "canary: the stand-in's report" ;;
+  build-app)
+    app=build/Build/Products/Release/Galaxy.app/Contents
+    mkdir -p "$app/MacOS"
+    printf '#!/bin/sh\nexit 0\n' >"$app/MacOS/Galaxy"
+    chmod +x "$app/MacOS/Galaxy"
+    cat >"$app/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key><string>0</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+</dict></plist>
+PLIST
+    ;;
+  build-*)
+    tool="${name#build-}"
+    bin="galaxy-$tool"; [ "$tool" = galaxy ] && bin=galaxy
+    mkdir -p build
+    printf '#!/bin/sh\necho "%s 1.0.0"\n' "$bin" >"build/$bin"
+    chmod +x "build/$bin"
+    ;;
+esac
+EOF
+chmod +x "$tmp/stub"
+
+# Commands bin/package runs itself. Those only staging, the architecture check
+# or signing run record their call; the build tools fail if anything calls them,
+# since only the stand-in builds should run.
+mkdir -p "$tmp/bin"
+tp_command() { printf '#!/bin/sh\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
+tp_command uname '[ "$1" = -m ] && echo arm64 || exec /usr/bin/uname "$@"'
+tp_command sw_vers 'echo 26.0'
+tp_command xcodebuild '[ "$1" = -showComponent ] && { echo "Status: installed"; exit 0; }; echo "xcodebuild $*" >>"$TP_DIR/calls"; exit 1'
+for tp_cmd in xcodegen ast-grep crystal node; do
+  tp_command "$tp_cmd" "echo \"$tp_cmd \$*\" >>\"\$TP_DIR/calls\"; exit 1"
+done
+tp_command shards 'echo "shards $*" >>"$TP_DIR/calls"; echo 1.0.0'
+tp_command otool 'echo "otool $*" >>"$TP_DIR/calls"; printf "%s:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n" "$4"'
+tp_command lipo 'echo "lipo $*" >>"$TP_DIR/calls"'
+tp_command vtool 'echo "    minos 15.0"'
+tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"'
+
+# --- Running it --------------------------------------------------------------
+
+passed=0
+failed=0
+tp_check() {
+  local name="$1"
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+    echo "  ok    $name"
+  else
+    failed=$((failed + 1))
+    echo "  FAIL  $name" >&2
+  fi
+}
+
+# Runs bin/package --local --sign adhoc with the stand-ins and the given
+# variables (TP_FAIL=..., TP_BARRIER=...), from a clean slate; its output goes
+# to $tmp/out and its exit status to $status.
+status=0
+tp_package() {
+  rm -rf "${tmp:?}/d" "${tmp:?}/dist" "${tmp:?}/t"
+  git -C "$r" clean --quiet -fdx
+  mkdir -p "$tmp/d" "$tmp/t"
+  : >"$tmp/d/calls"
+  status=0
+  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STUB="$tmp/stub" \
+    "$r/bin/package" --local --sign adhoc --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
+}
+
+# The last output names what it wanted, or is shown.
+tp_says() {
+  grep -qF -- "$1" "$tmp/out" || {
+    sed 's/^/        /' "$tmp/out" >&2
+    return 1
+  }
+}
+tp_called() { grep -q -- "^$1" "$tmp/d/calls"; }
+tp_not_called() { ! tp_called "$1"; }
+tp_no_archive() { [ ! -e "$tmp/dist/galaxy-darwin.tar.gz" ]; }
+
+# Nothing staged (shards reads each tool's version), checked (otool) or signed.
+tp_stopped_before_staging() {
+  tp_not_called shards && tp_not_called otool && tp_not_called codesign && tp_no_archive
+}
+
+echo "package"
+
+tp_package TP_BARRIER="$builds"
+tp_check "packages when every build passes" test "$status" = 0
+tp_check "packages when every build passes: writes the archive" test -s "$tmp/dist/galaxy-darwin.tar.gz"
+tp_check "generates the project once" test "$(grep -c '^generate$' "$tmp/d/calls")" = 1
+tp_check "generates the project before any build" test "$(head -1 "$tmp/d/calls")" = generate
+tp_check "runs the smoke checks built as the app ships" tp_called smoke-release
+tp_check "runs all $builds builds side by side" test ! -e "$tmp/d/alone"
+tp_check "stages and signs only after every build" \
+  test "$(grep -n '^shards' "$tmp/d/calls" | head -1 | cut -d: -f1)" -gt "$((builds + 1))"
+tp_check "signs" tp_called codesign
+tp_check "calls no build tool itself" \
+  test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node) ' "$tmp/d/calls" || true)"
+
+for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the app build:build-app"; do
+  label="${tp_case%%:*}"
+  step="${tp_case#*:}"
+  tp_package TP_FAIL="$step"
+  tp_check "stops when $label fails" test "$status" != 0
+  tp_check "stops when $label fails: names it" tp_says "failed: $step;"
+  tp_check "stops when $label fails: shows its log" tp_says "$step: the stand-in fails on purpose"
+  tp_check "stops when $label fails: before staging or signing" tp_stopped_before_staging
+done
+
+tp_package TP_FAIL="build-diff build-app"
+tp_check "names every build that failed" tp_says "failed: build-diff build-app;"
+tp_check "names every build that failed: before staging or signing" tp_stopped_before_staging
+
+tp_package TP_KILL=build-timeline
+tp_check "stops when a build is killed by a signal" test "$status" != 0
+tp_check "stops when a build is killed by a signal: names it" tp_says "failed: build-timeline;"
+tp_check "stops when a build is killed by a signal: before staging or signing" tp_stopped_before_staging
+
+echo "package: $passed passed, $failed failed"
+[ "$failed" = 0 ]
