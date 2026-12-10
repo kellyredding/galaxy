@@ -134,6 +134,13 @@ describe "galaxy session" do
     stdout.should contain("send it again under a new id")
   end
 
+  it "says new and resume both refuse an untrusted start folder, and what counts as trusted" do
+    _, stdout, _ = galaxy(["session", "help"])
+    stdout.should contain("`new` and `resume`\nrefuse a start folder (--dir) Claude Code hasn't trusted")
+    stdout.should contain("by a trusted folder above it but below ~,\nunless it holds .mcp.json or .claude/settings*.json.")
+    stdout.should contain("and as new is when its start\n  folder isn't trusted.")
+  end
+
   describe "new" do
     it "sends session.create with the absolute directory and prints the reply" do
       fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","name":"Worker","owner":"Atlas lead"}) }

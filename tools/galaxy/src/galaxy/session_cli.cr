@@ -607,9 +607,12 @@ module Galaxy
       plan mode, and keeps that through /clear, handoff and resume. Only the
       owner, holding the token `new` printed, can lock, release, send, discard,
       clear, resume, stop, dismiss, restore or rename it, and send, discard,
-      clear, resume, stop and dismiss also need the lock. --dir must be a
-      folder Claude Code already trusts: nobody can answer the trust dialog in
-      a locked session, so `new` refuses any other.
+      clear, resume, stop and dismiss also need the lock. `new` and `resume`
+      refuse a start folder (--dir) Claude Code hasn't trusted: nobody can
+      answer the trust dialog in a locked session. A folder counts as trusted
+      by its own entry; inside a git repo, by its top level or a trusted
+      folder between; outside one, by a trusted folder above it but below ~,
+      unless it holds .mcp.json or .claude/settings*.json.
       Kelly can force the lock open from Galaxy's Ledger tab; lock again with
       the same token afterwards. --token may come from GALAXY_SESSION_TOKEN.
       <id> is the full id `new` printed, or a unique head or tail of it of
@@ -666,8 +669,9 @@ module Galaxy
 
       RESUME:
         resume is refused with holder_pid when another process holds the
-        conversation (unless --stop-holder). Otherwise it waits as above and
-        prints {"accepted": true, "opening_event_id": ...}; with --no-wait it
+        conversation (unless --stop-holder), and as new is when its start
+        folder isn't trusted. Otherwise it waits as above and prints
+        {"accepted": true, "opening_event_id": ...}; with --no-wait it
         answers {"accepted": true} at once, and the resume is reported as
         session:resumed, or session.resume:failed with {"error"}.
 
