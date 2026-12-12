@@ -978,10 +978,8 @@ class SessionManager: ObservableObject {
             session.expectResumeTurn()
             session.awaitResumeReady { [weak session] in
                 session?.sendCommand("/galaxy:resume") { outcome in
-                    // A /galaxy:resume that never landed opens no turn, and
-                    // the inbox would otherwise wait for one forever.
                     if case .accepted = outcome { return }
-                    session?.releaseOpeningWait(trigger: "/galaxy:resume not accepted")
+                    session?.resumeNotTaken(outcome)
                 }
                 // The restored screen can come back garbled (a
                 // resize artifact on the freshly recreated backend),

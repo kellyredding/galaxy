@@ -1374,6 +1374,10 @@ class Session: Identifiable, ObservableObject {
         )
         isInTurn = true
         turnStartTime = Date()
+        if openingWait.resumeUnstarted {
+            openingWait.turnStarted()
+            SessionSubmit.log("inbox hold lifted: a turn started session=\(sessionRef)")
+        }
         onTurnStart?(self)
     }
 
@@ -1572,6 +1576,47 @@ class Session: Identifiable, ObservableObject {
         openingWait.release()
         noteInputReadyIfFirst()
         inboxConsumer.wake()
+    }
+
+    /// A `/galaxy:resume` that wasn't accepted opens no turn. A locked driven
+    /// session holds its inbox instead of draining it into whatever prompt
+    /// swallowed the resume; anything else releases the wait as before.
+    func resumeNotTaken(_ outcome: SubmitOutcome) {
+        let holds = OpeningWait.holdsResume(
+            accepted: outcome == .accepted,
+            turnRunning: isInTurn || outcome == .unverifiable,
+            driven: isDriven,
+            locked: isInputLocked,
+            running: isRunning && !hasExited)
+        guard holds else {
+            releaseOpeningWait(trigger: "/galaxy:resume not accepted")
+            return
+        }
+        openingWait.resumeNotTaken()
+        guard openingWait.resumeUnstarted else { return }
+        let submitOutcome = outcome == .abandoned ? "abandoned" : "unconfirmed"
+        SessionSubmit.log(
+            "inbox held: /galaxy:resume \(submitOutcome), no turn started"
+                + " session=\(sessionRef)")
+        let detail = openingWait.inputHeldDetail(outcome: submitOutcome)
+        whenLedgerSessionKnown { ledgerSessionId in
+            TimelineService.record(
+                ledgerSessionId: ledgerSessionId,
+                eventType: OpeningWait.inputHeldEventType,
+                source: "galaxy-app/driven",
+                detailData: detail
+            )
+        }
+    }
+
+    /// An opening a person may release by hand: one that never came, or a
+    /// resume hold once nobody's lock is on the session.
+    var canReleaseOpening: Bool {
+        switch submitBlockReason {
+        case .awaitingOpening: return true
+        case .resumeUnstarted: return !isInputLocked
+        default: return false
+        }
     }
 
     /// Record `session:input-ready` the first time this launch can take a
@@ -2214,6 +2259,13 @@ extension Session: AgentInboxHost {
         case .awaitingOpening:
             return "the session's opening turn hasn't ended yet; if it never "
                 + "started, Sessions ▸ Mark Session Ready releases it"
+        case .resumeUnstarted:
+            let cause = "its resume started no turn, so Claude Code may be showing a prompt; "
+            return isInputLocked
+                ? cause + "nothing is typed in until a turn starts or you take it over "
+                    + "(Ledger tab ▸ Force release)"
+                : cause + "answer the prompt in the terminal, then Sessions ▸ Mark "
+                    + "Session Ready releases it"
         }
     }
 
@@ -2241,6 +2293,9 @@ extension Session: AgentInboxHost {
         case neverReady = "never-reported-ready"
         /// Ready, but the launch's opening turn has not ended yet.
         case awaitingOpening = "awaiting-opening"
+        /// A driven session's `/galaxy:resume` was not taken, and no turn has
+        /// started since. Releasable by hand only once the session is unlocked.
+        case resumeUnstarted = "resume-started-no-turn"
 
         /// Human phrasing, for the log.
         var phrase: String {
@@ -2251,6 +2306,7 @@ extension Session: AgentInboxHost {
             case .awaitingReset: return "waiting on a post-reset session:ready"
             case .neverReady: return "never reported ready"
             case .awaitingOpening: return "waiting for its opening turn"
+            case .resumeUnstarted: return "held: its resume started no turn"
             }
         }
     }
@@ -2260,7 +2316,7 @@ extension Session: AgentInboxHost {
     /// the reader.
     var canReleaseBlock: Bool {
         submitBlockReason == .awaitingReset || submitBlockReason == .neverReady
-            || submitBlockReason == .awaitingOpening
+            || canReleaseOpening
     }
 
     /// Through `markReady`, so a `/galaxy:resume` or `/handoff` the session
@@ -2271,7 +2327,7 @@ extension Session: AgentInboxHost {
             completion(false)
             return
         }
-        if submitBlockReason == .awaitingOpening {
+        if canReleaseOpening {
             releaseOpeningWait(trigger: "inbox\(force ? ", forced" : "")")
             completion(true)
             return
@@ -2301,6 +2357,7 @@ extension Session: AgentInboxHost {
         if !isReady {
             return hasEverBeenReady ? .awaitingReset : .neverReady
         }
+        if openingWait.resumeUnstarted { return .resumeUnstarted }
         if openingWait.isAwaiting { return .awaitingOpening }
         return nil
     }

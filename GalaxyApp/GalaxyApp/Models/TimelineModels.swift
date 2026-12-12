@@ -147,6 +147,10 @@ let timelineEventRegistry: [String: EventRegistration] = [
     "session:stopped":     EventRegistration(resource: .session, mode: .point),
     "session:exited":      EventRegistration(resource: .session, mode: .point),
     "session:input-ready": EventRegistration(resource: .session, mode: .point),
+    OpeningWait.inputHeldEventType:
+        EventRegistration(
+            resource: .session, mode: .point
+        ),
     "session:dismissed":   EventRegistration(resource: .session, mode: .point),
     "session:restored":    EventRegistration(resource: .session, mode: .point),
     "timeline:marker":
@@ -624,6 +628,8 @@ enum TimelineTooltipFormatter {
             return "Session Exited"
         case "session:input-ready":
             return "Ready for Input"
+        case OpeningWait.inputHeldEventType:
+            return "Input Held"
         case "session:dismissed":
             return "Session Dismissed"
         case "session:restored":
@@ -735,6 +741,8 @@ enum TimelineTooltipFormatter {
             return sessionExitedLines(dict)
         case "session:input-ready":
             return inputReadyLines(dict)
+        case OpeningWait.inputHeldEventType:
+            return inputHeldLines(dict)
         case "timeline:marker":
             return markerLines(dict)
         default:
@@ -1253,6 +1261,19 @@ enum TimelineTooltipFormatter {
         }
         if d["released_by_hand"] as? Bool == true {
             lines.append("released by hand")
+        }
+        return lines
+    }
+
+    private static func inputHeldLines(
+        _ d: [String: Any]
+    ) -> [String] {
+        var lines: [String] = []
+        if d["reason"] as? String == "resume_started_no_turn" {
+            lines.append("resume started no turn")
+        }
+        if let outcome = d["submit_outcome"] as? String {
+            lines.append("/galaxy:resume \(outcome)")
         }
         return lines
     }

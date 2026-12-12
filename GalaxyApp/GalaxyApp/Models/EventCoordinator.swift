@@ -527,7 +527,8 @@ final class EventCoordinator {
         //
         // `.neverReady` is released as asked: by construction it means
         // the agent has been sitting at a prompt with nothing owed.
-        // `.awaitingOpening` too: a person judged the opening isn't coming.
+        // `.awaitingOpening` too: a person judged the opening isn't coming;
+        // `.resumeUnstarted` likewise, but only once the session is unlocked.
         // `.awaitingReset` is released only once the timeline records
         // the reset, and then through `markReady`, so the command it
         // owes still goes first. Anything else is transient.
@@ -542,7 +543,7 @@ final class EventCoordinator {
                     session.recoverLostReady(trigger: "manual ready")
                     return
                 }
-                if why == .awaitingOpening {
+                if session.canReleaseOpening {
                     session.releaseOpeningWait(trigger: "manual ready")
                     return
                 }

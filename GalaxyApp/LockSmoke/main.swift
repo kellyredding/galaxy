@@ -1121,12 +1121,12 @@ check("an opening that ends before the lookup answers still counts") {
     return stillWaiting && !wait.isAwaiting && wait.openingEventID == 41
 }
 
-check("a resume holds for its /galaxy:resume turn") {
+check("a resume holds for its /galaxy:resume turn, and never as a resume hold") {
     var wait = OpeningWait.quiet
     wait.expectTurn()
-    let held = wait.isAwaiting
+    let held = wait.isAwaiting && !wait.resumeUnstarted
     wait.turnEnded(eventID: 9)
-    return held && !wait.isAwaiting && wait.openingEventID == 9
+    return held && !wait.isAwaiting && wait.openingEventID == 9 && !wait.resumeUnstarted
 }
 
 check("releasing by hand ends the wait and says so in the event") {
@@ -1135,6 +1135,67 @@ check("releasing by hand ends the wait and says so in the event") {
     wait.release()
     return !wait.isAwaiting && wait.inputReadyDetail["released_by_hand"] as? Bool == true
         && (wait.inputReadyDetail["opening_event_id"] is NSNull)
+}
+
+check("a resume that isn't taken holds, and the held row names the reason") {
+    var wait = OpeningWait.quiet
+    wait.expectTurn()
+    wait.resumeNotTaken()
+    let detail = wait.inputHeldDetail(outcome: "unconfirmed")
+    return wait.isAwaiting && wait.resumeUnstarted
+        && OpeningWait.inputHeldEventType == "session:input-held"
+        && detail["reason"] as? String == "resume_started_no_turn"
+        && detail["submit_outcome"] as? String == "unconfirmed"
+}
+
+check("a turn starting lifts the resume hold, and its end names that turn") {
+    var wait = OpeningWait.quiet
+    wait.expectTurn()
+    wait.resumeNotTaken()
+    wait.turnStarted()
+    let lifted = !wait.resumeUnstarted && wait.isAwaiting
+    wait.turnEnded(eventID: 9)
+    return lifted && !wait.isAwaiting && wait.openingEventID == 9
+        && wait.inputReadyDetail["released_by_hand"] == nil
+}
+
+check("releasing a resume hold by hand ends it and says so in the event") {
+    var wait = OpeningWait.quiet
+    wait.expectTurn()
+    wait.resumeNotTaken()
+    wait.release()
+    return !wait.resumeUnstarted && !wait.isAwaiting
+        && wait.inputReadyDetail["released_by_hand"] as? Bool == true
+        && (wait.inputReadyDetail["opening_event_id"] is NSNull)
+}
+
+check("a resume not taken holds nothing after the first turn ended, or on a quiet launch") {
+    var ended = OpeningWait.quiet
+    ended.expectTurn()
+    ended.turnEnded(eventID: 9)
+    ended.resumeNotTaken()
+    var quiet = OpeningWait.quiet
+    quiet.resumeNotTaken()
+    return !ended.resumeUnstarted && !ended.isAwaiting
+        && !quiet.resumeUnstarted && !quiet.isAwaiting
+}
+
+check("only a running, locked driven session with no turn holds a resume not taken") {
+    func holds(
+        accepted: Bool = false, turnRunning: Bool = false, driven: Bool = true,
+        locked: Bool = true, running: Bool = true
+    ) -> Bool {
+        OpeningWait.holdsResume(
+            accepted: accepted, turnRunning: turnRunning, driven: driven,
+            locked: locked, running: running)
+    }
+    return holds()
+        && !holds(locked: false)
+        && !holds(driven: false)
+        && !holds(driven: false, locked: false)
+        && !holds(accepted: true)
+        && !holds(turnRunning: true)
+        && !holds(running: false)
 }
 
 // MARK: - Result

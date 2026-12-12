@@ -1300,9 +1300,9 @@ class MenuActions: NSObject {
     }
 
     /// Sessions ▸ Mark Session Ready. Releases a queue whose readiness signal
-    /// never arrived: at once for `.neverReady` and for an opening turn that
-    /// never came, and after a reset or resume only once the timeline confirms
-    /// it, saying so when it cannot.
+    /// never arrived: at once for `.neverReady`, for an opening turn that never
+    /// came and for an unlocked resume hold, and after a reset or resume only
+    /// once the timeline confirms it, saying so when it cannot.
     @objc func markSessionReady(_ sender: Any?) {
         MainActor.assumeIsolated {
             guard let session = SessionManager.shared.activeSession
@@ -1324,7 +1324,7 @@ class MenuActions: NSObject {
                 }
                 return
             }
-            if session.submitBlockReason == .awaitingOpening {
+            if session.canReleaseOpening {
                 session.releaseOpeningWait(trigger: "menu")
                 return
             }
@@ -1412,7 +1412,7 @@ extension MenuActions: NSMenuItemValidation {
             guard let session = SessionManager.shared.activeSession
             else { return false }
             return session.submitBlockReason == .neverReady
-                || session.submitBlockReason == .awaitingOpening
+                || session.canReleaseOpening
                 || session.canRecoverLostReady
 
         // Chrome font items: bound-checked against the live

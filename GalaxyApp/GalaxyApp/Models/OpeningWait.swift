@@ -20,6 +20,9 @@ struct OpeningWait: Equatable {
     /// launch had one and the end carried a row.
     private(set) var openingEventID: Int64?
     private(set) var releasedByHand = false
+    /// A resume's `/galaxy:resume` was not taken, so Claude Code may be showing
+    /// a prompt of its own. Held until a turn starts or a person releases it.
+    private(set) var resumeUnstarted = false
 
     /// Plain `claude`, a persona with no opening message, or a resume that
     /// sends nothing.
@@ -46,6 +49,26 @@ struct OpeningWait: Equatable {
         expectation = .expected
         firstTurnEnded = false
         openingEventID = nil
+        resumeUnstarted = false
+    }
+
+    mutating func resumeNotTaken() {
+        guard expectation == .expected, !firstTurnEnded else { return }
+        resumeUnstarted = true
+    }
+
+    /// The opening wait carries on, so the turn's end still names it.
+    mutating func turnStarted() {
+        resumeUnstarted = false
+    }
+
+    /// Whether a `/galaxy:resume` that wasn't accepted holds the inbox rather
+    /// than releasing it. Only a driven session still locked to its driver is
+    /// held: nobody there can answer whatever prompt swallowed the resume.
+    static func holdsResume(
+        accepted: Bool, turnRunning: Bool, driven: Bool, locked: Bool, running: Bool
+    ) -> Bool {
+        !accepted && !turnRunning && driven && locked && running
     }
 
     /// Only the first turn to end after launch counts. If it ends before the
@@ -62,6 +85,7 @@ struct OpeningWait: Equatable {
         expectation = .none
         openingEventID = nil
         releasedByHand = true
+        resumeUnstarted = false
     }
 
     /// From `claude-persona show <persona> --json`: whether a fresh launch
@@ -82,5 +106,15 @@ struct OpeningWait: Equatable {
         var detail: [String: Any] = ["opening_event_id": openingEventID.map { $0 as Any } ?? NSNull()]
         if releasedByHand { detail["released_by_hand"] = true }
         return detail
+    }
+
+    /// `session:input-held`: recorded for a driven session, in place of
+    /// input-ready, when its resume started no turn and the inbox is held.
+    static let inputHeldEventType = "session:input-held"
+
+    /// - Parameter outcome: what became of `/galaxy:resume`, `unconfirmed` or
+    ///   `abandoned`.
+    func inputHeldDetail(outcome: String) -> [String: Any] {
+        ["reason": "resume_started_no_turn", "submit_outcome": outcome]
     }
 }
