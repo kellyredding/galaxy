@@ -63,8 +63,12 @@ module Galaxy
   # Input ready: a driven session records session:input-ready {opening_event_id
   # (row id|null), released_by_hand?} the first time after each launch it can
   # take a prompt: after a persona's opening turn or Galaxy's /galaxy:resume
-  # turn, at once otherwise. new and resume wait for it (or session:exited)
-  # on the watch socket unless --no-wait.
+  # turn, at once otherwise. A locked one whose /galaxy:resume was not taken
+  # records session:input-held {reason: "resume_started_no_turn",
+  # submit_outcome: "unconfirmed"|"abandoned"} instead and holds its inbox until
+  # a turn starts or Kelly takes it over and releases it (then input-ready).
+  # new and resume wait for input-ready, input-held or session:exited on the
+  # watch socket unless --no-wait.
   #
   # Watching: galaxy-watch.sock, one connection per subscriber.
   #   client -> {"v":1,"subscribe":"<galaxy session id>"}   (then only reads)
@@ -93,6 +97,8 @@ module Galaxy
     EXIT_NOT_YOURS = 4
     EXIT_BUSY      = 5
     ERROR_EXITS    = {"not_yours" => EXIT_NOT_YOURS, "sidebar_busy" => EXIT_BUSY}
+    # new and resume, when the resume started no turn and Galaxy holds input.
+    EXIT_HELD = ReadyWait::EXIT_HELD
 
     FULL_ID      = /\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\z/
     MIN_SHORT_ID = 6
@@ -629,7 +635,8 @@ module Galaxy
         null means the session started quietly. The moment is recorded as
         session:input-ready. If the session exits first, the reply carries
         "input_ready": false, the reason goes to stderr and the exit status
-        is 1 (#{EXIT_TIMEOUT} on --timeout). The id and token are printed
+        is 1 (#{EXIT_TIMEOUT} on --timeout, #{EXIT_HELD} when a resume started no
+        turn: see RESUME). The id and token are printed
         either way. --no-wait answers at once, as before; a send made then
         still waits in Galaxy until the session can take it.
 
@@ -674,6 +681,18 @@ module Galaxy
         {"accepted": true, "opening_event_id": ...}; with --no-wait it
         answers {"accepted": true} at once, and the resume is reported as
         session:resumed, or session.resume:failed with {"error"}.
+
+        If Claude Code doesn't take /galaxy:resume (it may be showing a
+        prompt nobody can answer while the session is locked), no turn
+        starts and Galaxy records session:input-held with {"reason":
+        "resume_started_no_turn", "submit_outcome"} in place of
+        session:input-ready. It holds the inbox: sends are still accepted
+        and queued, in order, but none is typed in. The wait ends there with
+        "input_ready": false and exit #{EXIT_HELD}. The hold lifts when a
+        turn starts, and that turn's end is recorded as session:input-ready
+        naming it; or when Kelly takes the session over and releases it by
+        hand, recorded as session:input-ready with "released_by_hand": true.
+        Either way the queue then drains.
 
       STOPPING:
         A driven session's process exiting is reported as session:exited,

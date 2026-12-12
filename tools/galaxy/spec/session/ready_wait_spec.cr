@@ -18,6 +18,18 @@ describe Galaxy::ReadyWait do
       "the session exited before it was ready for input (exit code 1, stopped by user)", 1))
   end
 
+  it "stops waiting with exit 6 when the resume started no turn" do
+    detail = JSON.parse(%({"reason":"resume_started_no_turn","submit_outcome":"unconfirmed"}))
+    result = Galaxy::ReadyWait.decide("session:input-held", detail)
+    result.should eq(Galaxy::ReadyWait::NotReady.new(
+      "the resume started no turn, so the session may be showing a prompt; " \
+      "Galaxy holds its inbox until a turn starts or Kelly takes it over", 6))
+  end
+
+  it "waits for input-held as well as input-ready and exited" do
+    Galaxy::ReadyWait::FILTER.split(",").should eq(["session:input-ready", "session:input-held", "session:exited"])
+  end
+
   it "still fails an exit with no detail" do
     result = Galaxy::ReadyWait.decide("session:exited", JSON::Any.new(nil))
     result.should eq(Galaxy::ReadyWait::NotReady.new("the session exited before it was ready for input", 1))

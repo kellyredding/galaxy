@@ -697,6 +697,27 @@ describe "galaxy session" do
       fake.try(&.close)
       watch.try(&.close)
     end
+
+    it "resume stops waiting with exit 6 when the resume started no turn" do
+      fake = FakeGalaxy.new do |e|
+        e["event"].as_s == "session.resume" ? %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true}) : %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","ledger_session_id":830}})
+      end
+      watch = fake_watch([%({"v":1,"event_id":30,"type":"session:input-held","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
+      timeline = fake_timeline(
+        %({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":12}"}),
+        after_20: %({"id":30,"event_type":"session:input-held","occurred_at":"2026-12-08 17:02:11","source":"galaxy-app/driven","detail_data":"{\\"reason\\":\\"resume_started_no_turn\\",\\"submit_outcome\\":\\"unconfirmed\\"}"}))
+
+      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "5"],
+        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
+
+      code.should eq(6)
+      JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true,"input_ready":false})))
+      err.should contain("the resume started no turn")
+      err.should contain("Galaxy holds its inbox until a turn starts or Kelly takes it over")
+    ensure
+      fake.try(&.close)
+      watch.try(&.close)
+    end
   end
 
   describe "wait" do

@@ -73,6 +73,19 @@ turn. A driven session records `session:input-ready` when the hold lifts, and
 `new` and `resume` wait for it. Mark Session Ready releases an opening that
 never comes.
 
+**A resume that starts no turn holds the inbox.** When a locked driven
+session's `/galaxy:resume` isn't taken, Claude Code may be showing a prompt
+nobody can answer, and draining the queue into it would only press Enter on
+that prompt again and again. So Galaxy records `session:input-held`
+(`{"reason": "resume_started_no_turn", "submit_outcome": "unconfirmed" |
+"abandoned"}`) instead of `session:input-ready`, `new` and `resume` stop waiting
+with exit 6, and nothing is typed in. Messages sent meanwhile are accepted and
+queue in order. The hold lifts when a turn starts, and that turn's end records
+`session:input-ready` naming it. Force release alone doesn't drain it: once the
+session is unlocked, the user answers the prompt and releases it with Mark
+Session Ready, recorded as `session:input-ready` with `released_by_hand`.
+Unlocked or undriven sessions release the wait at once, as before.
+
 ## A clear reaches a driver as three events and a turn
 
 A clear, whether Galaxy's auto-clear, the menu or the driver's `clear`:

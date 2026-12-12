@@ -36,6 +36,10 @@ module GalaxyLedger
     # person says the opening is not coming.
     AWAITING_OPENING_REASON = "awaiting-opening"
 
+    # Mirrors `Session.SubmitBlock.resumeUnstarted.rawValue`: a driven session
+    # whose resume started no turn. Releasable by hand only once unlocked.
+    RESUME_UNSTARTED_REASON = "resume-started-no-turn"
+
     # One session, as the app last described it.
     record Session,
       ledger_session_id : Int64?,
@@ -43,7 +47,8 @@ module GalaxyLedger
       claude_session_id : String?,
       inbox_depth : Int32,
       block_reason : String?,
-      lost_ready_recoverable : Bool = false do
+      lost_ready_recoverable : Bool = false,
+      locked : Bool = false do
       # Holding messages it cannot send.
       def stranded? : Bool
         inbox_depth > 0 && !block_reason.nil?
@@ -51,6 +56,7 @@ module GalaxyLedger
 
       def recoverable? : Bool
         block_reason == RECOVERABLE_REASON || block_reason == AWAITING_OPENING_REASON ||
+          (block_reason == RESUME_UNSTARTED_REASON && !locked) ||
           awaiting_lost_ready?
       end
 
@@ -109,6 +115,7 @@ module GalaxyLedger
           inbox_depth: node["inboxDepth"]?.try(&.as_i?) || 0,
           block_reason: node["submitBlockReason"]?.try &.as_s?,
           lost_ready_recoverable: node["lostReadyRecoverable"]?.try(&.as_bool?) || false,
+          locked: node["driven"]?.try(&.as_h?).try(&.["locked"]?).try(&.as_bool?) || false,
         )
       end
 

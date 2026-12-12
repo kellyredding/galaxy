@@ -4,6 +4,7 @@ private def app_session(
   block_reason : String?,
   lost_ready_recoverable : Bool = false,
   inbox_depth : Int32 = 1,
+  locked : Bool = false,
 ) : GalaxyLedger::AppState::Session
   GalaxyLedger::AppState::Session.new(
     ledger_session_id: 7_i64,
@@ -12,6 +13,7 @@ private def app_session(
     inbox_depth: inbox_depth,
     block_reason: block_reason,
     lost_ready_recoverable: lost_ready_recoverable,
+    locked: locked,
   )
 end
 
@@ -46,6 +48,11 @@ describe GalaxyLedger::AppState do
       app_session("in-turn", lost_ready_recoverable: true)
         .recoverable?.should be_false
     end
+
+    it "is true for a resume that started no turn only once the session is unlocked" do
+      app_session("resume-started-no-turn", locked: true).recoverable?.should be_false
+      app_session("resume-started-no-turn").recoverable?.should be_true
+    end
   end
 
   describe ".read" do
@@ -76,6 +83,42 @@ describe GalaxyLedger::AppState do
         stuck.awaiting_lost_ready?.should be_true
         older.lost_ready_recoverable.should be_false
         older.recoverable?.should be_false
+      ensure
+        File.delete?(path)
+      end
+    end
+
+    it "reads whether a driven session is locked, and an undriven one as unlocked" do
+      path = "/tmp/galaxy-test-sessions-#{Random.rand(100000)}.json"
+      File.write(path, {
+        "sidebarItems" => [
+          {"session" => {
+            "ledgerSessionId"   => 1,
+            "inboxDepth"        => 1,
+            "submitBlockReason" => "resume-started-no-turn",
+            "driven"            => {"owner" => "lead", "locked" => true},
+          }},
+          {"session" => {
+            "ledgerSessionId"   => 2,
+            "inboxDepth"        => 1,
+            "submitBlockReason" => "resume-started-no-turn",
+            "driven"            => {"owner" => "lead", "locked" => false},
+          }},
+          {"session" => {
+            "ledgerSessionId" => 3,
+            "inboxDepth"      => 0,
+          }},
+        ],
+      }.to_json)
+
+      begin
+        held, released, plain = GalaxyLedger::AppState.read(path).not_nil!.sessions
+
+        held.locked.should be_true
+        held.recoverable?.should be_false
+        released.locked.should be_false
+        released.recoverable?.should be_true
+        plain.locked.should be_false
       ensure
         File.delete?(path)
       end
