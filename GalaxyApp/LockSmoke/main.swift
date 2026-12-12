@@ -1159,14 +1159,83 @@ check("a turn starting lifts the resume hold, and its end names that turn") {
         && wait.inputReadyDetail["released_by_hand"] == nil
 }
 
-check("releasing a resume hold by hand ends it and says so in the event") {
+check("taking over a held resume lifts the hold, naming who released the lock, not a hand") {
     var wait = OpeningWait.quiet
     wait.expectTurn()
     wait.resumeNotTaken()
-    wait.release()
+    wait.releaseOnUnlock(by: .user)
+    let detail = wait.inputReadyDetail
     return !wait.resumeUnstarted && !wait.isAwaiting
-        && wait.inputReadyDetail["released_by_hand"] as? Bool == true
-        && (wait.inputReadyDetail["opening_event_id"] is NSNull)
+        && detail["released_by"] as? String == "user"
+        && detail["released_by_hand"] == nil
+        && (detail["opening_event_id"] is NSNull)
+}
+
+check("releasing the lock lifts nothing unless the resume is held") {
+    var awaiting = OpeningWait.quiet
+    awaiting.expectTurn()
+    awaiting.releaseOnUnlock(by: .owner)
+    var quiet = OpeningWait.quiet
+    quiet.releaseOnUnlock(by: .user)
+    return awaiting.isAwaiting && awaiting.inputReadyDetail["released_by"] == nil
+        && !quiet.isAwaiting && quiet.inputReadyDetail["released_by"] == nil
+}
+
+check("a hand release still says so, and names no lock release") {
+    var wait = OpeningWait.pendingLookup
+    wait.resolve(expectsOpening: true)
+    wait.release()
+    return wait.inputReadyDetail["released_by_hand"] as? Bool == true
+        && wait.inputReadyDetail["released_by"] == nil
+}
+
+check("a lock released on a held resume pauses everything waiting, and later driver input") {
+    let (a, b, late) = (UUID(), UUID(), UUID())
+    var pause = HeldInputPause()
+    let paused = pause.lockReleased(resumeHeld: true, waiting: [a, b])
+    return paused == [a, b] && pause.isActive && pause.driverQueued(late)
+        && pause.pausedIDs == [a, b, late]
+}
+
+check("re-locking sends what the release paused and is still paused, and ends the pause") {
+    let (a, sentByHand, late, persons) = (UUID(), UUID(), UUID(), UUID())
+    var pause = HeldInputPause()
+    _ = pause.lockReleased(resumeHeld: true, waiting: [a, sentByHand])
+    _ = pause.driverQueued(late)
+    let resumed = pause.lockTaken(paused: [persons, a, late])
+    return resumed == [a, late] && !pause.isActive && pause.pausedIDs.isEmpty
+        && !pause.driverQueued(UUID())
+}
+
+check("the pause outlasts a turn the person starts, until the driver locks again") {
+    let queued = UUID()
+    var wait = OpeningWait.quiet
+    wait.expectTurn()
+    wait.resumeNotTaken()
+    var pause = HeldInputPause()
+    _ = pause.lockReleased(resumeHeld: wait.resumeUnstarted, waiting: [queued])
+    wait.turnStarted()
+    wait.turnEnded(eventID: 12)
+    let stillPaused = pause.isActive && pause.driverQueued(UUID())
+    return stillPaused && !wait.isAwaiting && wait.openingEventID == 12
+        && pause.lockTaken(paused: [queued]) == [queued]
+}
+
+check("a lock released or taken with nothing held changes nothing") {
+    let waiting = UUID()
+    var pause = HeldInputPause()
+    let released = pause.lockReleased(resumeHeld: false, waiting: [waiting])
+    let queuedPaused = pause.driverQueued(UUID())
+    let taken = pause.lockTaken(paused: [waiting])
+    return released.isEmpty && !queuedPaused && taken.isEmpty && pause == HeldInputPause()
+}
+
+check("a second release before the re-lock pauses nothing more") {
+    let (first, second) = (UUID(), UUID())
+    var pause = HeldInputPause()
+    _ = pause.lockReleased(resumeHeld: true, waiting: [first])
+    let again = pause.lockReleased(resumeHeld: true, waiting: [second])
+    return again.isEmpty && pause.pausedIDs == [first]
 }
 
 check("a resume not taken holds nothing after the first turn ended, or on a quiet launch") {

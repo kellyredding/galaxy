@@ -517,7 +517,12 @@ class Session: Identifiable, ObservableObject {
             guard driven != oldValue else { return }
             applyInputGates()
             if driven?.locked != oldValue?.locked {
-                if isInputLocked { holdQueuedPersonEntries() }
+                if isInputLocked {
+                    holdQueuedPersonEntries()
+                    resumeHeldInput()
+                } else {
+                    pauseHeldInput()
+                }
                 Self.manualSendRefusalChanged()
             }
             SessionPersistence.shared.markDirty()
@@ -558,6 +563,37 @@ class Session: Identifiable, ObservableObject {
             SessionSubmit.log(
                 "inbox held \(entry.sourceLabel): \(inputLockReason ?? "locked")")
         }
+    }
+
+    private var heldInputPause = HeldInputPause()
+
+    /// Pauses what a held resume kept back as its lock comes off. Relabeling
+    /// is left out on purpose: replacing an entry would drop the driver's
+    /// stall tracking for it.
+    private func pauseHeldInput() {
+        let waiting = inbox.entries
+            .filter { $0.state == .ready && !personEntryIDs.contains($0.id) }
+            .map(\.id)
+        let paused = heldInputPause.lockReleased(
+            resumeHeld: openingWait.resumeUnstarted, waiting: waiting)
+        guard heldInputPause.isActive else { return }
+        paused.forEach { inbox.setState(.paused, for: $0) }
+        SessionSubmit.log(
+            "inbox paused \(paused.count) waiting until the driver locks again:"
+                + " lock released on a held resume session=\(sessionRef)")
+    }
+
+    private func resumeHeldInput() {
+        let paused = inbox.entries
+            .filter { $0.state == .paused && !personEntryIDs.contains($0.id) }
+            .map(\.id)
+        let resumed = heldInputPause.lockTaken(paused: paused)
+        guard !resumed.isEmpty else { return }
+        resumed.forEach { inbox.setState(.ready, for: $0) }
+        SessionSubmit.log(
+            "inbox resumed \(resumed.count) paused since the lock was released"
+                + " session=\(sessionRef)")
+        inboxConsumer.wake()
     }
 
     var isDriven: Bool { driven != nil }
@@ -702,12 +738,15 @@ class Session: Identifiable, ObservableObject {
         driverInput: DrivenInputStalls.Input? = nil
     ) {
         let held = origin == .person && isInputLocked
+        let id = UUID()
+        let pausedForDriver = origin == .driver && heldInputPause.driverQueued(id)
         let entry = AgentInboxEntry(
+            id: id,
             body: text,
             sourceLabel: held ? sourceLabel + Self.heldLabelSuffix : sourceLabel,
             delivery: delivery,
             retry: retry,
-            state: held ? .paused : .ready)
+            state: held || pausedForDriver ? .paused : .ready)
         if let driverInput { watchForStall(of: entry.id, driverInput) }
         inbox.enqueue(entry)
         if origin == .person { personEntryIDs.insert(entry.id) }
@@ -723,6 +762,7 @@ class Session: Identifiable, ObservableObject {
             "inbox enqueued \(sourceLabel) — \(text.utf8.count) bytes,"
                 + " \(inbox.entries.count) waiting"
                 + (held ? ", held paused: \(inputLockReason ?? "locked")" : "")
+                + (pausedForDriver ? ", paused until the driver locks again" : "")
                 + (submitBlockReason.map { ", blocked: \($0.phrase)" } ?? ""))
 
         inboxConsumer.wake()
@@ -1609,14 +1649,16 @@ class Session: Identifiable, ObservableObject {
         }
     }
 
-    /// An opening a person may release by hand: one that never came, or a
-    /// resume hold once nobody's lock is on the session.
-    var canReleaseOpening: Bool {
-        switch submitBlockReason {
-        case .awaitingOpening: return true
-        case .resumeUnstarted: return !isInputLocked
-        default: return false
-        }
+    /// Ends a resume hold whose lock has come off, typing nothing: what it
+    /// kept back was paused at the release. Called once the lock's own row is
+    /// recorded, so a driver reads the release before the input-ready it led to.
+    func liftResumeHold(releasedBy releaser: DrivenState.Releaser) {
+        guard openingWait.resumeUnstarted, !isInputLocked else { return }
+        SessionSubmit.log(
+            "inbox hold lifted: lock released by \(releaser.rawValue) session=\(sessionRef)")
+        openingWait.releaseOnUnlock(by: releaser)
+        noteInputReadyIfFirst()
+        inboxConsumer.wake()
     }
 
     /// Record `session:input-ready` the first time this launch can take a
@@ -2260,12 +2302,10 @@ extension Session: AgentInboxHost {
             return "the session's opening turn hasn't ended yet; if it never "
                 + "started, Sessions ▸ Mark Session Ready releases it"
         case .resumeUnstarted:
-            let cause = "its resume started no turn, so Claude Code may be showing a prompt; "
-            return isInputLocked
-                ? cause + "nothing is typed in until a turn starts or you take it over "
-                    + "(Ledger tab ▸ Force release)"
-                : cause + "answer the prompt in the terminal, then Sessions ▸ Mark "
-                    + "Session Ready releases it"
+            return "its resume started no turn, so Claude Code may be showing a "
+                + "prompt; nothing is typed in until a turn starts or you take it "
+                + "over (Ledger tab ▸ Force release), and then what's queued here "
+                + "stays paused until the driver locks the session again"
         }
     }
 
@@ -2293,8 +2333,9 @@ extension Session: AgentInboxHost {
         case neverReady = "never-reported-ready"
         /// Ready, but the launch's opening turn has not ended yet.
         case awaitingOpening = "awaiting-opening"
-        /// A driven session's `/galaxy:resume` was not taken, and no turn has
-        /// started since. Releasable by hand only once the session is unlocked.
+        /// A locked driven session's `/galaxy:resume` was not taken, and no
+        /// turn has started since. Never released by hand: releasing the lock
+        /// lifts it.
         case resumeUnstarted = "resume-started-no-turn"
 
         /// Human phrasing, for the log.
@@ -2316,7 +2357,7 @@ extension Session: AgentInboxHost {
     /// the reader.
     var canReleaseBlock: Bool {
         submitBlockReason == .awaitingReset || submitBlockReason == .neverReady
-            || canReleaseOpening
+            || submitBlockReason == .awaitingOpening
     }
 
     /// Through `markReady`, so a `/galaxy:resume` or `/handoff` the session
@@ -2327,7 +2368,7 @@ extension Session: AgentInboxHost {
             completion(false)
             return
         }
-        if canReleaseOpening {
+        if submitBlockReason == .awaitingOpening {
             releaseOpeningWait(trigger: "inbox\(force ? ", forced" : "")")
             completion(true)
             return

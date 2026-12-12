@@ -81,10 +81,19 @@ that prompt again and again. So Galaxy records `session:input-held`
 "abandoned"}`) instead of `session:input-ready`, `new` and `resume` stop waiting
 with exit 6, and nothing is typed in. Messages sent meanwhile are accepted and
 queue in order. The hold lifts when a turn starts, and that turn's end records
-`session:input-ready` naming it. Force release alone doesn't drain it: once the
-session is unlocked, the user answers the prompt and releases it with Mark
-Session Ready, recorded as `session:input-ready` with `released_by_hand`.
-Unlocked or undriven sessions release the wait at once, as before.
+`session:input-ready` naming it.
+
+**Releasing the lock lifts the hold and pauses the queue.** Whoever releases a
+held session's lock, the user with Force release or the owner, can answer the
+prompt, so the hold lifts once the `lock:revoked` (or `lock:released`) row is
+recorded, with `session:input-ready` `{"opening_event_id": null,
+"released_by": "user" | "owner"}`, and nothing is typed in. Everything that was
+waiting is paused instead, the owner's messages and any of Galaxy's own, and so
+is an owner's message accepted before the release that reaches the inbox after
+it. They stay paused through any turn the user starts, and go out in order once
+the owner locks the session again, as a queue drains after a restart. The user
+may send, un-pause or delete them meanwhile. Unlocked or undriven sessions
+release the wait at once, as before.
 
 ## A clear reaches a driver as three events and a turn
 

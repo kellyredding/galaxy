@@ -61,14 +61,15 @@ module Galaxy
   #   status answers for a dismissed session too, with dismissed:true.
   #
   # Input ready: a driven session records session:input-ready {opening_event_id
-  # (row id|null), released_by_hand?} the first time after each launch it can
-  # take a prompt: after a persona's opening turn or Galaxy's /galaxy:resume
-  # turn, at once otherwise. A locked one whose /galaxy:resume was not taken
-  # records session:input-held {reason: "resume_started_no_turn",
-  # submit_outcome: "unconfirmed"|"abandoned"} instead and holds its inbox until
-  # a turn starts or Kelly takes it over and releases it (then input-ready).
-  # new and resume wait for input-ready, input-held or session:exited on the
-  # watch socket unless --no-wait.
+  # (row id|null), released_by_hand?, released_by? ("user"|"owner")} the first
+  # time after each launch it can take a prompt: after a persona's opening turn
+  # or Galaxy's /galaxy:resume turn, at once otherwise. A locked one whose
+  # /galaxy:resume was not taken records session:input-held {reason:
+  # "resume_started_no_turn", submit_outcome: "unconfirmed"|"abandoned"}
+  # instead and holds its inbox until a turn starts or its lock is released
+  # (then input-ready with released_by, its queue paused until it is locked
+  # again). new and resume wait for input-ready, input-held or session:exited
+  # on the watch socket unless --no-wait.
   #
   # Watching: galaxy-watch.sock, one connection per subscriber.
   #   client -> {"v":1,"subscribe":"<galaxy session id>"}   (then only reads)
@@ -690,9 +691,13 @@ module Galaxy
         and queued, in order, but none is typed in. The wait ends there with
         "input_ready": false and exit #{EXIT_HELD}. The hold lifts when a
         turn starts, and that turn's end is recorded as session:input-ready
-        naming it; or when Kelly takes the session over and releases it by
-        hand, recorded as session:input-ready with "released_by_hand": true.
-        Either way the queue then drains.
+        naming it, after which the queue drains. It also lifts when the lock
+        is released (Force release, or your own release): after lock:revoked
+        or lock:released, session:input-ready is recorded with
+        "opening_event_id": null and "released_by" ("user" or "owner"), and
+        nothing is typed in. What was queued stays paused, through any turn
+        the session's user starts, until you lock the session again; then it
+        goes out in order.
 
       STOPPING:
         A driven session's process exiting is reported as session:exited,

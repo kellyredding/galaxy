@@ -117,7 +117,8 @@ final class DrivenSessionService {
             session.driven?.release(by: .owner)
             record(
                 "lock:released", on: session,
-                detail: ["owner": driven.owner, "released_by": DrivenState.Releaser.owner.rawValue])
+                detail: ["owner": driven.owner, "released_by": DrivenState.Releaser.owner.rawValue]
+            ) { [weak session] in session?.liftResumeHold(releasedBy: .owner) }
             return .success(["id": session.id.uuidString, "locked": false])
         }
     }
@@ -134,7 +135,8 @@ final class DrivenSessionService {
         session.driven?.release(by: .user)
         record(
             "lock:revoked", on: session,
-            detail: ["owner": driven.owner, "released_by": DrivenState.Releaser.user.rawValue])
+            detail: ["owner": driven.owner, "released_by": DrivenState.Releaser.user.rawValue]
+        ) { [weak session] in session?.liftResumeHold(releasedBy: .user) }
         GalaxyLog.events("driven session \(session.sessionRef) force-released by the user")
         return .success(["id": session.id.uuidString, "locked": false])
     }
@@ -527,13 +529,18 @@ final class DrivenSessionService {
     /// Held until the session's first ledger event when there is no timeline
     /// to record into yet, so a lock change in that window still reaches the
     /// session's watchers. The lock taken at creation is not recorded.
-    private func record(_ eventType: String, on session: Session, detail: [String: Any]) {
+    /// `then` runs on the main queue once the row is written.
+    private func record(
+        _ eventType: String, on session: Session, detail: [String: Any],
+        then: (() -> Void)? = nil
+    ) {
         session.whenLedgerSessionKnown { ledgerSessionId in
             TimelineService.record(
                 ledgerSessionId: ledgerSessionId,
                 eventType: eventType,
                 source: "galaxy-app/driven",
-                detailData: detail
+                detailData: detail,
+                onRecorded: then.map { then in { DispatchQueue.main.async(execute: then) } }
             )
         }
     }

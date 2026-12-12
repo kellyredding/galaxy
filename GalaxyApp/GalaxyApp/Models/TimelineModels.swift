@@ -1262,6 +1262,9 @@ enum TimelineTooltipFormatter {
         if d["released_by_hand"] as? Bool == true {
             lines.append("released by hand")
         }
+        if let by = d["released_by"] as? String {
+            lines.append("hold lifted: lock released by \(by == "user" ? "you" : by)")
+        }
         return lines
     }
 

@@ -20,8 +20,10 @@ struct OpeningWait: Equatable {
     /// launch had one and the end carried a row.
     private(set) var openingEventID: Int64?
     private(set) var releasedByHand = false
+    /// Who released the lock that lifted a resume hold.
+    private(set) var releasedBy: DrivenState.Releaser?
     /// A resume's `/galaxy:resume` was not taken, so Claude Code may be showing
-    /// a prompt of its own. Held until a turn starts or a person releases it.
+    /// a prompt of its own. Held until a turn starts or the lock is released.
     private(set) var resumeUnstarted = false
 
     /// Plain `claude`, a persona with no opening message, or a resume that
@@ -88,6 +90,16 @@ struct OpeningWait: Equatable {
         resumeUnstarted = false
     }
 
+    /// The lock came off a held resume: whoever has the session now can answer
+    /// what swallowed it, so the wait ends without a turn.
+    mutating func releaseOnUnlock(by releaser: DrivenState.Releaser) {
+        guard resumeUnstarted else { return }
+        expectation = .none
+        openingEventID = nil
+        releasedBy = releaser
+        resumeUnstarted = false
+    }
+
     /// From `claude-persona show <persona> --json`: whether a fresh launch
     /// submits an opening message, or nil when the reply can't be read.
     static func expectsOpening(personaJSON: Data) -> Bool? {
@@ -105,6 +117,7 @@ struct OpeningWait: Equatable {
     var inputReadyDetail: [String: Any] {
         var detail: [String: Any] = ["opening_event_id": openingEventID.map { $0 as Any } ?? NSNull()]
         if releasedByHand { detail["released_by_hand"] = true }
+        if let releasedBy { detail["released_by"] = releasedBy.rawValue }
         return detail
     }
 
