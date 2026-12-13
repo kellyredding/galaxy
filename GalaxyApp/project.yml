@@ -187,6 +187,17 @@ targets:
       - GalaxyApp/Models/Driven/SessionWhoami.swift
       - GalaxyApp/Models/Driven/WaitingAgents.swift
       - GalaxyApp/Models/Driven/SessionAlerts.swift
+      # status, list, whoami and the sidebar's layout, read from a snapshot;
+      # the layout is the sidebar's own planner.
+      - GalaxyApp/Models/Driven/SessionsSnapshot.swift
+      - GalaxyApp/Models/Driven/DrivenSessionReport.swift
+      - GalaxyApp/Models/Driven/DrivenReads.swift
+      - GalaxyApp/Models/Sidebar/SidebarLayout.swift
+      - GalaxyApp/Models/Sidebar/SidebarAuthority.swift
+      - GalaxyApp/Models/Sidebar/SidebarPlanner.swift
+      - GalaxyApp/Models/Sidebar/SidebarRequest.swift
+      - GalaxyApp/Models/Sidebar/SidebarDragGate.swift
+      - GalaxyApp/Models/Sidebar/PersistedSessionMarker.swift
       # The link a driver's own UI opens a worker with.
       - GalaxyApp/Models/SessionLink.swift
       - GalaxyApp/Models/OpeningWait.swift
@@ -252,6 +263,39 @@ targets:
       base:
         SWIFT_VERSION: "5.10"
 
+  # The socket listener itself, routed as the app routes it, on a /tmp socket
+  # with the main thread blocked: reads still answer, and hook events are still
+  # read. Its own GalaxyLog stands in for the app's, so nothing reaches
+  # galaxy.log. Named to sort after GalaxyApp, as LockSmoke is.
+  RequestSmoke:
+    type: tool
+    platform: macOS
+    sources:
+      - GalaxyApp/Models/SocketListener.swift
+      - GalaxyApp/Models/EventEnvelope.swift
+      - GalaxyApp/Models/Stall/StallPolicy.swift
+      - GalaxyApp/Models/Stall/StallWatchdog.swift
+      - GalaxyApp/Models/AgentRequestRoutes.swift
+      - GalaxyApp/Models/Driven/RequestAdmission.swift
+      - GalaxyApp/Models/Driven/DrivenReply.swift
+      - GalaxyApp/Models/Driven/DrivenState.swift
+      - GalaxyApp/Models/Driven/WaitingAgents.swift
+      - GalaxyApp/Models/Driven/SessionWhoami.swift
+      - GalaxyApp/Models/Driven/SessionsSnapshot.swift
+      - GalaxyApp/Models/Driven/DrivenSessionReport.swift
+      - GalaxyApp/Models/Driven/DrivenReads.swift
+      - GalaxyApp/Models/Driven/WatchLine.swift
+      - GalaxyApp/Models/Sidebar/SidebarLayout.swift
+      - GalaxyApp/Models/Sidebar/SidebarAuthority.swift
+      - GalaxyApp/Models/Sidebar/SidebarPlanner.swift
+      - GalaxyApp/Models/Sidebar/SidebarRequest.swift
+      - GalaxyApp/Models/Sidebar/SidebarDragGate.swift
+      - GalaxyApp/Models/Sidebar/PersistedSessionMarker.swift
+      - RequestSmoke
+    settings:
+      base:
+        SWIFT_VERSION: "5.10"
+
 schemes:
   # Every smoke target in one xcodebuild run, built side by side: each run costs
   # seconds of start-up even with nothing to compile. No app, so nothing to
@@ -268,3 +312,4 @@ schemes:
         SidebarSmoke: all
         MouseSmoke: all
         StallSmoke: all
+        RequestSmoke: all

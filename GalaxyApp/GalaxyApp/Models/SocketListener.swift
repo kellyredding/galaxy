@@ -31,16 +31,16 @@ final class SocketListener {
     /// Callback invoked on the main queue for each decoded event envelope
     var onEvent: ((EventEnvelope) -> Void)?
 
-    /// Answers an envelope that expects a reply, on this listener's queue so
-    /// the reply goes back on the same connection. Nil passes it to `onEvent`.
-    /// The trace is marked when the answer starts on the main thread.
+    /// Answers an envelope at once, on this listener's queue; nil passes it
+    /// on. Must never wait on the main thread: every hook event, request and
+    /// new connection waits behind it.
     var onRequest: ((EventEnvelope, RequestTrace) -> Data?)?
 
     /// Claims an envelope whose reply comes later, returning false for one it
-    /// does not answer. For requests that wait on something slow, such as a
-    /// process exiting: answered synchronously, they would hold this queue,
-    /// and with it every hook event behind them. The reply closure may be
-    /// called from any thread, once.
+    /// does not answer. For requests that wait on the main thread or on
+    /// something slow, such as a process exiting: answered synchronously, they
+    /// would hold this queue, and with it every hook event behind them. The
+    /// reply closure may be called from any thread, once.
     var onDeferredRequest: ((EventEnvelope, RequestTrace, @escaping (Data) -> Void) -> Bool)?
 
     /// Track active connections for cleanup
@@ -342,16 +342,16 @@ final class SocketListener {
                     )
                 }
                 let trace = RequestTrace(event: envelope.event)
-                let deferred = envelope.ack == true
-                    ? admitAcknowledged(envelope, trace: trace, on: connection)
-                    : onDeferredRequest?(envelope, trace) { [weak self] reply in
-                        self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
-                    } ?? false
-                if deferred {
+                if envelope.ack == true {
                     RequestTraceBook.shared.add(trace)
+                    admitAcknowledged(envelope, trace: trace, on: connection)
                 } else if let reply = onRequest?(envelope, trace) {
                     RequestTraceBook.shared.add(trace)
                     sendReply(reply, on: connection, trace: trace)
+                } else if onDeferredRequest?(envelope, trace, { [weak self] reply in
+                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
+                }) ?? false {
+                    RequestTraceBook.shared.add(trace)
                 } else {
                     DispatchQueue.main.async { [weak self] in
                         self?.onEvent?(envelope)
@@ -418,10 +418,10 @@ final class SocketListener {
 
 extension SocketListener {
     /// A request from a client that sends it again until Galaxy says it took
-    /// it. Always answered on this connection, so always claimed.
+    /// it. Always answered on this connection.
     fileprivate func admitAcknowledged(
         _ envelope: EventEnvelope, trace: RequestTrace, on connection: NWConnection
-    ) -> Bool {
+    ) {
         let label = "\(envelope.event) request \(envelope.requestId ?? "-")"
         let readAt = RequestAdmission.nowMs()
         guard RequestAdmission.onRead(acceptByMs: envelope.acceptByMs, nowMs: readAt) == .admit else {
@@ -429,7 +429,7 @@ extension SocketListener {
                 "refused \(label) unrun: read \(readAt - (envelope.acceptByMs ?? readAt)) ms after its deadline")
             trace.markExpired()
             sendReply(RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace)
-            return true
+            return
         }
         connection.send(
             content: RequestAdmission.ackLine,
@@ -448,14 +448,16 @@ extension SocketListener {
                         RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace)
                     return
                 }
+                if let reply = self.onRequest?(envelope, trace) {
+                    self.sendReply(reply, on: connection, trace: trace)
+                    return
+                }
                 let deferred = self.onDeferredRequest?(envelope, trace) { [weak self] reply in
                     self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
                 } ?? false
                 guard !deferred else { return }
                 self.sendReply(
-                    self.onRequest?(envelope, trace) ?? RequestAdmission.unknownReply(event: envelope.event),
-                    on: connection, trace: trace)
+                    RequestAdmission.unknownReply(event: envelope.event), on: connection, trace: trace)
             })
-        return true
     }
 }

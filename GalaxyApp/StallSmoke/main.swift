@@ -412,6 +412,13 @@ check("requests: a request waited on a stall it overlapped before reaching main"
         && !late.waited(from: 12, to: 14)
 }
 
+check("requests: a request answered off main never waited on a stall") {
+    let read = RequestTrace(event: "session.status", at: 10)
+    read.markOffMain()
+    _ = read.finish(clientGone: false, at: 10.01)
+    return !read.waited(from: 9, to: 14)
+}
+
 // MARK: - Watchdog
 
 let blocked = watch(

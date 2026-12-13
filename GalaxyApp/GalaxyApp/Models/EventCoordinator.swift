@@ -161,26 +161,16 @@ final class EventCoordinator {
         socketListener.onEvent = { [weak self] envelope in
             self?.handleEvent(envelope)
         }
-        socketListener.onRequest = { [weak self] envelope, trace in
-            self?.handleRequest(envelope, trace: trace)
-        }
-        socketListener.onDeferredRequest = { envelope, trace, reply in
-            guard DrivenReplyCoding.requests.contains(envelope.event) else { return false }
-            let detail = envelope.detailData?.mapValues(\.value) ?? [:]
-            Task { @MainActor in
-                trace.markMainStart()
-                let answer = await DrivenSessionService.shared.answer(
-                    event: envelope.event, detail: detail)
-                reply(DrivenReplyCoding.encode(answer))
-            }
-            return true
-        }
-        watchListener.isKnownSession = { [weak self] id in
-            self?.sessionManager?.sessions.contains(where: { $0.id == id }) ?? false
-        }
-        watchListener.isDismissedSession = { [weak self] id in
-            self?.sessionManager?.closedSessions.contains(where: { $0.session.id == id }) ?? false
-        }
+        AgentRequestRoutes.install(
+            on: socketListener, snapshots: .shared,
+            claims: { DrivenReplyCoding.requests.contains($0) || GalaxyFilesModel.isAgentRequest($0) },
+            answer: { [weak self] envelope in
+                guard let self else { return RequestAdmission.unknownReply(event: envelope.event) }
+                let data = await self.answerOnMain(envelope)
+                return data
+            })
+        watchListener.isKnownSession = { SessionsSnapshotStore.shared.isOpen($0) }
+        watchListener.isDismissedSession = { SessionsSnapshotStore.shared.isDismissed($0) }
         DrivenWatch.publisher = { [weak self] event, sessionID, detail in
             self?.watchListener.publish(
                 event: event, ref: nil, ts: Int64(Date().timeIntervalSince1970),
@@ -191,6 +181,7 @@ final class EventCoordinator {
                 event: event, ts: Int64(Date().timeIntervalSince1970), detail: detail)
         }
         DrivenWatch.finisher = { [weak self] event, sessionID, detail in
+            SessionsSnapshotStore.shared.noteClosing(sessionID)
             self?.watchListener.finish(
                 event: event, ts: Int64(Date().timeIntervalSince1970),
                 sessionID: sessionID, detail: detail)
@@ -224,8 +215,11 @@ final class EventCoordinator {
         // the thing it backs up is not a backstop.
         startPeriodicMonitors()
 
+        // Before the socket opens, so the first read finds the sessions.
+        SessionsSnapshotter.shared.start()
         guard socketListener.start() else {
             GalaxyLog.events("Socket listener failed to start — event system disabled")
+            SessionsSnapshotter.shared.stop()
             phase = .idle
             return
         }
@@ -254,6 +248,7 @@ final class EventCoordinator {
         GalaxyLog.events("Stopping event system")
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
+        SessionsSnapshotter.shared.stop()
         debouncer.cancelAll()
         socketListener.stop()
         watchListener.stop()
@@ -765,26 +760,21 @@ final class EventCoordinator {
 
     // MARK: - Requests
 
-    /// Answer an agent's file-set request, or nil for anything else. Asked on
-    /// the listener's queue; matching and the Files surface are main-queue
-    /// state, and the main queue never waits on the listener.
-    private func handleRequest(_ envelope: EventEnvelope, trace: RequestTrace) -> Data? {
-        guard GalaxyFilesModel.isAgentRequest(envelope.event) else {
-            return nil
+    /// Answer an agent's file-set or `galaxy session` request on the main
+    /// thread. A session request's reply waits for the snapshot to be copied
+    /// again, so the agent's next read sees what this one changed.
+    @MainActor
+    private func answerOnMain(_ envelope: EventEnvelope) async -> Data {
+        let detail = envelope.detailData?.mapValues(\.value)
+        if GalaxyFilesModel.isAgentRequest(envelope.event) {
+            return GalaxyFilesModel.shared.agentReply(
+                event: envelope.event, detail: detail,
+                ownerID: appSessionId(for: envelope)?.uuidString)
         }
-        let answer = { () -> Data in
-            trace.markMainStart()
-            let owner = self.appSessionId(for: envelope)?.uuidString
-            return MainActor.assumeIsolated {
-                GalaxyFilesModel.shared.agentReply(
-                    event: envelope.event,
-                    detail: envelope.detailData?.mapValues(\.value),
-                    ownerID: owner
-                )
-            }
-        }
-        return Thread.isMainThread
-            ? answer() : DispatchQueue.main.sync(execute: answer)
+        let answer = await DrivenSessionService.shared.answer(
+            event: envelope.event, detail: detail ?? [:])
+        SessionsSnapshotter.shared.rebuild()
+        return DrivenReplyCoding.encode(answer)
     }
 
     // MARK: - Enrichment

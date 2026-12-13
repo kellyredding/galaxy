@@ -69,7 +69,7 @@ final class WatchSocketListener {
     private var subscribers: [ObjectIdentifier: Subscriber] = [:]
 
     /// Whether a subscribe request names a session this app has open. Asked
-    /// on the main queue.
+    /// on this listener's queue, so it must not wait on the main thread.
     var isKnownSession: ((UUID) -> Bool)?
 
     /// Whether it names one the person or its owner dismissed, so the
@@ -275,23 +275,15 @@ final class WatchSocketListener {
         }
         subscriber.requestedID = requestedID
 
-        DispatchQueue.main.async { [weak self, weak subscriber] in
-            let known = self?.isKnownSession?(sessionID) ?? false
-            let dismissed = !known && (self?.isDismissedSession?(sessionID) ?? false)
-            self?.queue.async {
-                guard let self, let subscriber else { return }
-                guard known else {
-                    self.refuse(
-                        subscriber,
-                        dismissed
-                            ? "session dismissed \(requestedID)"
-                            : "no open session \(requestedID)")
-                    return
-                }
-                subscriber.sessionID = sessionID
-                self.send(WatchLine.subscribed(requestedID), to: subscriber)
-            }
+        guard isKnownSession?(sessionID) ?? false else {
+            let dismissed = isDismissedSession?(sessionID) ?? false
+            refuse(
+                subscriber,
+                dismissed ? "session dismissed \(requestedID)" : "no open session \(requestedID)")
+            return
         }
+        subscriber.sessionID = sessionID
+        send(WatchLine.subscribed(requestedID), to: subscriber)
     }
 
     private func refuse(_ subscriber: Subscriber, _ message: String) {

@@ -8,6 +8,7 @@ final class RequestTrace: @unchecked Sendable {
     private let lock = NSLock()
     private var ackAt: TimeInterval?
     private var mainAt: TimeInterval?
+    private var offMain = false
     private var expired = false
     private var finishedAt: TimeInterval?
 
@@ -27,6 +28,12 @@ final class RequestTrace: @unchecked Sendable {
         if mainAt == nil { mainAt = time }
     }
 
+    /// Answered on the socket queue from a copy, so it never waits on main.
+    func markOffMain() {
+        lock.lock(); defer { lock.unlock() }
+        offMain = true
+    }
+
     /// Refused unrun, read or acknowledged past its deadline.
     func markExpired() {
         lock.lock(); defer { lock.unlock() }
@@ -37,7 +44,7 @@ final class RequestTrace: @unchecked Sendable {
     /// `start` and `end`.
     func waited(from start: TimeInterval, to end: TimeInterval) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return receivedAt <= end && (mainAt ?? finishedAt ?? .infinity) >= start
+        return !offMain && receivedAt <= end && (mainAt ?? finishedAt ?? .infinity) >= start
     }
 
     func finished(before time: TimeInterval) -> Bool {

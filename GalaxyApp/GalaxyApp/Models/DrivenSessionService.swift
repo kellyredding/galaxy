@@ -347,63 +347,18 @@ final class DrivenSessionService {
         }
     }
 
-    // MARK: - Reading
-
-    func status(id: String) -> DrivenReply {
-        if let session = openSession(id) {
-            guard session.isDriven else {
-                return .failure(.init(message: "session is not drivable"))
-            }
-            return .success(["session": DrivenSessionReport.live(session)])
-        }
-        if let dismissed = dismissedSession(id) {
-            guard dismissed.session.driven != nil else {
-                return .failure(.init(message: "session is not drivable"))
-            }
-            return .success(["session": DrivenSessionReport.dismissed(dismissed.session)])
-        }
-        return .failure(.init(message: "no such session: \(id)"))
-    }
-
-    /// The open session, driven or not, that a caller runs inside, from the
-    /// ledger sessions it found above itself. Never a listing.
-    func whoami(ledgerSessionIds raw: Any?) -> DrivenReply {
-        let wanted = SessionWhoami.ledgerSessionIds(from: raw)
-        guard !wanted.isEmpty else {
-            return .failure(.init(message: "whoami needs the caller's ledger sessions"))
-        }
-        let open = manager.sessions.map { (id: $0.id, ledgerSessionId: $0.ledgerSessionId) }
-        guard let id = SessionWhoami.match(wanted, in: open),
-            let session = openSession(id.uuidString)
-        else {
-            return .failure(.init(message: "not running inside one of Galaxy's open sessions"))
-        }
-        return .success(["session": DrivenSessionReport.live(session)])
-    }
-
-    func list(owner: String?, includeDismissed: Bool) -> DrivenReply {
-        var reports = manager.sessions
-            .filter { session in
-                guard let driven = session.driven else { return false }
-                return owner.map { $0 == driven.owner } ?? true
-            }
-            .map(DrivenSessionReport.live)
-
-        if includeDismissed {
-            reports += manager.closedSessions
-                .filter { closed in
-                    guard let driven = closed.session.driven else { return false }
-                    return owner.map { $0 == driven.owner } ?? true
-                }
-                .map { DrivenSessionReport.dismissed($0.session) }
-        }
-        return .success(["sessions": reports])
-    }
-
     // MARK: - Requests
 
-    /// One `galaxy session` request, answered in the shape the CLI reads.
+    /// One `galaxy session` request, answered in the shape the CLI reads. The
+    /// socket answers reads from the snapshot before they get here; asked
+    /// here, they read a fresh one.
     func answer(event: String, detail: [String: Any]) async -> DrivenReply {
+        if DrivenReads.events.contains(event),
+            let read = DrivenReads.answer(
+                event: event, detail: detail, in: SessionsSnapshotter.shared.rebuild(), now: Date())
+        {
+            return read
+        }
         if event.hasPrefix("sidebar.") {
             return await SidebarService.shared.answer(event: event, detail: detail)
         }
@@ -434,12 +389,6 @@ final class DrivenSessionService {
         case "session.dismiss": return dismiss(id: id, token: token)
         case "session.restore": return restore(id: id, token: token)
         case "session.rename": return rename(id: id, token: token, name: detail["name"])
-        case "session.status": return status(id: id)
-        case "session.whoami": return whoami(ledgerSessionIds: detail["ledger_session_ids"])
-        case "session.list":
-            return list(
-                owner: detail["owner"] as? String,
-                includeDismissed: detail["include_dismissed"] as? Bool ?? false)
         default:
             return .failure(.init(message: "unknown request: \(event)"))
         }
@@ -536,90 +485,5 @@ final class DrivenSessionService {
                 onRecorded: then.map { then in { DispatchQueue.main.async(execute: then) } }
             )
         }
-    }
-}
-
-/// A driven session as `status` and `list` report it.
-enum DrivenSessionReport {
-    private static let iso8601: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        return formatter
-    }()
-
-    static func live(_ session: Session) -> [String: Any] {
-        var report = common(
-            id: session.id,
-            name: session.sidebarTitle,
-            driven: session.driven,
-            directory: session.workingDirectory,
-            persona: session.personaName,
-            ledgerSessionId: session.ledgerSessionId,
-            claudeSessionId: session.claudeSessionId,
-            contextPercentage: session.ledgerContextPercentage
-        )
-        report["running"] = session.isRunning && !session.hasExited
-        report["in_turn"] = session.isInTurn
-        report["running_agents"] = session.runningAgentCount
-        report.merge(
-            WaitingAgentsReport.fields(
-                count: session.waitingAgentCount, tasks: session.waitingOn, now: Date())
-        ) { _, waiting in waiting }
-        report["inbox_depth"] = session.inbox.entries.count
-        report["dismissed"] = false
-        return report
-    }
-
-    static func dismissed(_ state: PersistedSession) -> [String: Any] {
-        let name = (state.givenName?.isEmpty == false ? state.givenName : nil)
-            ?? state.ledgerSuggestedName ?? state.sessionRef
-        var report = common(
-            id: state.id,
-            name: name,
-            driven: state.driven,
-            directory: state.workingDirectory,
-            persona: state.personaName,
-            ledgerSessionId: state.ledgerSessionId,
-            claudeSessionId: state.claudeSessionId,
-            contextPercentage: state.ledgerContextPercentage
-        )
-        report["running"] = false
-        report["in_turn"] = false
-        report["running_agents"] = 0
-        report.merge(WaitingAgentsReport.fields(count: 0, tasks: [], now: Date())) { _, waiting in waiting }
-        report["inbox_depth"] = state.inboxDepth ?? 0
-        report["dismissed"] = true
-        return report
-    }
-
-    private static func common(
-        id: UUID,
-        name: String,
-        driven: DrivenState?,
-        directory: String,
-        persona: String?,
-        ledgerSessionId: Int64?,
-        claudeSessionId: String,
-        contextPercentage: Double?
-    ) -> [String: Any] {
-        [
-            "id": id.uuidString,
-            "name": name,
-            "owner": driven?.owner ?? NSNull(),
-            "locked": driven?.locked ?? false,
-            "last_locked_at": timestamp(driven?.lastLockedAt),
-            "last_released_at": timestamp(driven?.lastReleasedAt),
-            "last_released_by": driven?.lastReleasedBy?.rawValue ?? NSNull(),
-            "directory": directory,
-            "persona": persona ?? NSNull(),
-            "ledger_session_id": ledgerSessionId.map { NSNumber(value: $0) } ?? NSNull(),
-            "claude_session_id": claudeSessionId,
-            "context_percentage": contextPercentage ?? NSNull(),
-        ]
-    }
-
-    private static func timestamp(_ date: Date?) -> Any {
-        date.map { iso8601.string(from: $0) } ?? NSNull()
     }
 }

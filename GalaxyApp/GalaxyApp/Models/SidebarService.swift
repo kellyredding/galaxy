@@ -1,7 +1,7 @@
 import Foundation
 
-/// What a program may do to the sidebar: read it, make and change markers,
-/// and move sessions. Each change is decided by `SidebarRequest` against a
+/// What a program may change in the sidebar: make and change markers, and
+/// move sessions (reading it is `DrivenReads`'). Each change is decided by `SidebarRequest` against a
 /// snapshot and applied in the same main-actor turn, so nothing can land
 /// between the decision and the change; a drag of Kelly's in progress is
 /// waited out first (`SidebarDragGate`).
@@ -17,9 +17,6 @@ final class SidebarService {
     private var beforeDrag: [SidebarEntry]?
 
     func answer(event: String, detail: [String: Any]) async -> DrivenReply {
-        if event == "sidebar.layout" {
-            return .success(SidebarPlanner.layout(manager.sidebarEntries(), as: detail["as"] as? String))
-        }
         guard await dragGate.waitUntilIdle() else { return .failure(SidebarDragGate.refusal) }
         return SidebarRequest.change(event, detail: detail, rows: manager.sidebarEntries())
             .flatMap { change in manager.applySidebar(change).map { change.reply } }

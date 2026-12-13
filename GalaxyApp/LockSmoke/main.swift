@@ -1470,6 +1470,163 @@ check("only a running, locked driven session with no turn holds a resume not tak
         && !holds(running: false)
 }
 
+// MARK: - Reads from a snapshot
+
+func liveFacts(
+    _ id: UUID = UUID(), name: String = "Worker", owner: String? = "Atlas lead",
+    ledgerSessionId: Int64? = 901, waitingOn: [WaitingTask] = []
+) -> LiveSessionFacts {
+    var driven = owner.map { DrivenState.issue(owner: $0, at: fixedTime) }
+    driven?.release(by: .user, at: fixedTime.addingTimeInterval(60))
+    driven?.lock(at: fixedTime.addingTimeInterval(120))
+    return LiveSessionFacts(
+        id: id, name: name, driven: driven, directory: "/work/atlas", persona: "builder",
+        ledgerSessionId: ledgerSessionId, claudeSessionId: "c1a0de", contextPercentage: 41.5,
+        running: true, inTurn: true, runningAgents: 2, waitingAgents: waitingOn.isEmpty ? 0 : 1,
+        waitingOn: waitingOn, inboxDepth: 3)
+}
+
+func dismissedFacts(
+    _ id: UUID = UUID(), givenName: String? = nil, suggestedName: String? = nil,
+    owner: String? = "Atlas lead"
+) -> DismissedSessionFacts {
+    DismissedSessionFacts(
+        id: id, givenName: givenName, suggestedName: suggestedName, sessionRef: "galaxy-7",
+        driven: owner.map { DrivenState.issue(owner: $0, at: fixedTime) }, directory: "/work/old",
+        persona: nil, ledgerSessionId: nil, claudeSessionId: "0ld", contextPercentage: nil,
+        inboxDepth: nil)
+}
+
+/// The reply as the CLI reads it.
+func wire(_ reply: DrivenReply) -> [String: Any]? {
+    (try? JSONSerialization.jsonObject(with: DrivenReplyCoding.encode(reply))) as? [String: Any]
+}
+
+func sameJSON(_ actual: Any?, _ expected: String) -> Bool {
+    guard let actual = actual as? [String: Any],
+        let expected = (try? JSONSerialization.jsonObject(with: Data(expected.utf8))) as? [String: Any]
+    else { return false }
+    return NSDictionary(dictionary: actual).isEqual(to: expected)
+}
+
+let liveID = UUID(uuidString: "6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9")!
+let launched = WaitingTask(
+    agentId: "a0cd", taskId: "b1", description: "make check", launchedAt: fixedTime.addingTimeInterval(-840))
+
+check("status reports an open session with exactly today's keys and values") {
+    let snapshot = SessionsSnapshot(live: [liveFacts(liveID, waitingOn: [launched])], dismissed: [], sidebar: [])
+    let reply = wire(DrivenReads.status(id: liveID.uuidString, in: snapshot, now: fixedTime))
+    return reply?["ok"] as? Bool == true
+        && sameJSON(reply?["session"], #"""
+            {"id":"6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9","name":"Worker","owner":"Atlas lead",
+             "locked":true,"last_locked_at":"2027-01-15T08:02:00Z",
+             "last_released_at":"2027-01-15T08:01:00Z","last_released_by":"user",
+             "directory":"/work/atlas","persona":"builder","ledger_session_id":901,
+             "claude_session_id":"c1a0de","context_percentage":41.5,"running":true,"in_turn":true,
+             "running_agents":2,"waiting_agents":1,
+             "waiting_on":[{"agent":"a0cd","task":"make check","age_s":840}],
+             "inbox_depth":3,"dismissed":false}
+            """#)
+}
+
+check("status reports a dismissed session with exactly today's keys and values") {
+    let id = UUID(uuidString: "0A1B2C3D-4E5F-4061-8728-394A5B6C7D8E")!
+    let snapshot = SessionsSnapshot(
+        live: [], dismissed: [dismissedFacts(id, givenName: "", suggestedName: "Fix the build")],
+        sidebar: [])
+    let reply = wire(DrivenReads.status(id: id.uuidString, in: snapshot, now: fixedTime))
+    return sameJSON(reply?["session"], #"""
+        {"id":"0A1B2C3D-4E5F-4061-8728-394A5B6C7D8E","name":"Fix the build","owner":"Atlas lead",
+         "locked":true,"last_locked_at":"2027-01-15T08:00:00Z","last_released_at":null,
+         "last_released_by":null,"directory":"/work/old","persona":null,"ledger_session_id":null,
+         "claude_session_id":"0ld","context_percentage":null,"running":false,"in_turn":false,
+         "running_agents":0,"waiting_agents":0,"waiting_on":[],"inbox_depth":0,"dismissed":true}
+        """#)
+}
+
+check("a dismissed session is named by its given name, then its suggested one, then its ref") {
+    func name(_ facts: DismissedSessionFacts) -> String? {
+        let snapshot = SessionsSnapshot(live: [], dismissed: [facts], sidebar: [])
+        return (wire(DrivenReads.status(id: facts.id.uuidString, in: snapshot, now: fixedTime))?["session"]
+            as? [String: Any])?["name"] as? String
+    }
+    return name(dismissedFacts(givenName: "Mine", suggestedName: "Suggested")) == "Mine"
+        && name(dismissedFacts(givenName: nil, suggestedName: "Suggested")) == "Suggested"
+        && name(dismissedFacts()) == "galaxy-7"
+}
+
+check("status finds a session whatever the id's case, and refuses one not driven or not there") {
+    let undriven = liveFacts(owner: nil), gone = dismissedFacts(owner: nil)
+    let snapshot = SessionsSnapshot(live: [liveFacts(liveID), undriven], dismissed: [gone], sidebar: [])
+    func error(_ id: String) -> String? {
+        wire(DrivenReads.status(id: id, in: snapshot, now: fixedTime))?["error"] as? String
+    }
+    let found = wire(DrivenReads.status(id: liveID.uuidString.lowercased(), in: snapshot, now: fixedTime))
+    return found?["ok"] as? Bool == true
+        && error(undriven.id.uuidString) == "session is not drivable"
+        && error(gone.id.uuidString) == "session is not drivable"
+        && error("nope") == "no such session: nope"
+}
+
+check("a session's waiting work is aged when the read is answered, not when it was copied") {
+    let snapshot = SessionsSnapshot(live: [liveFacts(liveID, waitingOn: [launched])], dismissed: [], sidebar: [])
+    func age(at now: Date) -> Int? {
+        let session = wire(DrivenReads.status(id: liveID.uuidString, in: snapshot, now: now))?["session"]
+        return ((session as? [String: Any])?["waiting_on"] as? [[String: Any]])?.first?["age_s"] as? Int
+    }
+    return age(at: fixedTime) == 840 && age(at: fixedTime.addingTimeInterval(60)) == 900
+}
+
+check("list keeps driven sessions, by owner when asked, and dismissed ones only when asked") {
+    let mine = liveFacts(name: "Mine"), theirs = liveFacts(name: "Theirs", owner: "Other lead")
+    let undriven = liveFacts(name: "Kelly's", owner: nil)
+    let old = dismissedFacts(givenName: "Old"), oldTheirs = dismissedFacts(givenName: "Old theirs", owner: "Other lead")
+    let snapshot = SessionsSnapshot(
+        live: [mine, undriven, theirs], dismissed: [old, oldTheirs, dismissedFacts(owner: nil)], sidebar: [])
+    func names(_ owner: String?, _ includeDismissed: Bool) -> [String] {
+        let reply = wire(DrivenReads.list(owner: owner, includeDismissed: includeDismissed, in: snapshot, now: fixedTime))
+        return (reply?["sessions"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+    }
+    return names(nil, false) == ["Mine", "Theirs"]
+        && names("Atlas lead", false) == ["Mine"]
+        && names(nil, true) == ["Mine", "Theirs", "Old", "Old theirs"]
+        && names("Other lead", true) == ["Theirs", "Old theirs"]
+}
+
+check("whoami reports the nearest open session, driven or not, from a snapshot") {
+    let near = liveFacts(name: "Near", owner: nil, ledgerSessionId: 901)
+    let far = liveFacts(name: "Far", ledgerSessionId: 830)
+    let snapshot = SessionsSnapshot(live: [far, near], dismissed: [], sidebar: [])
+    let reply = wire(DrivenReads.whoami(ledgerSessionIds: [901, 830] as [Any], in: snapshot, now: fixedTime))
+    return (reply?["session"] as? [String: Any])?["name"] as? String == "Near"
+        && wire(DrivenReads.whoami(ledgerSessionIds: [42] as [Any], in: snapshot, now: fixedTime))?["error"]
+            as? String == "not running inside one of Galaxy's open sessions"
+        && wire(DrivenReads.whoami(ledgerSessionIds: nil, in: snapshot, now: fixedTime))?["error"]
+            as? String == "whoami needs the caller's ledger sessions"
+}
+
+check("the reads are exactly status, list, whoami and the sidebar's layout, and nothing that changes") {
+    let snapshot = SessionsSnapshot(
+        live: [liveFacts(liveID)], dismissed: [], sidebar: [.session(liveID, name: "Worker", owner: "Atlas lead")])
+    let layout = wire(DrivenReads.answer(event: "sidebar.layout", detail: [:], in: snapshot, now: fixedTime)!)
+    return DrivenReads.events == ["session.status", "session.list", "session.whoami", "sidebar.layout"]
+        && DrivenReads.events.isSubset(of: DrivenReplyCoding.requests)
+        && (layout?["items"] as? [[String: Any]])?.first?["id"] as? String == liveID.uuidString
+        && DrivenReads.answer(event: "session.lock", detail: [:], in: snapshot, now: fixedTime) == nil
+}
+
+check("a session leaving the sidebar reads as dismissed to a watcher until the next copy") {
+    let store = SessionsSnapshotStore()
+    let open = SessionsSnapshot(live: [liveFacts(liveID)], dismissed: [], sidebar: [])
+    store.publish(open)
+    let before = store.isOpen(liveID) && !store.isDismissed(liveID)
+    store.noteClosing(liveID)
+    let closing = !store.isOpen(liveID) && store.isDismissed(liveID)
+    // A copy made after the session left is believed, so a restore reads open.
+    store.publish(open)
+    return before && closing && store.isOpen(liveID) && !store.isDismissed(liveID)
+}
+
 // MARK: - Result
 
 // MARK: - Opening a file in another app

@@ -57,6 +57,12 @@ occurred_at}` and nothing else: read the details with `galaxy session read`.
 Each subscriber gets a bounded buffer and is dropped, never waited on, when it
 falls behind, and Galaxy holds 32 watch subscribers in all (`WatchBackpressure`).
 
+**`status`, `list`, `whoami`, `layout` and a watch's subscribe read a copy**
+of the sessions at most a quarter second old (as old as a main-thread stall,
+during one), so a stall never holds them up (`DrivenReads`). A request that
+changes a session or the sidebar copies again before it replies, so an agent
+always reads its own change back.
+
 **A request is never run twice by a retry.** The CLI sends each request with
 `"ack": true`, a deadline 5 s out (`accept_by_ms`) and a `request_id`. Galaxy
 answers `{"ack":true}` the moment it reads one in time, then the reply; one read
