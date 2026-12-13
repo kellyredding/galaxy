@@ -153,6 +153,10 @@ def binary_env : Hash(String, String)
     # the parent environment (e.g., when specs run inside a Claude Persona
     # session). Tests that need it set should pass it via extra_env.
     "CLAUDE_CLI_SESSION_ID" => "",
+    # Clear GALAXY_DRIVEN for the same reason: specs run inside a driven
+    # session must see the hooks as a person's own. Tests that need it set
+    # should pass it via extra_env.
+    "GALAXY_DRIVEN" => "",
     # Clear CLAUDECODE so subprocesses (e.g., ones that spawn Claude CLI)
     # don't hit the "nested session" detection and refuse to
     # start. Galaxy.app does the same when launching child processes.

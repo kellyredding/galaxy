@@ -1,6 +1,38 @@
 require "../spec_helper"
 
+private def with_driven(value : String?, &)
+  original = ENV["GALAXY_DRIVEN"]?
+  if value
+    ENV["GALAXY_DRIVEN"] = value
+  else
+    ENV.delete("GALAXY_DRIVEN")
+  end
+  yield
+ensure
+  if original
+    ENV["GALAXY_DRIVEN"] = original
+  else
+    ENV.delete("GALAXY_DRIVEN")
+  end
+end
+
 describe GalaxyLedger::Hooks::Helpers do
+  describe ".driven?" do
+    it "is true when GALAXY_DRIVEN is 1" do
+      with_driven("1") { GalaxyLedger::Hooks::Helpers.driven?.should be_true }
+    end
+
+    it "is false when GALAXY_DRIVEN is unset" do
+      with_driven(nil) { GalaxyLedger::Hooks::Helpers.driven?.should be_false }
+    end
+
+    it "is false for any other value" do
+      ["0", "", "true", "yes"].each do |value|
+        with_driven(value) { GalaxyLedger::Hooks::Helpers.driven?.should be_false }
+      end
+    end
+  end
+
   describe ".shorten_home_path" do
     it "replaces home directory prefix with ~" do
       home = Path.home.to_s

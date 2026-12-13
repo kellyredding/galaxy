@@ -395,7 +395,7 @@ module GalaxyAgents
       end
 
       # Save transcript as artifact (best-effort)
-      if atp = agent_transcript_path
+      if (atp = agent_transcript_path) && !driven?
         save_transcript_artifact(
           ledger_session_id, agent_id,
           existing.try(&.agent_type) || "unknown",
@@ -1376,6 +1376,10 @@ module GalaxyAgents
     # that lands in the agent's own transcript wakes it within seconds, and
     # finishing it first would publish a stop the wake then contradicts.
     WAITING_GRACE = 30.seconds
+
+    private def self.driven? : Bool
+      ENV["GALAXY_DRIVEN"]? == "1"
+    end
 
     private def self.waiting_grace : Time::Span
       ENV["GALAXY_AGENTS_WAITING_GRACE_SECONDS"]?.try(&.to_i?)

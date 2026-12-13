@@ -855,6 +855,95 @@ describe "CLI agent commands", tags: "integration" do
       restore_artifacts_noop
     end
 
+    it "saves no transcript artifact when GALAXY_DRIVEN=1, and still stops the agent" do
+      log_path = build_artifacts_logging_stub
+      File.delete(log_path) if File.exists?(log_path)
+
+      tmp = Path.new(Dir.tempdir) /
+            "galaxy-agents-driven-#{Random.rand(100000)}"
+      Dir.mkdir_p(tmp)
+      driven_transcript = tmp / "agent-driven.jsonl"
+      plain_transcript = tmp / "agent-plain.jsonl"
+      [driven_transcript, plain_transcript].each do |path|
+        File.write(path, %({"type":"assistant","message":{"role":"assistant","content":"ok"}}\n))
+      end
+
+      {"driven" => driven_transcript, "plain" => plain_transcript}.each do |agent_id, transcript|
+        run_binary([
+          "start", "--ledger-session-id", "1",
+          "--agent-id", agent_id, "--agent-type", "Explore",
+        ])
+        result = run_binary(
+          [
+            "stop", "--ledger-session-id", "1",
+            "--agent-id", agent_id,
+            "--agent-transcript-path", transcript.to_s,
+            "--last-message-stdin",
+          ],
+          stdin: "ok",
+          extra_env: agent_id == "driven" ? {"GALAXY_DRIVEN" => "1"} : {} of String => String,
+        )
+        result[:status].should eq(0)
+      end
+
+      # The save is detached, so the plain agent's landing in the log shows
+      # the driven agent's would have by now.
+      plain_save = wait_for_log_line(log_path) do |line|
+        line.includes?("save") && line.includes?(plain_transcript.to_s)
+      end
+      plain_save.should_not be_nil
+
+      read_artifacts_log(log_path).none?(&.includes?(driven_transcript.to_s)).should be_true
+      agent_status("driven").should eq("stopped")
+
+      FileUtils.rm_rf(tmp.to_s)
+    ensure
+      File.delete(log_path) if log_path &&
+                               File.exists?(log_path)
+      restore_artifacts_noop
+    end
+
+    it "still saves the transcript artifact when GALAXY_DRIVEN is not 1" do
+      log_path = build_artifacts_logging_stub
+      File.delete(log_path) if File.exists?(log_path)
+
+      tmp = Path.new(Dir.tempdir) /
+            "galaxy-agents-undriven-#{Random.rand(100000)}"
+      Dir.mkdir_p(tmp)
+      transcript = tmp / "agent-undriven.jsonl"
+      File.write(transcript, %({"type":"assistant","message":{"role":"assistant","content":"ok"}}\n))
+
+      ["0", ""].each_with_index do |value, index|
+        agent_id = "undriven#{index}"
+        run_binary([
+          "start", "--ledger-session-id", "1",
+          "--agent-id", agent_id, "--agent-type", "Explore",
+        ])
+        run_binary(
+          [
+            "stop", "--ledger-session-id", "1",
+            "--agent-id", agent_id,
+            "--agent-transcript-path", transcript.to_s,
+            "--last-message-stdin",
+          ],
+          stdin: "ok",
+          extra_env: {"GALAXY_DRIVEN" => value},
+        )
+      end
+
+      deadline = Time.monotonic + 5.seconds
+      while read_artifacts_log(log_path).count(&.includes?(transcript.to_s)) < 2 && Time.monotonic < deadline
+        sleep 25.milliseconds
+      end
+      read_artifacts_log(log_path).count(&.includes?(transcript.to_s)).should eq(2)
+
+      FileUtils.rm_rf(tmp.to_s)
+    ensure
+      File.delete(log_path) if log_path &&
+                               File.exists?(log_path)
+      restore_artifacts_noop
+    end
+
     it "preserves abandoned status on a later stop" do
       run_binary([
         "start",

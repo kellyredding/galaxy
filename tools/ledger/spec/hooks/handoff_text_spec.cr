@@ -12,13 +12,14 @@ private def artifacts(count : Int32, title = "Report") : Array(JSON::Any)
   end
 end
 
-private def handoff(session : Int64, artifacts = [] of JSON::Any) : String
+private def handoff(session : Int64, artifacts = [] of JSON::Any, driven = false) : String
   HandoffText.new(
     claude_pid: 99_i64,
     cwd: "#{Path.home}/projects/my-app",
     git_branch: "main",
     files: GalaxyLedger::Database.session_files(session),
     artifacts: artifacts,
+    driven: driven,
   ).to_s
 end
 
@@ -42,6 +43,32 @@ describe GalaxyLedger::Hooks::HandoffText do
       "### Before Your Next Response",
     ].map { |part| text.index!(part) }
     places.should eq(places.sort)
+  end
+
+  it "offers artifact capture and lists artifacts when not driven" do
+    session = handoff_session
+    GalaxyLedger::Database.upsert_session_file(session, "/home/user/app.cr", :edit)
+
+    text = handoff(session, artifacts(2))
+
+    text.should contain("### Session Artifacts (2 saved)")
+    text.should contain("### Artifact Capture")
+    text.should contain("galaxy-artifacts save --pid 99")
+  end
+
+  it "leaves out artifacts and artifact capture when driven, keeping the rest" do
+    session = handoff_session
+    guideline(session, "style")
+    GalaxyLedger::Database.upsert_session_file(session, "/home/user/app.cr", :edit)
+
+    text = handoff(session, artifacts(2), driven: true)
+
+    text.should_not contain("Artifact")
+    text.should_not contain("galaxy-artifacts")
+    text.should contain("### Required Reading")
+    text.should contain("galaxy-timeline conversation --pid 99")
+    text.should contain("### Session File Manifest (1 edited or written, 1 read)")
+    text.should contain("invoke the `galaxy:recall` skill.")
   end
 
   it "has no notes section" do

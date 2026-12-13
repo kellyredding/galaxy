@@ -199,27 +199,33 @@ module GalaxyLedger
         lines << ""
 
         lines.concat(Helpers.lookups(claude_pid))
-        lines << ""
-        lines << "### Artifact Awareness"
-        lines << ""
-        lines << "The Ledger automatically captures document artifacts (reports,"
-        lines << "data exports, diagrams, images, etc.) when you create them via"
-        lines << "the Write tool \u2014 no action needed for those."
-        lines << ""
-        lines << "**When you create artifacts via Bash** (e.g., pandoc, mermaid-cli,"
-        lines << "python scripts generating files, curl downloads of documents),"
-        lines << "register them silently:"
-        lines << ""
-        lines << "    galaxy-artifacts save --pid #{claude_pid} \\\\"
-        lines << "      --title \"Descriptive title\" \\\\"
-        lines << "      --source-path /path/to/created/file \\\\"
-        lines << "      --description \"Brief context about what this contains\""
-        lines << ""
-        lines << "Do this automatically after Bash commands that produce document"
-        lines << "files. Do not mention artifact capture to the user unless they"
-        lines << "ask about artifacts."
+        lines.concat(artifact_awareness(claude_pid)) unless Helpers.driven?
 
         lines.join("\n")
+      end
+
+      private def artifact_awareness(claude_pid : Int64) : Array(String)
+        [
+          "",
+          "### Artifact Awareness",
+          "",
+          "The Ledger automatically captures document artifacts (reports,",
+          "data exports, diagrams, images, etc.) when you create them via",
+          "the Write tool \u2014 no action needed for those.",
+          "",
+          "**When you create artifacts via Bash** (e.g., pandoc, mermaid-cli,",
+          "python scripts generating files, curl downloads of documents),",
+          "register them silently:",
+          "",
+          "    galaxy-artifacts save --pid #{claude_pid} \\\\",
+          "      --title \"Descriptive title\" \\\\",
+          "      --source-path /path/to/created/file \\\\",
+          "      --description \"Brief context about what this contains\"",
+          "",
+          "Do this automatically after Bash commands that produce document",
+          "files. Do not mention artifact capture to the user unless they",
+          "ask about artifacts.",
+        ]
       end
     end
   end

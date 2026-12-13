@@ -340,6 +340,92 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         restore_artifacts_noop
       end
 
+      it "records the session file but captures no artifact when GALAXY_DRIVEN=1" do
+        _, log_path = build_artifacts_logging_stub
+        File.delete(log_path) if File.exists?(log_path)
+
+        artifact_path = "/tmp/galaxy-spec-artifact-#{rand(100000)}.csv"
+        File.write(artifact_path, "col1,col2\n1,2\n")
+
+        session_id = "post-tool-test-#{rand(100000)}"
+        ledger_session_id = GalaxyLedger::Database
+          .create_session(session_id)
+
+        input = {
+          "session_id" => session_id,
+          "tool_name"  => "Write",
+          "tool_input" => {
+            "file_path" => artifact_path,
+            "content"   => "col1,col2\n1,2\n",
+          },
+          "tool_response"   => "success",
+          "hook_event_name" => "PostToolUse",
+        }.to_json
+
+        result = run_binary(
+          ["on-post-tool-use"], stdin: input,
+          extra_env: {"GALAXY_DRIVEN" => "1"},
+        )
+        result[:status].should eq(0)
+
+        read_artifacts_log(log_path).should be_empty
+
+        files = GalaxyLedger::Database.session_files(
+          ledger_session_id
+        )
+        files.size.should eq(1)
+        files.first.file_path.should eq(artifact_path)
+        files.first.is_written.should be_true
+
+        GalaxyLedger::Database.delete_session(session_id)
+      ensure
+        File.delete(artifact_path) if (
+                                        artifact_path && File.exists?(artifact_path)
+                                      )
+        restore_artifacts_noop
+      end
+
+      it "still captures the artifact when GALAXY_DRIVEN is not 1" do
+        _, log_path = build_artifacts_logging_stub
+        File.delete(log_path) if File.exists?(log_path)
+
+        artifact_path = "/tmp/galaxy-spec-artifact-#{rand(100000)}.csv"
+        File.write(artifact_path, "col1,col2\n1,2\n")
+
+        session_id = "post-tool-test-#{rand(100000)}"
+        GalaxyLedger::Database.create_session(session_id)
+
+        input = {
+          "session_id" => session_id,
+          "tool_name"  => "Write",
+          "tool_input" => {
+            "file_path" => artifact_path,
+            "content"   => "col1,col2\n1,2\n",
+          },
+          "tool_response"   => "success",
+          "hook_event_name" => "PostToolUse",
+        }.to_json
+
+        ["0", ""].each do |value|
+          File.delete(log_path) if File.exists?(log_path)
+
+          result = run_binary(
+            ["on-post-tool-use"], stdin: input,
+            extra_env: {"GALAXY_DRIVEN" => value},
+          )
+          result[:status].should eq(0)
+
+          read_artifacts_log(log_path).size.should eq(1)
+        end
+
+        GalaxyLedger::Database.delete_session(session_id)
+      ensure
+        File.delete(artifact_path) if (
+                                        artifact_path && File.exists?(artifact_path)
+                                      )
+        restore_artifacts_noop
+      end
+
       it "does not invoke galaxy-artifacts for excluded paths" do
         # Implementation plans live in an excluded source
         # path — the hook must not classify them, so no

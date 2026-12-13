@@ -51,8 +51,10 @@ module GalaxyLedger
 
         files = Database.session_files(ledger_session_id)
 
+        driven = Helpers.driven?
+
         # Query artifact count via standalone artifacts CLI
-        artifact_count = query_artifact_count(ledger_session_id)
+        artifact_count = driven ? 0 : query_artifact_count(ledger_session_id)
 
         # Build systemMessage and additionalContext
         system_message = Helpers.build_system_message(
@@ -68,6 +70,7 @@ module GalaxyLedger
           git_branch: session_record.try(&.git_branch),
           files: files,
           artifacts: artifact_count > 0 ? query_artifacts_metadata(ledger_session_id) : [] of JSON::Any,
+          driven: driven,
         ).to_s
 
         # Enrich timeline event with full handoff data

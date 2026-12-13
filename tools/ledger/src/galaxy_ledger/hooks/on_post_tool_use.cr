@@ -108,7 +108,7 @@ module GalaxyLedger
           file_type: file_type,
         )
 
-        detect_and_store_artifact(ledger_session_id, file_path)
+        detect_and_store_artifact(ledger_session_id, file_path) unless Helpers.driven?
       end
 
       private def process_search(ledger_session_id : Int64)

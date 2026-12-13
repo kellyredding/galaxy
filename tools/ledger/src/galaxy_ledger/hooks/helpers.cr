@@ -3,6 +3,10 @@ module GalaxyLedger
     module Helpers
       extend self
 
+      def driven? : Bool
+        ENV["GALAXY_DRIVEN"]? == "1"
+      end
+
       # Back up every Galaxy database, at most once a day. Called from each
       # hook that starts or restarts a session: tied to fresh sessions alone,
       # a stretch of only resumes went five days without a backup.

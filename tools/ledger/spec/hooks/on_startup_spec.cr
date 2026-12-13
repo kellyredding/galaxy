@@ -185,6 +185,31 @@ describe "OnStartup additionalContext" do
     ctx.should contain("Do not mention artifact capture")
   end
 
+  it "leaves out artifact awareness when GALAXY_DRIVEN=1, keeping the rest" do
+    hook_input = {"session_id" => "startup-ctx-driven-#{Random.rand(10000)}"}.to_json
+
+    result = run_binary(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => "1"})
+    result[:status].should eq(0)
+
+    ctx = JSON.parse(result[:output])["hookSpecificOutput"]["additionalContext"].as_s
+    ctx.should_not contain("Artifact Awareness")
+    ctx.should_not contain("galaxy-artifacts")
+    ctx.should contain("**Ledger PID**:")
+    ctx.should contain("galaxy-ledger list-files")
+    ctx.should contain("galaxy:recall")
+  end
+
+  it "keeps artifact awareness when GALAXY_DRIVEN is not 1" do
+    ["0", ""].each do |value|
+      hook_input = {"session_id" => "startup-ctx-undriven-#{Random.rand(10000)}"}.to_json
+
+      result = run_binary(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => value})
+
+      ctx = JSON.parse(result[:output])["hookSpecificOutput"]["additionalContext"].as_s
+      ctx.should contain("### Artifact Awareness")
+    end
+  end
+
   it "does not include cross-session stats" do
     test_session_id = "startup-ctx-no-stats-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json

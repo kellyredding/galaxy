@@ -46,6 +46,10 @@ return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
 This is a Galaxy-wide convention for any tool that spawns Claude CLI subprocesses.
 
+## Driven Sessions
+
+A session whose environment has `GALAXY_DRIVEN=1` is one A+ drives. Its hooks still track everything else, but do no artifact work: no Artifact Awareness or Artifact Capture text in injected context, no artifact list in a handoff, no auto-capture of files the Write tool makes, and no copy of a subagent's transcript (`galaxy-agents`). Any other value, or none, leaves artifacts on.
+
 ## Development
 
 ```bash

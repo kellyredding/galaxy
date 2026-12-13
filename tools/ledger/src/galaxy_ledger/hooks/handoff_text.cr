@@ -18,6 +18,7 @@ module GalaxyLedger
         @git_branch : String?,
         @files : Array(Database::SessionFile),
         @artifacts : Array(JSON::Any),
+        @driven : Bool,
       )
       end
 
@@ -42,7 +43,7 @@ module GalaxyLedger
           required_reading(io)
           conversation(io)
           plans(io, cap)
-          artifacts(io, cap)
+          artifacts(io, cap) unless @driven
           file_manifest(io, cap)
           directives(io)
         end.strip
@@ -146,9 +147,12 @@ module GalaxyLedger
         end
         io << step << ". **Read the recent conversation** with the command above\n"
         io << step + 1 << ". **Check recent code changes**: `git diff` and `git log --oneline -20`\n"
-        io << <<-TEXT
+        io << "\nFor anything else from this session, invoke the `galaxy:recall` skill.\n"
+        artifact_capture(io) unless @driven
+      end
 
-          For anything else from this session, invoke the `galaxy:recall` skill.
+      private def artifact_capture(io : IO)
+        io << <<-TEXT
 
           ### Artifact Capture
 

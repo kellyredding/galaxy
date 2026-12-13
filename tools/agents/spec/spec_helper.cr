@@ -115,6 +115,9 @@ def run_binary(
     "GALAXY_ARTIFACTS_BIN"        => SPEC_ARTIFACTS_NOOP.to_s,
     "HOME"                        => ENV["HOME"],
     "PATH"                        => ENV["PATH"],
+    # Cleared so specs run inside a driven session behave as a person's own;
+    # a spec that needs it passes it via extra_env.
+    "GALAXY_DRIVEN" => "",
   }
   merged_env = base_env.merge(extra_env)
 

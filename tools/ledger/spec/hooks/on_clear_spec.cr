@@ -314,6 +314,45 @@ describe "OnClear additionalContext" do
     ctx.should contain("Do this silently")
   end
 
+  it "asks galaxy-artifacts for nothing and offers no artifact text when GALAXY_DRIVEN=1" do
+    GalaxyLedger::Database.upsert_session_file(
+      ledger_session_id, "/tmp/test.cr", :edit,
+    )
+    stub = SPEC_GALAXY_DIR / "bin" / "galaxy-artifacts"
+    log = SPEC_GALAXY_DIR / "artifacts_invocations.log"
+    File.delete(log) if File.exists?(log)
+    File.write(stub, <<-SH)
+      #!/bin/sh
+      echo "$@" >> "#{log}"
+      echo '{"count":1,"artifacts":[{"number":1,"artifact_type":"csv","title":"Data"}]}'
+      SH
+    File.chmod(stub, 0o755)
+
+    begin
+      hook_input = {
+        "session_id" => test_session_id,
+        "source"     => "clear",
+      }.to_json
+
+      driven = run_binary(["on-clear"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => "1"})
+      output = JSON.parse(driven[:output])
+      ctx = output["hookSpecificOutput"]["additionalContext"].as_s
+      ctx.should_not contain("Artifact")
+      ctx.should contain("### Session File Manifest")
+      output["systemMessage"].as_s.should_not contain("artifact")
+      File.exists?(log).should be_false
+
+      plain = run_binary(["on-clear"], stdin: hook_input)
+      ctx = JSON.parse(plain[:output])["hookSpecificOutput"]["additionalContext"].as_s
+      ctx.should contain("### Session Artifacts (1 saved)")
+      ctx.should contain("### Artifact Capture")
+    ensure
+      File.write(stub, "#!/bin/sh\nexit 0\n")
+      File.chmod(stub, 0o755)
+      File.delete(log) if File.exists?(log)
+    end
+  end
+
   # A galaxy-snapshots binary left installed, answering as if this session had
   # saved one, must not bring the old section back.
   it "never includes snapshots, even when a snapshots binary is installed" do
