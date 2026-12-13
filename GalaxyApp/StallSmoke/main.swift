@@ -175,6 +175,94 @@ check("classifier: the watchdog on time and late") {
         && StallPolicy.watchdogStatus(worstLateness: 0.6) == "watchdog late 0.60s"
 }
 
+// MARK: - Pause lines
+
+/// Feeds one tick per (lateness, seconds since the last) pair, starting at
+/// time 1000, and returns the lines that came back with the tick's time.
+func pauseLines(_ ticks: [(TimeInterval, TimeInterval)]) -> [(at: TimeInterval, line: String)] {
+    var fold = StallPauseFold()
+    var now: TimeInterval = 1000
+    var out: [(at: TimeInterval, line: String)] = []
+    for (lateness, gap) in ticks {
+        now += gap
+        if let line = fold.tick(lateness: lateness, now: now) { out.append((now, line)) }
+    }
+    return out
+}
+
+let lateTick: (TimeInterval, TimeInterval) = (1.2, 0.25)
+let onTime: (TimeInterval, TimeInterval) = (0.0, 0.25)
+
+check("pauses: ten late ticks in a row make one line, when the last ends") {
+    let ticks = Array(repeating: lateTick, count: 10) + [onTime]
+    let lines = pauseLines(ticks)
+    return lines.count == 1
+        && lines[0].line == "whole process paused 12.00s (10 late ticks, worst 1.20s)"
+}
+
+check("pauses: the line names the worst of the late ticks") {
+    let lines = pauseLines([(1.1, 0.25), (3.4, 0.25), (1.5, 0.25), onTime])
+    return lines.count == 1
+        && lines[0].line == "whole process paused 6.00s (3 late ticks, worst 3.40s)"
+}
+
+check("pauses: a lone late tick says so") {
+    pauseLines([lateTick, onTime]).map(\.line)
+        == ["whole process paused 1.20s (1 late tick, worst 1.20s)"]
+}
+
+check("pauses: nothing is logged while the pause goes on") {
+    pauseLines(Array(repeating: lateTick, count: 10)).isEmpty
+}
+
+check("pauses: ticks under a second late are no pause") {
+    pauseLines([(0.99, 0.25), (0.6, 0.25), onTime]).isEmpty
+}
+
+check("pauses: an on-time tick ends an episode, so the next late tick starts another") {
+    var fold = StallPauseFold()
+    _ = fold.tick(lateness: 1.2, now: 1000)
+    let first = fold.tick(lateness: 0, now: 1000.25)
+    _ = fold.tick(lateness: 2.0, now: 1100)
+    let second = fold.tick(lateness: 0, now: 1100.25)
+    return first == "whole process paused 1.20s (1 late tick, worst 1.20s)"
+        && second == "whole process paused 2.00s (1 late tick, worst 2.00s)"
+}
+
+check("pauses: a second episode 10s after the first is folded into the next allowed line") {
+    let lines = pauseLines([
+        lateTick, onTime,
+        (0, 10), lateTick, onTime,
+        (0, 60), lateTick, onTime,
+    ])
+    return lines.count == 2
+        && lines[0].line == "whole process paused 1.20s (1 late tick, worst 1.20s)"
+        && lines[1].line == "whole process paused 1.20s (1 late tick, worst 1.20s); 1 earlier pause not logged"
+}
+
+check("pauses: lines come at most 60s apart, and the count says how many were folded") {
+    let lines = pauseLines([
+        lateTick, onTime,
+        (0, 20), lateTick, onTime,
+        (0, 20), lateTick, onTime,
+        (0, 20), lateTick, onTime,
+        (0, 20), lateTick, onTime,
+    ])
+    return lines.count == 2
+        && lines[1].at - lines[0].at >= StallPauseFold.spacing
+        && lines[1].line.hasSuffix("; 2 earlier pauses not logged")
+}
+
+check("pauses: the count starts over after a line carries it") {
+    let lines = pauseLines([
+        lateTick, onTime,
+        (0, 10), lateTick, onTime,
+        (0, 60), lateTick, onTime,
+        (0, 61), lateTick, onTime,
+    ])
+    return lines.count == 3 && !lines[2].line.contains("not logged")
+}
+
 // MARK: - Capture budget
 
 check("budget: a fresh launch may sample") {

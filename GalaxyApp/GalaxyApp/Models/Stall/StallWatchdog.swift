@@ -141,6 +141,7 @@ final class StallWatchdog: @unchecked Sendable {
 
     private var pings: [Watched: Ping] = [:] // watchdog thread
     private var episodes: [Watched: Episode] = [:] // watchdog thread
+    private var pauseFold = StallPauseFold() // watchdog thread
 
     /// `appState` runs on the main thread when a stall ends.
     init(
@@ -255,9 +256,9 @@ final class StallWatchdog: @unchecked Sendable {
         let wasPaused = lateness >= StallPolicy.pausedAfter
         if wasPaused {
             for kind in pings.keys where answers[kind] == nil { pings[kind]?.paused += lateness }
-            lines.append(Line(
-                head: "whole process paused \(StallPolicy.seconds(lateness)) (watchdog woke late)",
-                tail: loadClause(), withAppState: true))
+        }
+        if let head = pauseFold.tick(lateness: lateness, now: now) {
+            lines.append(Line(head: head, tail: loadClause(), withAppState: true))
         }
         for (kind, episode) in episodes {
             episodes[kind]?.worstLateness = max(episode.worstLateness, lateness)

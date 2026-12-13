@@ -68,6 +68,50 @@ enum StallPolicy {
     }
 }
 
+/// Folds the watchdog's late wake-ups into one line per pause episode, and
+/// allows such a line at most once per `spacing`.
+struct StallPauseFold {
+    static let spacing: TimeInterval = 60
+
+    private struct Episode {
+        var total: TimeInterval = 0
+        var wakes = 0
+        var worst: TimeInterval = 0
+    }
+
+    private var episode: Episode?
+    private var lastLoggedAt: TimeInterval?
+    private var folded = 0
+
+    /// Call on every tick. The line comes back on the first on-time tick
+    /// after an episode, when the spacing allows one.
+    mutating func tick(lateness: TimeInterval, now: TimeInterval) -> String? {
+        if lateness >= StallPolicy.pausedAfter {
+            var open = episode ?? Episode()
+            open.total += lateness
+            open.wakes += 1
+            open.worst = max(open.worst, lateness)
+            episode = open
+            return nil
+        }
+        guard let ended = episode else { return nil }
+        episode = nil
+        if let lastLoggedAt, now - lastLoggedAt < Self.spacing {
+            folded += 1
+            return nil
+        }
+        lastLoggedAt = now
+        let noun = ended.wakes == 1 ? "late tick" : "late ticks"
+        var line = "whole process paused \(StallPolicy.seconds(ended.total)) "
+            + "(\(ended.wakes) \(noun), worst \(StallPolicy.seconds(ended.worst)))"
+        if folded > 0 {
+            line += "; \(folded) earlier \(folded == 1 ? "pause" : "pauses") not logged"
+            folded = 0
+        }
+        return line
+    }
+}
+
 /// When the watchdog may run `sample`, and which captures it keeps.
 struct StallCaptureBudget {
     static let spacing: TimeInterval = 120
