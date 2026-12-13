@@ -298,7 +298,20 @@ module GalaxyArtifacts
     # save
     # ============================================================
 
+    private def self.driven? : Bool
+      ENV["GALAXY_DRIVEN"]? == "1"
+    end
+
     private def self.handle_save(args : Array(String))
+      if driven?
+        STDERR.puts(
+          "galaxy-artifacts: not saved: this session is driven by A+, " \
+          "where Galaxy keeps no artifacts (send files to Kelly as " \
+          "decision attachments)",
+        )
+        exit(1)
+      end
+
       pid_str : String? = nil
       ledger_session_id_str : String? = nil
       title : String? = nil

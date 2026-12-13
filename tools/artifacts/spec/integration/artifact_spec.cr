@@ -85,6 +85,65 @@ describe "CLI artifact commands", tags: "integration" do
       result[:status].should eq(0)
       result[:output].should contain("updated")
     end
+
+    it "refuses with a reason and stores nothing when GALAXY_DRIVEN=1" do
+      source = create_test_file("driven-save.csv", "name,value\nfoo,42")
+
+      from_file = run_binary(
+        [
+          "save",
+          "--ledger-session-id", "1",
+          "--source-path", source,
+        ],
+        extra_env: {"GALAXY_DRIVEN" => "1"},
+      )
+      from_stdin = run_binary(
+        [
+          "save",
+          "--ledger-session-id", "1",
+          "--filename", "driven-save.txt",
+        ],
+        stdin: "piped content",
+        extra_env: {"GALAXY_DRIVEN" => "1"},
+      )
+
+      [from_file, from_stdin].each do |result|
+        result[:status].should_not eq(0)
+        result[:output].should be_empty
+        result[:error].lines.size.should eq(1)
+        result[:error].should contain(
+          "galaxy-artifacts: not saved: this session is driven by A+",
+        )
+      end
+
+      flush_wal
+      GalaxyArtifacts::Database.list_artifacts(1_i64).should be_empty
+    end
+
+    ["", "0"].each do |value|
+      it "still saves when GALAXY_DRIVEN is #{value.inspect}" do
+        source = create_test_file("not-driven.csv", "name,value\nfoo,42")
+
+        result = run_binary(
+          ["save", "--ledger-session-id", "1", "--source-path", source],
+          extra_env: {"GALAXY_DRIVEN" => value},
+        )
+
+        result[:status].should eq(0)
+        result[:output].should contain("Artifact #1 saved")
+      end
+    end
+
+    it "still saves when GALAXY_DRIVEN is unset" do
+      source = create_test_file("unset-driven.csv", "name,value\nfoo,42")
+
+      result = run_binary(
+        ["save", "--ledger-session-id", "1", "--source-path", source],
+      )
+
+      result[:status].should eq(0)
+      result[:output].should contain("Artifact #1 saved")
+    end
   end
 
   describe "save type inference" do

@@ -83,6 +83,7 @@ def run_binary(
     "GALAXY_DIR"                     => SPEC_GALAXY_DIR.to_s,
     "GALAXY_ARTIFACTS_DATABASE_PATH" => SPEC_DATABASE_PATH.to_s,
     "GALAXY_TIMELINE_BIN"            => SPEC_TIMELINE_NOOP.to_s,
+    "GALAXY_DRIVEN"                  => "",
     "HOME"                           => ENV["HOME"],
     "PATH"                           => ENV["PATH"],
   }
