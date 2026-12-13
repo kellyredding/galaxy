@@ -3,8 +3,10 @@
 # test-signing: runs bin/lib/sign-app.sh op with a stand-in for A+'s
 # signing-route.sh and stand-in op, a-plus, security, codesign and sleep first
 # on PATH. Checks that without A+ it signs with 1Password at the Mac as it
-# always has; that through A+'s rule it signs with the file and password the
-# phone's route gives and tells the card how it ended; and that either way an
+# always has; that it finds the rule where A+ installs it, and a-plus in
+# ~/.local/bin when PATH lacks it, saying so when it can't use the rule; that
+# through A+'s rule it signs with the file and password the phone's route
+# gives and tells the card how it ended; and that either way an
 # identity other than the one GX_MAC_RELEASE_SHA1 pins signs nothing. Then
 # runs install.sh on stand-in archives, which it must refuse unless the app's
 # certificate is the pinned one, and checks install.sh's copy of the pin is
@@ -67,8 +69,12 @@ case "$outcome" in
   timeout) echo "[ERROR] could not read secret: error initializing client: authorization timeout" >&2; exit 1 ;;
   signedout) echo "[ERROR] You are not currently signed in. Please run \`op signin --help\`" >&2; exit 1 ;;
 esac'
-# a-plus: only done should reach it from Galaxy's own script; it is recorded.
-tsg_command "$tmp/aplus/a-plus" 'echo "a-plus $*" >>"$TSG_DIR/calls"'
+# a-plus: records each call; signing route answers mac when TSG_ROUTE is mac
+# (the default) and phone otherwise.
+tsg_command "$tmp/aplus/a-plus" '
+echo "a-plus $*" >>"$TSG_DIR/calls"
+[ "$1 $2" = "signing route" ] || exit 0
+case "${TSG_ROUTE:-mac}" in mac) echo mac ;; *) echo phone ;; esac'
 # security: keychains are files in the temp folder, the search list is
 # recorded and never set, and an import opens a stand-in p12 only with its own
 # password. find-identity prints what the real one prints for a self-signed
@@ -109,12 +115,21 @@ echo "codesign $*" >>"$TSG_DIR/calls"
 [ -z "${TSG_CODESIGN_FAILS:-}" ] || { echo "codesign: the stand-in fails on purpose" >&2; exit 1; }'
 tsg_command "$tmp/bin/sleep" 'echo "sleep $*" >>"$TSG_DIR/calls"'
 
-# A stand-in for A+'s signing-route.sh, keeping to its contract: records how it
-# was called, then as TSG_ROUTE says, the phone writes the key file to FILE and
-# gives its password; the Mac runs FETCH as A+'s does, up to 20 tries, with its
-# stderr captured; declined returns 3.
+# A stand-in for A+'s signing-route.sh, keeping to its contract: the route asks
+# a-plus as A+'s does. obtain records how it was called, then as TSG_ROUTE
+# says, the phone writes the key file to FILE and gives its password; the Mac
+# runs FETCH as A+'s does, up to 20 tries, with its stderr captured; declined,
+# noanswer, restarted and failed return 3, 4, 6 and 1 with A+'s words.
 cat >"$tmp/signing-route.sh" <<'EOF'
 # shellcheck shell=bash
+ap_signing_route() {
+  local via
+  if via="$(a-plus signing route "$1" 2>/dev/null)" && [[ "$via" == "phone" ]]; then
+    echo phone
+  else
+    echo mac
+  fi
+}
 ap_signing_obtain() {
   local signing="$1" label="$2" what="$3" fetch="$4" file="$5" attempt
   AP_SIGNING_VIA="" AP_SIGNING_PASSWORD=""
@@ -131,6 +146,9 @@ ap_signing_obtain() {
       done
       return 1 ;;
     declined) echo "Nothing was signed: the phone declined." >&2; return 3 ;;
+    noanswer) echo "Nothing was signed: the phone didn't answer in 5 minutes." >&2; return 4 ;;
+    restarted) echo "Nothing was signed: A+ restarted while the phone's answer was waiting. Run it again." >&2; return 6 ;;
+    failed) echo "Nothing was signed: the phone couldn't sign Galaxy.app (above)." >&2; return 1 ;;
   esac
 }
 EOF
@@ -138,22 +156,35 @@ EOF
 # --- sign-app.sh -------------------------------------------------------------
 
 # Runs sign-app.sh op on a stand-in app with op's outcomes ($1, words) and the
-# variables in TSG_ENV; PATH holds the stand-in a-plus unless TSG_NO_APLUS is
-# set, and only the system's own commands besides. Its exit status goes to
-# $status, its output to $tmp/out, every stand-in's call to $tmp/d/calls.
+# variables in TSG_ENV. HOME is a fresh $tmp/d, so the real ~/.a-plus and
+# ~/.local/bin are never seen. TSG_APLUS puts the stand-in a-plus on PATH
+# (path, the default), only in HOME's .local/bin (home), or nowhere (none);
+# PATH holds only the system's own commands besides. TSG_LIB is the route file
+# GALAXY_SIGNING_ROUTE_LIB names (default the stand-in); installed and
+# uninstalled leave that unset, with or without the stand-in where A+ installs
+# it. Its exit status goes to $status, its output to $tmp/out, every
+# stand-in's call to $tmp/d/calls.
 status=0
 tsg_sign() {
-  local path="$tmp/bin:$tmp/aplus:/usr/bin:/bin"
-  [ -z "${TSG_NO_APLUS:-}" ] || path="$tmp/bin:/usr/bin:/bin"
+  local path="$tmp/bin:/usr/bin:/bin" lib="${TSG_LIB:-$tmp/signing-route.sh}" vars=()
   rm -rf "${tmp:?}/d"
   mkdir -p "$tmp/d" "$tmp/app"
   : >"$tmp/d/calls"
+  case "${TSG_APLUS:-path}" in
+    path) path="$tmp/bin:$tmp/aplus:/usr/bin:/bin" ;;
+    home) mkdir -p "$tmp/d/.local/bin" && cp "$tmp/aplus/a-plus" "$tmp/d/.local/bin/" ;;
+  esac
+  case "$lib" in
+    installed) mkdir -p "$tmp/d/.a-plus/lib" && cp "$tmp/signing-route.sh" "$tmp/d/.a-plus/lib/" ;;
+    uninstalled) ;;
+    *) vars+=("GALAXY_SIGNING_ROUTE_LIB=$lib") ;;
+  esac
   # shellcheck disable=SC2086 # one outcome a word
   printf '%s\n' $1 >"$tmp/d/op"
   status=0
   # shellcheck disable=SC2086 # the case's variables, one word each
-  env -u BASH_ENV ${TSG_ENV:-} PATH="$path" HOME="$tmp/d" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" \
-    GALAXY_SIGNING_ROUTE_LIB="${TSG_LIB:-$tmp/signing-route.sh}" \
+  env -u BASH_ENV -u GALAXY_SIGNING_ROUTE_LIB ${TSG_ENV:-} ${vars[@]+"${vars[@]}"} \
+    PATH="$path" HOME="$tmp/d" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" \
     GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM \
     "$root/bin/lib/sign-app.sh" op "$tmp/app" >"$tmp/out" 2>&1 || status=$?
 }
@@ -164,6 +195,7 @@ tsg_says() {
     return 1
   }
 }
+tsg_silent_on() { ! grep -qF -- "$1" "$tmp/out"; }
 tsg_count() { grep -c -- "$1" "$tmp/d/calls" || true; }
 tsg_calls() { [ "$(tsg_count "$1")" = "$2" ]; }
 tsg_never() { tsg_calls "$1" 0; }
@@ -182,6 +214,7 @@ tsg_check "no route: never reaches a-plus" tsg_never '^a-plus '
 tsg_check "no route: checks the identity against the pin" tsg_calls '^security find-identity -p codesigning ' 1
 tsg_check "no route: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
 tsg_check "no route: no password in the output" tsg_quiet
+tsg_check "no route: says nothing of A+" tsg_silent_on "A+"
 
 TSG_LIB="$tmp/absent/signing-route.sh" tsg_sign "timeout"
 tsg_check "no route, op times out: reads the file 20 times, 3 s apart, as before" \
@@ -194,9 +227,41 @@ TSG_LIB="$tmp/absent/signing-route.sh" tsg_sign "signedout"
 tsg_check "no route, op signed out: says to relaunch Galaxy after two tries" \
   eval 'test "$status" = 1 && tsg_mac_reads 2 && tsg_says "relaunch Galaxy, then run again."'
 
-TSG_NO_APLUS=1 tsg_sign "ok"
+TSG_NOTICE="Signing at the Mac: A+'s signing route is installed but a-plus isn't on PATH or in ~/.local/bin"
+TSG_APLUS=none tsg_sign "ok"
 tsg_check "a route but no a-plus: signs at the Mac without A+'s rule" \
   eval 'test "$status" = 0 && tsg_never "^route " && tsg_mac_reads 1 && tsg_signed_with "$TSG_PIN"'
+tsg_check "a route but no a-plus: says why it signs at the Mac" tsg_says "$TSG_NOTICE"
+tsg_check "a route but no a-plus: names no route" tsg_silent_on "A+'s signing route for"
+
+# Where A+ installs the rule, under HOME.
+tsg_route_lib() {
+  env -u BASH_ENV -u GALAXY_SIGNING_ROUTE_LIB HOME="$1" PATH=/usr/bin:/bin /bin/bash -c \
+    '. "$1/bin/lib/signing-env.sh" && gx_signing_route_lib' _ "$root"
+}
+mkdir -p "$tmp/home-lib/.a-plus/lib"
+: >"$tmp/home-lib/.a-plus/lib/signing-route.sh"
+tsg_check "the route file defaults to HOME's .a-plus/lib/signing-route.sh" \
+  test "$(tsg_route_lib "$tmp/home-lib")" = "$tmp/home-lib/.a-plus/lib/signing-route.sh"
+tsg_check "no route file under HOME: none" eval '! tsg_route_lib "$tmp/absent" >/dev/null'
+
+TSG_LIB=uninstalled tsg_sign "ok"
+tsg_check "A+'s rule not installed: signs at the Mac without it" \
+  eval 'test "$status" = 0 && tsg_never "^route " && tsg_never "^a-plus " && tsg_mac_reads 1 && tsg_signed_with "$TSG_PIN"'
+tsg_check "A+'s rule not installed: says nothing of A+" tsg_silent_on "A+"
+
+TSG_LIB=installed tsg_sign "ok"
+tsg_check "A+'s rule installed: follows it" \
+  eval 'test "$status" = 0 && tsg_calls "^route galaxy-mac-release|" 1 && tsg_signed_with "$TSG_PIN"'
+tsg_check "A+'s rule installed: names the route" tsg_says "A+'s signing route for Galaxy.app: mac"
+
+TSG_LIB=installed TSG_APLUS=home TSG_ENV=TSG_ROUTE=phone tsg_sign "ok"
+tsg_check "a-plus only in ~/.local/bin: A+'s rule finds it and takes the phone's route" \
+  eval 'test "$status" = 0 && tsg_calls "^a-plus signing route galaxy-mac-release$" 1 && tsg_never "^op " && tsg_signed_with "$TSG_PIN"'
+tsg_check "a-plus only in ~/.local/bin: names the route" tsg_says "A+'s signing route for Galaxy.app: phone"
+tsg_check "a-plus only in ~/.local/bin: reports signed, once" \
+  eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
+tsg_check "a-plus only in ~/.local/bin: no notice" tsg_silent_on "$TSG_NOTICE"
 
 TSG_LIB="$tmp/absent/signing-route.sh" TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign "ok"
 tsg_check "no route, an identity that isn't the pinned one: exits 1, saying so" \
@@ -213,6 +278,7 @@ tsg_check "route at the Mac: reads the file and the password once each" \
 tsg_check "route at the Mac: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
 tsg_check "route at the Mac: never reports to a card" tsg_never '^a-plus signing done'
 tsg_check "route at the Mac: no password in the output" tsg_quiet
+tsg_check "route at the Mac: names the route" tsg_says "A+'s signing route for Galaxy.app: mac"
 
 TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign "ok"
 tsg_check "route at the Mac, an identity that isn't the pinned one: refused" \
@@ -234,6 +300,7 @@ tsg_check "phone: checks the identity against the pin" tsg_calls '^security find
 tsg_check "phone: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
 tsg_check "phone: reports signed, once" eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
 tsg_check "phone: no password in the output" tsg_quiet
+tsg_check "phone: names the route" tsg_says "A+'s signing route for Galaxy.app: phone"
 
 TSG_ENV="TSG_ROUTE=phone TSG_KEY_IDENTITY=$TSG_OTHER" tsg_sign "ok"
 tsg_check "phone, an identity that isn't the pinned one: exits 1, saying so" \
@@ -257,7 +324,19 @@ TSG_ENV=TSG_ROUTE=declined tsg_sign "ok"
 tsg_check "phone declines: exits 3 with A+'s words" \
   eval 'test "$status" = 3 && tsg_says "Nothing was signed: the phone declined."'
 tsg_check "phone declines: no op, no keychain, no report" \
-  eval 'tsg_never "^op " && tsg_never "^security create-keychain" && tsg_never "^a-plus "'
+  eval 'tsg_never "^op " && tsg_never "^security create-keychain" && tsg_never "^a-plus signing done"'
+
+TSG_ENV=TSG_ROUTE=noanswer tsg_sign "ok"
+tsg_check "phone doesn't answer: exits 4 with A+'s words, signing nothing" \
+  eval 'test "$status" = 4 && tsg_says "Nothing was signed: the phone didn'"'"'t answer in 5 minutes." && tsg_never "^codesign "'
+
+TSG_ENV=TSG_ROUTE=restarted tsg_sign "ok"
+tsg_check "A+ restarts while the phone waits: exits 6 with A+'s words, signing nothing" \
+  eval 'test "$status" = 6 && tsg_says "Nothing was signed: A+ restarted while the phone'"'"'s answer was waiting. Run it again." && tsg_never "^codesign "'
+
+TSG_ENV=TSG_ROUTE=failed tsg_sign "ok"
+tsg_check "the phone fails otherwise: exits 1 with A+'s words, signing nothing" \
+  eval 'test "$status" = 1 && tsg_says "Nothing was signed: the phone couldn'"'"'t sign Galaxy.app (above)." && tsg_never "^codesign "'
 
 # --- The certificate check bin/release makes --------------------------------
 

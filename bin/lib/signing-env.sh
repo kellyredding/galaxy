@@ -23,10 +23,9 @@ GX_MAC_RELEASE_SHA1="71C7DBBBF17C1A4AE4D2973A4864334691DB172A"
 # shellcheck disable=SC2034 # read by bin/lib/sign-app.sh
 GX_MAC_SIGNING="galaxy-mac-release"
 
-# Where A+ installs signing-route.sh, the shared rule for when Kelly's phone
-# approves a signing. GALAXY_SIGNING_ROUTE_LIB overrides it.
-# TODO: A+'s installed path for signing-route.sh goes here once A+ names it.
-GX_SIGNING_ROUTE_INSTALLED=""
+# Where every A+ install writes signing-route.sh, the shared rule for when
+# Kelly's phone approves a signing. GALAXY_SIGNING_ROUTE_LIB overrides it.
+GX_SIGNING_ROUTE_INSTALLED="${HOME:+$HOME/.a-plus/lib/signing-route.sh}"
 
 # Prints the path of A+'s signing-route.sh, or returns 1 when there is none, and
 # Galaxy.app then signs with 1Password at the Mac alone.

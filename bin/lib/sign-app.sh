@@ -94,9 +94,21 @@ gx_fetch() {
 }
 
 from="1Password's"
-if route_lib="$(gx_signing_route_lib)" && command -v a-plus >/dev/null; then
+route_lib=""
+# A+'s rule calls a-plus from PATH and routes to the Mac, silently, when it
+# can't, so a PATH without it never reaches the phone.
+if route_lib="$(gx_signing_route_lib)" && ! command -v a-plus >/dev/null; then
+  if [[ -n "${HOME:-}" && -x "$HOME/.local/bin/a-plus" ]]; then
+    PATH="$HOME/.local/bin:$PATH"
+  else
+    echo "Signing at the Mac: A+'s signing route is installed but a-plus isn't on PATH or in ~/.local/bin" >&2
+    route_lib=""
+  fi
+fi
+if [[ -n "$route_lib" ]]; then
   # shellcheck source=/dev/null # A+'s, installed with A+
   . "$route_lib"
+  echo "A+'s signing route for Galaxy.app: $(ap_signing_route "$GX_MAC_SIGNING")" >&2
   exec 3>&2
   status=0
   # Its own temporary files go in the work folder, removed however this ends.
