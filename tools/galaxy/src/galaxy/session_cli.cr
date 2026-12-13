@@ -12,11 +12,15 @@ module Galaxy
   #   {"v":1,"event":"session.<op>","ledger_session_id":0,
   #    "session_identifiers":[],"ts":<unix>,"detail_data":{...}}
   # Every reply is a JSON object: {"ok":true,...} or {"ok":false,"error":"…"}.
+  # The envelope also carries "ack":true, "accept_by_ms" and "request_id":
+  # Galaxy answers {"ack":true} first when it reads the request by then, and
+  # otherwise refuses it unrun with error_type "expired" (socket_client.cr).
   #   session.create  {directory, persona?, name?, owner, placement?}
   #                   -> {ok, id, token, name, owner, marker_id?}
   #       placement {"under": "<marker id>"} files it there (sidebar_cli.cr
   #       holds the sidebar's own requests: layout, move and markers).
   #   session.lock    {id, token}               -> {ok, id, locked:true}
+  #       Already locked: the same answer, nothing recorded.
   #   session.release {id, token}               -> {ok, id, locked:false}
   #   session.send    {id, token, input}        -> {ok, id, input_id, duplicate}
   #       input: {"id": s, "message": s}
@@ -47,7 +51,8 @@ module Galaxy
   #       already open answers the same. Recorded as session:restored.
   #   session.rename  {id, token, name}         -> {ok, id, name}
   #       Token only, no lock: a name is a label, not input or the process.
-  #       Recorded as session:renamed {name, previous_name, initiated_by}.
+  #       Recorded as session:renamed {name, previous_name, initiated_by},
+  #       unless the name is the one it already has.
   #   session.whoami  {ledger_session_ids}      -> {ok, session}
   #       The caller's own session: the first open session, driven or not,
   #       holding one of these ledger sessions (nearest first). Lists nothing.
@@ -100,6 +105,10 @@ module Galaxy
     ERROR_EXITS    = {"not_yours" => EXIT_NOT_YOURS, "sidebar_busy" => EXIT_BUSY}
     # new and resume, when the resume started no turn and Galaxy holds input.
     EXIT_HELD = ReadyWait::EXIT_HELD
+    # Galaxy never took the request (nothing done), or took it and didn't
+    # answer (it will still run).
+    EXIT_NOT_TAKEN    = SocketClient::NotTaken::EXIT_CODE
+    EXIT_NOT_ANSWERED = SocketClient::NotAnswered::EXIT_CODE
 
     FULL_ID      = /\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\z/
     MIN_SHORT_ID = 6
@@ -463,14 +472,20 @@ module Galaxy
       s.seconds
     end
 
-    def self.request(event : String, detail : Hash(String, JSON::Any)) : JSON::Any
+    def self.request(
+      event : String,
+      detail : Hash(String, JSON::Any),
+      timing : SocketClient::Timing = SocketClient::Timing.new,
+      path : String = SocketClient.socket_path,
+    ) : JSON::Any
       reply = begin
-        SocketClient.request(event, detail)
-      rescue SocketClient::NotRunning
-        fail("Galaxy isn't running (nothing is listening at #{SocketClient.socket_path})")
-      rescue SocketClient::TimedOut
-        fail("timed out after #{SocketClient::READ_TIMEOUT.total_seconds.to_i}s waiting for Galaxy to answer #{event}: " \
-             "Galaxy is running but not responding")
+        SocketClient.request(event, detail, timing, path)
+      rescue ex : SocketClient::NotRunning
+        fail(ex.message.to_s)
+      rescue ex : SocketClient::NotTaken
+        raise Failure.new(ex.message.to_s, ex.exit_code)
+      rescue ex : SocketClient::NotAnswered
+        raise Failure.new(ex.message.to_s, ex.exit_code)
       rescue SocketClient::NoReply
         fail("Galaxy did not answer #{event}: this Galaxy may not support driven sessions")
       end
@@ -621,7 +636,8 @@ module Galaxy
       folder between; outside one, by a trusted folder above it but below ~,
       unless it holds .mcp.json or .claude/settings*.json.
       Kelly can force the lock open from Galaxy's Ledger tab; lock again with
-      the same token afterwards. --token may come from GALAXY_SESSION_TOKEN.
+      the same token afterwards. lock on a session you already hold answers
+      the same and records nothing. --token may come from GALAXY_SESSION_TOKEN.
       <id> is the full id `new` printed, or a unique head or tail of it of
       at least #{MIN_SHORT_ID} characters, such as the 8 A+ shows; one that matches
       several sessions is refused.
@@ -649,8 +665,9 @@ module Galaxy
       per session. send answers as soon as Galaxy accepts the input, before
       it is recorded: {"id","input_id","duplicate"}. Retrying is always safe:
       resend the same file, and a repeat of an id already accepted answers
-      "duplicate": true without sending anything again. Reusing an id for
-      different content is refused. The outcome arrives as an event:
+      "duplicate": true without sending anything again. After exit
+      #{EXIT_NOT_ANSWERED} (Galaxy took it but hasn't answered) retry with the same file,
+      never a new id. Reusing an id for different content is refused. The outcome arrives as an event:
       session.input:sent (its detail carries input_id) once it is recorded
       and handed to the session, or session.input:failed with
       {"input_id"} if it could not be, after which the id may be sent again.
@@ -742,6 +759,7 @@ module Galaxy
         not the lock, so it works after Kelly has taken the session over, and
         his own renames keep working too. Answers {"id","name"}; recorded as
         session:renamed with {"name","previous_name","initiated_by":"driver"}.
+        Renaming it to the name it already has changes and records nothing.
 
       THE SIDEBAR:
         layout prints the sidebar in order: each marker, then the sessions
@@ -813,6 +831,10 @@ module Galaxy
         Every command prints JSON, except layout without --json. Errors go to
         stderr as "Error: ..." with exit status 1; #{EXIT_NOT_YOURS} when --force is needed,
         #{EXIT_BUSY} when Kelly is mid-drag in the sidebar.
+        #{EXIT_NOT_TAKEN} when Galaxy didn't take the request, after trying three times
+        a second apart: nothing was done, so running the same command again is
+        safe. #{EXIT_NOT_ANSWERED} when Galaxy took it but hasn't answered in 60s: it will
+        still be carried out, and the error says what to check before running it again.
       HELP
     end
   end

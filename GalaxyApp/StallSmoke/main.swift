@@ -368,6 +368,30 @@ check("requests: a reply nobody read says the client was gone") {
         == "SLOW session.send: received → main +6.40s → client gone +6.52s"
 }
 
+check("requests: an acked request reads received, ack, main, reply") {
+    StallPolicy.requestLine(event: "session.send", toAck: 0.01, toMain: 0.02, total: 0.05, clientGone: false)
+        == "session.send: received → ack +0.01s → main +0.02s → reply +0.05s"
+}
+
+check("requests: one refused past its deadline says expired") {
+    StallPolicy.requestLine(event: "session.send", toMain: nil, expired: true, total: 0.01, clientGone: false)
+        == "session.send: received → expired → reply +0.01s"
+        && StallPolicy.requestLine(
+            event: "session.send", toAck: 1.4, toMain: nil, expired: true, total: 1.41, clientGone: false)
+        == "SLOW session.send: received → ack +1.40s → expired → reply +1.41s"
+}
+
+check("requests: a trace carries its ack and its refusal into the line") {
+    let acked = RequestTrace(event: "session.send", at: 10)
+    acked.markAck(at: 10.01)
+    acked.markMainStart(at: 10.02)
+    let refused = RequestTrace(event: "session.lock", at: 10)
+    refused.markExpired()
+    return acked.finish(clientGone: false, at: 10.05)
+        == "session.send: received → ack +0.01s → main +0.02s → reply +0.05s"
+        && refused.finish(clientGone: false, at: 10.01) == "session.lock: received → expired → reply +0.01s"
+}
+
 check("requests: a second exactly is not SLOW") {
     !StallPolicy.requestLine(event: "file_set.list", toMain: 0.9, total: 1.0, clientGone: false)
         .hasPrefix("SLOW")

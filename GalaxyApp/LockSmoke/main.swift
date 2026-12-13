@@ -85,6 +85,26 @@ check("the state accepts only its own token") {
     return state.accepts(token: state.token) && !state.accepts(token: "nope")
 }
 
+check("the holder locking a session it holds changes nothing and records nothing") {
+    let state = DrivenState.issue(owner: "Atlas lead", at: fixedTime)
+    return (try? state.lockRequest(token: state.token).get()) == .alreadyHeld
+}
+
+check("locking a released session takes the lock") {
+    var state = DrivenState.issue(owner: "Atlas lead", at: fixedTime)
+    state.release(by: .user, at: fixedTime.addingTimeInterval(60))
+    return (try? state.lockRequest(token: state.token).get()) == .take
+}
+
+check("a wrong token is refused a lock, held or not") {
+    var state = DrivenState.issue(owner: "Atlas lead", at: fixedTime)
+    let held = state.lockRequest(token: "nope")
+    state.release(by: .owner)
+    let released = state.lockRequest(token: "nope")
+    let refused = DrivenFailure(message: "token does not match")
+    return held == .failure(refused) && released == .failure(refused)
+}
+
 // MARK: - Persistence
 
 /// The shape of a persisted session as far as this field is concerned: an
@@ -283,6 +303,13 @@ check("a rename refuses a blank or missing name") {
     DrivenRename.name(from: "   ") == .failure(.init(message: "rename needs a name"))
         && DrivenRename.name(from: nil) == .failure(.init(message: "rename needs a name"))
         && DrivenRename.name(from: 42) == .failure(.init(message: "rename needs a name"))
+}
+
+check("a rename to the name the session was given changes and records nothing") {
+    !DrivenRename.changes("Step 3", to: "Step 3")
+        && DrivenRename.changes("Step 3", to: "Step 4")
+        && DrivenRename.changes(nil, to: "Step 3")
+        && DrivenRename.changes("", to: "Step 3")
 }
 
 check("the renamed row names the driver and the name it replaced") {
@@ -670,6 +697,84 @@ check("the recorded detail carries the id and hash a resend is checked against")
         && recorded?.id == "lead-7" && recorded?.hash == send.contentHash
         && DrivenSend.accepted(fromRecordedDetail: #"{"message":"old"}"#) == nil
         && DrivenSend.accepted(fromRecordedDetail: nil) == nil
+}
+
+check("acceptance takes a new id, answers its resend as a duplicate, refuses it reused") {
+    guard let send = parsedSend(["id": "lead-7", "message": "do it"]),
+        let changed = parsedSend(["id": "lead-7", "message": "do something else"])
+    else { return false }
+    let session = UUID(), other = UUID()
+    var acceptance = DrivenInputAcceptance()
+    return acceptance.admit(send, to: session) == .accept
+        && acceptance.admit(send, to: session) == .duplicate
+        && acceptance.admit(changed, to: session) == .conflict
+        && acceptance.admit(send, to: other) == .accept
+}
+
+check("an id released after a failed delivery is accepted again") {
+    guard let send = parsedSend(["id": "lead-7", "message": "do it"]) else { return false }
+    let session = UUID()
+    var acceptance = DrivenInputAcceptance()
+    _ = acceptance.admit(send, to: session)
+    acceptance.release("lead-7", of: session)
+    return acceptance.admit(send, to: session) == .accept
+        && acceptance.admit(send, to: session) == .duplicate
+}
+
+check("acceptance learns recorded ids once, keeping what was accepted since") {
+    guard let send = parsedSend(["id": "lead-7", "message": "do it"]),
+        let recorded = parsedSend(["id": "lead-6", "message": "earlier"])
+    else { return false }
+    let session = UUID()
+    var acceptance = DrivenInputAcceptance()
+    let before = acceptance.hasLearned(session)
+    _ = acceptance.admit(send, to: session)
+    acceptance.learn(
+        [(id: "lead-6", hash: recorded.contentHash), (id: "lead-7", hash: "stale")], for: session)
+    return !before && acceptance.hasLearned(session)
+        && acceptance.admit(recorded, to: session) == .duplicate
+        && acceptance.admit(send, to: session) == .duplicate
+}
+
+// MARK: - Acknowledged requests
+
+check("a request read by its deadline is admitted, one read after it expires") {
+    let cases: [(acceptBy: Int64?, now: Int64, expected: RequestAdmission)] = [
+        (1_000, 0, .admit),
+        (1_000, 999, .admit),
+        (1_000, 1_000, .admit),
+        (1_000, 1_001, .expired),
+        (1_000, 60_000, .expired),
+        (nil, 60_000, .admit),
+    ]
+    return cases.allSatisfy {
+        RequestAdmission.onRead(acceptByMs: $0.acceptBy, nowMs: $0.now) == $0.expected
+    }
+}
+
+check("an admitted request runs only if its acknowledgement went out within 500 ms of the deadline") {
+    let cases: [(acceptBy: Int64?, written: Int64, runs: Bool)] = [
+        (1_000, 900, true),
+        (1_000, 1_000, true),
+        (1_000, 1_500, true),
+        (1_000, 1_501, false),
+        (1_000, 9_000, false),
+        (nil, 9_000, true),
+    ]
+    return cases.allSatisfy {
+        RequestAdmission.mayRun(acceptByMs: $0.acceptBy, ackWrittenAtMs: $0.written) == $0.runs
+    }
+}
+
+check("the acknowledgement is one line the CLI tells from a reply, and the refusal says expired") {
+    let ack = RequestAdmission.ackLine
+    let ackObject = try JSONSerialization.jsonObject(with: ack.dropLast()) as? [String: Any]
+    let expired = try JSONSerialization.jsonObject(
+        with: RequestAdmission.expiredReply(event: "session.send")) as? [String: Any]
+    return ack.last == 0x0A && ack.dropLast().contains(0x0A) == false
+        && ackObject?["ack"] as? Bool == true && ackObject?["ok"] == nil
+        && expired?["ok"] as? Bool == false && expired?["error_type"] as? String == "expired"
+        && (expired?["error"] as? String)?.contains("session.send") == true
 }
 
 // MARK: - Unconfirmed input

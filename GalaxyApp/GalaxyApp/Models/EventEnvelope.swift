@@ -18,6 +18,11 @@ struct EventEnvelope: Codable {
     let ts: Int64
     let ref: String?
     let detailData: [String: AnyCodable]?
+    /// Set by a client that retries until Galaxy acknowledges the request;
+    /// see `RequestAdmission`.
+    let ack: Bool?
+    let acceptByMs: Int64?
+    let requestId: String?
 
     enum CodingKeys: String, CodingKey {
         case v
@@ -27,6 +32,9 @@ struct EventEnvelope: Codable {
         case ts
         case ref
         case detailData = "detail_data"
+        case ack
+        case acceptByMs = "accept_by_ms"
+        case requestId = "request_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -55,6 +63,9 @@ struct EventEnvelope: Codable {
             [String: AnyCodable].self,
             forKey: .detailData
         )
+        ack = try? container.decodeIfPresent(Bool.self, forKey: .ack)
+        acceptByMs = try? container.decodeIfPresent(Int64.self, forKey: .acceptByMs)
+        requestId = try? container.decodeIfPresent(String.self, forKey: .requestId)
     }
 
     /// Convenience to extract a typed value from detailData.

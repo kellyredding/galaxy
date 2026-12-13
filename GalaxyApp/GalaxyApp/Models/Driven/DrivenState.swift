@@ -36,6 +36,20 @@ struct DrivenState: Codable, Equatable {
         DrivenToken.matches(candidate, token)
     }
 
+    enum LockRequest: Equatable {
+        case take
+        /// The holder asking again, as a retry does: nothing changes or is recorded.
+        case alreadyHeld
+    }
+
+    /// What `session lock` with this token does.
+    func lockRequest(token candidate: String) -> Result<LockRequest, DrivenFailure> {
+        guard accepts(token: candidate) else {
+            return .failure(.init(message: "token does not match"))
+        }
+        return .success(locked ? .alreadyHeld : .take)
+    }
+
     mutating func lock(at now: Date = Date()) {
         locked = true
         lastLockedAt = now

@@ -1,51 +1,242 @@
 require "../spec_helper"
 require "socket"
 
-private def serving(&script : UNIXSocket ->) : {UNIXServer, String}
-  path = "/tmp/gxs-#{Random.rand(1_000_000)}.sock"
-  server = UNIXServer.new(path)
-  spawn do
-    if client = server.accept?
-      client.gets
-      script.call(client) rescue nil
-      client.close rescue nil
+# A stand-in for Galaxy's socket: runs the script on each connection it
+# accepts, keeping the request line it read first.
+private class FakeGalaxy
+  getter path : String
+  getter lines = [] of String
+  getter connections = 0
+
+  def initialize(accept : Bool = true, @read : Bool = true, &@script : UNIXSocket ->)
+    @path = "/tmp/gxs-#{Random.rand(1_000_000)}.sock"
+    @server = UNIXServer.new(@path)
+    spawn serve if accept
+  end
+
+  def envelopes : Array(JSON::Any)
+    lines.map { |l| JSON.parse(l) }
+  end
+
+  def close
+    @server.close rescue nil
+  end
+
+  private def serve
+    while client = @server.accept?
+      @connections += 1
+      spawn handle(client)
     end
   end
-  {server, path}
+
+  private def handle(client : UNIXSocket)
+    if @read
+      line = client.gets
+      @lines << line if line
+    end
+    @script.call(client) rescue nil
+    client.close rescue nil
+  end
 end
 
 private def detail : Hash(String, JSON::Any)
   {"id" => JSON::Any.new("abc")}
 end
 
+private FAST = Galaxy::SocketClient::Timing.new(
+  accept_within: 200.milliseconds,
+  ack_grace: 50.milliseconds,
+  retry_gap: 50.milliseconds,
+  reply_wait: 300.milliseconds,
+)
+
+private ACK = %({"ack":true})
+
 describe Galaxy::SocketClient do
-  it "returns the reply object" do
-    server, path = serving { |c| c.puts %({"ok":true,"id":"abc"}) }
-    Galaxy::SocketClient.request("session.status", detail, path: path)["id"].as_s.should eq("abc")
+  before_each { Galaxy::SocketClient.reset_unacknowledging }
+
+  it "returns the reply that follows Galaxy's acknowledgement" do
+    galaxy = FakeGalaxy.new { |c| c.puts ACK; c.puts %({"ok":true,"id":"abc"}) }
+    Galaxy::SocketClient.request("session.status", detail, FAST, galaxy.path)["id"].as_s.should eq("abc")
   ensure
-    server.try(&.close)
+    galaxy.try(&.close)
   end
 
-  it "tells nothing listening apart from a slow answer and a missing one" do
-    expect_raises(Galaxy::SocketClient::NotRunning) do
-      Galaxy::SocketClient.request("session.status", detail, path: "/tmp/gxs-missing-#{Random.rand(1_000_000)}.sock")
-    end
+  it "asks for an acknowledgement, with a deadline and an id for the request" do
+    galaxy = FakeGalaxy.new { |c| c.puts ACK; c.puts %({"ok":true}) }
+    before = Time.utc.to_unix_ms
+    Galaxy::SocketClient.request("session.send", detail, path: galaxy.path)
+    envelope = galaxy.envelopes.first
+    envelope["ack"].as_bool.should be_true
+    (envelope["accept_by_ms"].as_i64 - before).should be_close(5_000, 100)
+    envelope["request_id"].as_s.should match(/\A[0-9a-f]{16}\z/)
+    envelope["event"].as_s.should eq("session.send")
+    envelope["detail_data"]["id"].as_s.should eq("abc")
+  ensure
+    galaxy.try(&.close)
+  end
 
-    slow, slow_path = serving { |_c| sleep 1.second }
-    expect_raises(Galaxy::SocketClient::TimedOut) do
-      Galaxy::SocketClient.request("session.send", detail, read_timeout: 100.milliseconds, path: slow_path)
-    end
+  it "uses the first line as the reply when Galaxy never acknowledges (an older Galaxy)" do
+    galaxy = FakeGalaxy.new { |c| c.puts %({"ok":true,"id":"abc"}) }
+    Galaxy::SocketClient.request("session.status", detail, FAST, galaxy.path)["id"].as_s.should eq("abc")
+    galaxy.connections.should eq(1)
+  ensure
+    galaxy.try(&.close)
+  end
 
-    silent, silent_path = serving { |_c| nil }
+  it "tries three times when Galaxy doesn't take it, then says nothing was done" do
+    galaxy = FakeGalaxy.new { |_c| sleep 2.seconds }
+    error = expect_raises(Galaxy::SocketClient::NotTaken) do
+      Galaxy::SocketClient.request("session.send", detail, FAST, galaxy.path)
+    end
+    galaxy.connections.should eq(3)
+    galaxy.envelopes.map(&.["request_id"].as_s).uniq.size.should eq(1)
+    error.attempts.should eq(3)
+    error.error_type.should eq("not_taken")
+    error.exit_code.should eq(7)
+    error.message.should eq("Galaxy didn't take session.send within 0.2s (it's busy or stalled); " \
+                            "nothing was done, so it's safe to run the same command again")
+  ensure
+    galaxy.try(&.close)
+  end
+
+  it "treats a Galaxy that never accepts the connection as not taking it" do
+    galaxy = FakeGalaxy.new(accept: false) { }
+    error = expect_raises(Galaxy::SocketClient::NotTaken) do
+      Galaxy::SocketClient.request("session.lock", detail, FAST, galaxy.path)
+    end
+    error.attempts.should eq(3)
+  ensure
+    galaxy.try(&.close)
+  end
+
+  it "tries again when Galaxy refuses the request as read after its deadline" do
+    galaxy = FakeGalaxy.new { |c| c.puts %({"ok":false,"error":"too late","error_type":"expired"}) }
+    error = expect_raises(Galaxy::SocketClient::NotTaken) do
+      Galaxy::SocketClient.request("session.rename", detail, FAST, galaxy.path)
+    end
+    galaxy.connections.should eq(3)
+    error.error_type.should eq("expired")
+  ensure
+    galaxy.try(&.close)
+  end
+
+  it "says a send too big to write never reached Galaxy, not that it timed out" do
+    galaxy = FakeGalaxy.new(read: false) { |_c| sleep 2.seconds }
+    big = {"input" => JSON::Any.new("x" * 20_000)}
+    error = expect_raises(Galaxy::SocketClient::NotTaken) do
+      Galaxy::SocketClient.request("session.send", big, FAST, galaxy.path)
+    end
+    error.error_type.should eq("not_taken")
+    error.message.to_s.should_not contain("not responding")
+
+    # The case above is the write timing out, not a missing acknowledgement.
+    socket = UNIXSocket.new(galaxy.path)
+    socket.write_timeout = 200.milliseconds
+    expect_raises(IO::TimeoutError) { socket.puts("x" * 20_000) }
+  ensure
+    socket.try(&.close)
+    galaxy.try(&.close)
+  end
+
+  it "waits for the reply once Galaxy has taken the request, and never sends it again" do
+    galaxy = FakeGalaxy.new { |c| c.puts ACK; sleep 2.seconds }
+    started = Time.monotonic
+    error = expect_raises(Galaxy::SocketClient::NotAnswered) do
+      Galaxy::SocketClient.request("session.send", detail, FAST, galaxy.path)
+    end
+    (Time.monotonic - started).should be >= 300.milliseconds
+    galaxy.connections.should eq(1)
+    error.error_type.should eq("not_answered")
+    error.exit_code.should eq(8)
+    advice = %(Don't send it under a new id: run the same file again and it answers "duplicate": true.)
+    error.message.should eq(
+      "Galaxy took session.send but hasn't answered after 0.3s; " \
+      "it will still be carried out when Galaxy catches up.\n#{advice}")
+  ensure
+    galaxy.try(&.close)
+  end
+
+  it "advises by request, and says nothing more for one with no advice" do
+    Galaxy::SocketClient::NotAnswered.new("session.rename", false, FAST).message.to_s
+      .should end_with("\nRunning it again is harmless.")
+    Galaxy::SocketClient::NotAnswered.new("session.release", false, FAST).message.to_s
+      .should contain("Check galaxy session status")
+    Galaxy::SocketClient::NotAnswered.new("session.create", false, FAST).message.to_s
+      .should contain("Check galaxy session list --owner")
+    Galaxy::SocketClient::NotAnswered.new("session.stop", false, FAST).message.to_s
+      .should_not contain("\n")
+  end
+
+  it "never sends again to a Galaxy that has answered without acknowledging, and says to restart it" do
+    old = FakeGalaxy.new { |c| c.puts %({"ok":true}) }
+    Galaxy::SocketClient.request("session.status", detail, FAST, old.path)
+    stalled = FakeGalaxy.new { |_c| sleep 2.seconds }
+    error = expect_raises(Galaxy::SocketClient::NotAnswered) do
+      Galaxy::SocketClient.request("session.send", detail, FAST, stalled.path)
+    end
+    stalled.connections.should eq(1)
+    error.unacknowledging?.should be_true
+    error.message.should eq("Galaxy hasn't answered session.send after 0.3s. " \
+                            "Galaxy may still carry it out; restart it to update")
+  ensure
+    old.try(&.close)
+    stalled.try(&.close)
+  end
+
+  it "tells nothing listening apart from a missing answer" do
+    error = expect_raises(Galaxy::SocketClient::NotRunning) do
+      Galaxy::SocketClient.request("session.status", detail, FAST, "/tmp/gxs-missing-#{Random.rand(1_000_000)}.sock")
+    end
+    error.message.should eq("Galaxy isn't running, or is too busy to take connections; nothing was done")
+
+    silent = FakeGalaxy.new { }
     expect_raises(Galaxy::SocketClient::NoReply) do
-      Galaxy::SocketClient.request("session.status", detail, path: silent_path)
+      Galaxy::SocketClient.request("session.status", detail, FAST, silent.path)
     end
   ensure
-    slow.try(&.close)
     silent.try(&.close)
   end
 
   it "answers nil from request? whenever Galaxy did not answer" do
     Galaxy::SocketClient.request?("session.status", detail, path: "/tmp/gxs-missing-#{Random.rand(1_000_000)}.sock").should be_nil
+  end
+end
+
+describe "Galaxy::SessionCLI.request" do
+  before_each { Galaxy::SocketClient.reset_unacknowledging }
+
+  it "exits 7 when Galaxy never took the request" do
+    galaxy = FakeGalaxy.new { |_c| sleep 2.seconds }
+    error = expect_raises(Galaxy::SessionCLI::Failure) do
+      Galaxy::SessionCLI.request("session.send", detail, FAST, galaxy.path)
+    end
+    error.exit_code.should eq(Galaxy::SessionCLI::EXIT_NOT_TAKEN)
+    error.exit_code.should eq(7)
+    error.message.to_s.should start_with("Galaxy didn't take session.send within 0.2s")
+  ensure
+    galaxy.try(&.close)
+  end
+
+  it "exits 8 when Galaxy took the request and didn't answer" do
+    galaxy = FakeGalaxy.new { |c| c.puts ACK; sleep 2.seconds }
+    error = expect_raises(Galaxy::SessionCLI::Failure) do
+      Galaxy::SessionCLI.request("session.lock", detail, FAST, galaxy.path)
+    end
+    error.exit_code.should eq(Galaxy::SessionCLI::EXIT_NOT_ANSWERED)
+    error.exit_code.should eq(8)
+    error.message.to_s.should start_with("Galaxy took session.lock but hasn't answered after 0.3s")
+  ensure
+    galaxy.try(&.close)
+  end
+
+  it "exits 1 with the reply's error when Galaxy refuses" do
+    galaxy = FakeGalaxy.new { |c| c.puts ACK; c.puts %({"ok":false,"error":"token does not match"}) }
+    error = expect_raises(Galaxy::SessionCLI::Failure, "token does not match") do
+      Galaxy::SessionCLI.request("session.lock", detail, FAST, galaxy.path)
+    end
+    error.exit_code.should eq(1)
+  ensure
+    galaxy.try(&.close)
   end
 end

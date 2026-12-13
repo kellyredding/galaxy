@@ -175,6 +175,8 @@ targets:
       - GalaxyApp/Models/Driven/DrivenLaunch.swift
       - GalaxyApp/Models/Driven/DrivenReply.swift
       - GalaxyApp/Models/Driven/DrivenInput.swift
+      - GalaxyApp/Models/Driven/DrivenInputAcceptance.swift
+      - GalaxyApp/Models/Driven/RequestAdmission.swift
       - GalaxyApp/Models/Driven/DrivenInputStalls.swift
       - GalaxyApp/Models/Driven/HeldInputPause.swift
       - GalaxyApp/Models/Driven/WatchLine.swift

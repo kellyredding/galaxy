@@ -17,6 +17,12 @@ enum DrivenRename {
         return .success(trimmed)
     }
 
+    /// False for the name the session was already given, so a retried rename
+    /// changes and records nothing.
+    static func changes(_ given: String?, to name: String) -> Bool {
+        given != name
+    }
+
     /// The `session:renamed` row. The previous name is the one given by hand
     /// or by a driver, null when the session showed its suggested name.
     static func detail(name: String, previous: String?) -> [String: Any] {

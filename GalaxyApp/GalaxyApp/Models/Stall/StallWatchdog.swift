@@ -6,7 +6,9 @@ final class RequestTrace: @unchecked Sendable {
     let receivedAt: TimeInterval
 
     private let lock = NSLock()
+    private var ackAt: TimeInterval?
     private var mainAt: TimeInterval?
+    private var expired = false
     private var finishedAt: TimeInterval?
 
     init(event: String, at receivedAt: TimeInterval = StallClock.now()) {
@@ -14,9 +16,21 @@ final class RequestTrace: @unchecked Sendable {
         self.receivedAt = receivedAt
     }
 
+    /// When the acknowledgement of an acked request finished writing.
+    func markAck(at time: TimeInterval = StallClock.now()) {
+        lock.lock(); defer { lock.unlock() }
+        if ackAt == nil { ackAt = time }
+    }
+
     func markMainStart(at time: TimeInterval = StallClock.now()) {
         lock.lock(); defer { lock.unlock() }
         if mainAt == nil { mainAt = time }
+    }
+
+    /// Refused unrun, read or acknowledged past its deadline.
+    func markExpired() {
+        lock.lock(); defer { lock.unlock() }
+        expired = true
     }
 
     /// Whether it was waiting to reach the main thread at some point between
@@ -36,8 +50,8 @@ final class RequestTrace: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         finishedAt = time
         return StallPolicy.requestLine(
-            event: event, toMain: mainAt.map { $0 - receivedAt },
-            total: time - receivedAt, clientGone: clientGone)
+            event: event, toAck: ackAt.map { $0 - receivedAt }, toMain: mainAt.map { $0 - receivedAt },
+            expired: expired, total: time - receivedAt, clientGone: clientGone)
     }
 }
 

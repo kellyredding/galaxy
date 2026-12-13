@@ -342,9 +342,11 @@ final class SocketListener {
                     )
                 }
                 let trace = RequestTrace(event: envelope.event)
-                let deferred = onDeferredRequest?(envelope, trace) { [weak self] reply in
-                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
-                } ?? false
+                let deferred = envelope.ack == true
+                    ? admitAcknowledged(envelope, trace: trace, on: connection)
+                    : onDeferredRequest?(envelope, trace) { [weak self] reply in
+                        self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
+                    } ?? false
                 if deferred {
                     RequestTraceBook.shared.add(trace)
                 } else if let reply = onRequest?(envelope, trace) {
@@ -409,5 +411,51 @@ final class SocketListener {
             self.removeStaleSocket()
             self.start()
         }
+    }
+}
+
+// MARK: - Acknowledged requests
+
+extension SocketListener {
+    /// A request from a client that sends it again until Galaxy says it took
+    /// it. Always answered on this connection, so always claimed.
+    fileprivate func admitAcknowledged(
+        _ envelope: EventEnvelope, trace: RequestTrace, on connection: NWConnection
+    ) -> Bool {
+        let label = "\(envelope.event) request \(envelope.requestId ?? "-")"
+        let readAt = RequestAdmission.nowMs()
+        guard RequestAdmission.onRead(acceptByMs: envelope.acceptByMs, nowMs: readAt) == .admit else {
+            GalaxyLog.socket(
+                "refused \(label) unrun: read \(readAt - (envelope.acceptByMs ?? readAt)) ms after its deadline")
+            trace.markExpired()
+            sendReply(RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace)
+            return true
+        }
+        connection.send(
+            content: RequestAdmission.ackLine,
+            completion: .contentProcessed { [weak self] error in
+                guard let self else { return }
+                let writtenAt = RequestAdmission.nowMs()
+                if error == nil { trace.markAck() }
+                guard error == nil,
+                    RequestAdmission.mayRun(acceptByMs: envelope.acceptByMs, ackWrittenAtMs: writtenAt)
+                else {
+                    GalaxyLog.socket(
+                        "refused \(label) unrun: its acknowledgement "
+                            + (error == nil ? "went out \(writtenAt - readAt) ms after reading it" : "failed"))
+                    trace.markExpired()
+                    self.sendReply(
+                        RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace)
+                    return
+                }
+                let deferred = self.onDeferredRequest?(envelope, trace) { [weak self] reply in
+                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
+                } ?? false
+                guard !deferred else { return }
+                self.sendReply(
+                    self.onRequest?(envelope, trace) ?? RequestAdmission.unknownReply(event: envelope.event),
+                    on: connection, trace: trace)
+            })
+        return true
     }
 }

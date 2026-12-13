@@ -103,12 +103,13 @@ final class DrivenSessionService {
 
     func lock(id: String, token: String) -> DrivenReply {
         authorize(id: id, token: token, requireLock: false).flatMap { session, driven in
-            guard !driven.locked else {
-                return .failure(.init(message: "session is already locked"))
+            driven.lockRequest(token: token).map { request in
+                if request == .take {
+                    session.driven?.lock()
+                    record("lock:acquired", on: session, detail: ["owner": driven.owner])
+                }
+                return ["id": session.id.uuidString, "locked": true]
             }
-            session.driven?.lock()
-            record("lock:acquired", on: session, detail: ["owner": driven.owner])
-            return .success(["id": session.id.uuidString, "locked": true])
         }
     }
 
@@ -143,11 +144,7 @@ final class DrivenSessionService {
 
     // MARK: - Driving
 
-    /// Input ids each session has accepted, with their content hashes, so a
-    /// resend is recognised. Learned from the session's recorded inputs the
-    /// first time it is sent to after launch, and kept current from there.
-    private var acceptedInputs: [UUID: [String: String]] = [:]
-    private var learnedInputs: Set<UUID> = []
+    private var acceptance = DrivenInputAcceptance()
     private var learningInputs: [UUID: Task<Void, Never>] = [:]
 
     /// Answers as soon as the input is accepted, not once it is recorded:
@@ -173,8 +170,9 @@ final class DrivenSessionService {
             return authorized.map { _ in [:] }
         }
 
+        let sessionID = session.id
         let reply: [String: Any] = ["id": session.id.uuidString, "input_id": send.inputID]
-        switch send.decision(given: acceptedInputs[session.id] ?? [:]) {
+        switch acceptance.admit(send, to: sessionID) {
         case .duplicate:
             return .success(reply.merging(["duplicate": true]) { $1 })
         case .conflict:
@@ -184,11 +182,9 @@ final class DrivenSessionService {
             break
         }
 
-        let sessionID = session.id
-        acceptedInputs[sessionID, default: [:]][send.inputID] = send.contentHash
         DrivenInputDelivery.shared.deliver(send, to: session, owner: driven.owner) { [weak self] eventID in
             guard eventID == nil else { return }
-            self?.acceptedInputs[sessionID]?[send.inputID] = nil
+            self?.acceptance.release(send.inputID, of: sessionID)
             DrivenWatch.publish(
                 "session.input:failed", sessionID: sessionID, detail: ["input_id": send.inputID])
         }
@@ -201,7 +197,7 @@ final class DrivenSessionService {
     /// on the next send.
     private func learnAcceptedInputs(of session: Session) async {
         let sessionID = session.id
-        guard !learnedInputs.contains(sessionID), let ledgerSessionId = session.ledgerSessionId
+        guard !acceptance.hasLearned(sessionID), let ledgerSessionId = session.ledgerSessionId
         else { return }
         if let learning = learningInputs[sessionID] {
             await learning.value
@@ -216,14 +212,9 @@ final class DrivenSessionService {
                 GalaxyLog.events("could not read the recorded inputs of driven session \(sessionID)")
                 return
             }
-            for event in events {
-                guard let recorded = DrivenSend.accepted(fromRecordedDetail: event.detailData)
-                else { continue }
-                if self.acceptedInputs[sessionID]?[recorded.id] == nil {
-                    self.acceptedInputs[sessionID, default: [:]][recorded.id] = recorded.hash
-                }
-            }
-            self.learnedInputs.insert(sessionID)
+            self.acceptance.learn(
+                events.compactMap { DrivenSend.accepted(fromRecordedDetail: $0.detailData) },
+                for: sessionID)
         }
         learningInputs[sessionID] = learning
         await learning.value
@@ -344,6 +335,9 @@ final class DrivenSessionService {
         return authorize(id: id, token: token, requireLock: false).flatMap { session, _ in
             DrivenRename.name(from: name).map { newName in
                 let previous = session.givenName
+                guard DrivenRename.changes(previous, to: newName) else {
+                    return ["id": session.id.uuidString, "name": session.sidebarTitle]
+                }
                 session.rename(to: newName)
                 record(
                     "session:renamed", on: session,

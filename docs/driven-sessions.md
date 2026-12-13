@@ -57,6 +57,18 @@ occurred_at}` and nothing else: read the details with `galaxy session read`.
 Each subscriber gets a bounded buffer and is dropped, never waited on, when it
 falls behind, and Galaxy holds 32 watch subscribers in all (`WatchBackpressure`).
 
+**A request is never run twice by a retry.** The CLI sends each request with
+`"ack": true`, a deadline 5 s out (`accept_by_ms`) and a `request_id`. Galaxy
+answers `{"ack":true}` the moment it reads one in time, then the reply; one read
+after the deadline, or whose acknowledgement goes out more than 500 ms past it,
+is refused unrun with `error_type` `expired` and logged on the `socket`
+channel (`RequestAdmission`). So the CLI takes no acknowledgement within 750 ms
+of the deadline as "not taken" and sends it again, three tries a second apart,
+then exits 7; once acknowledged it waits 60 s for the reply, then exits 8. A
+Galaxy without this ignores the fields and answers with the reply alone; once
+one command has seen that, it resends nothing to it, and a request it then
+doesn't answer in 60 s exits 8 saying to restart Galaxy.
+
 A subscriber can follow the whole sidebar instead of one session
 (`galaxy session watch sidebar`): every marker change and session move, live
 only, each line with `"session_id":"sidebar"` and its facts in `detail`, since

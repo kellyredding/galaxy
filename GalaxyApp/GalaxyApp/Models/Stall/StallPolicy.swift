@@ -53,10 +53,13 @@ enum StallPolicy {
     /// Times are from when the request was decoded. Never the request's
     /// fields: a send carries message text and a lock carries a token.
     static func requestLine(
-        event: String, toMain: TimeInterval?, total: TimeInterval, clientGone: Bool
+        event: String, toAck: TimeInterval? = nil, toMain: TimeInterval?, expired: Bool = false,
+        total: TimeInterval, clientGone: Bool
     ) -> String {
         var line = total > slowRequestAfter ? "SLOW \(event): received" : "\(event): received"
+        if let toAck { line += " → ack +\(seconds(toAck))" }
         if let toMain { line += " → main +\(seconds(toMain))" }
+        if expired { line += " → expired" }
         line += clientGone ? " → client gone +\(seconds(total))" : " → reply +\(seconds(total))"
         return line
     }
