@@ -344,8 +344,7 @@ final class DrivenSessionService {
         return authorize(id: id, token: token, requireLock: false).flatMap { session, _ in
             DrivenRename.name(from: name).map { newName in
                 let previous = session.givenName
-                session.givenName = newName
-                SessionPersistence.shared.markDirty()
+                session.rename(to: newName)
                 record(
                     "session:renamed", on: session,
                     detail: DrivenRename.detail(name: newName, previous: previous))

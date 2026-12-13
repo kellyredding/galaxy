@@ -292,6 +292,39 @@ check("the renamed row names the driver and the name it replaced") {
         && detail["initiated_by"] as? String == "driver"
 }
 
+// A rename of either kind, Kelly's in the sidebar or a driver's, reaches
+// `RenameMarker` from `Session.rename`; what is asserted here is what it makes.
+
+check("a rename makes one marker named for the new name, as the marker command writes it") {
+    guard let event = RenameMarker.event(shown: "Step 3", renamedTo: "Step 4") else { return false }
+    return event.eventType == "timeline:marker"
+        && event.detail as? [String: String] == ["title": "Step 4"]
+        && event.source == "galaxy-app/rename"
+}
+
+check("a rename to the name already shown makes no marker") {
+    RenameMarker.event(shown: "Step 3", renamedTo: "Step 3") == nil
+        && RenameMarker.event(shown: "Step 3", renamedTo: "  Step 3\n") == nil
+}
+
+check("a rename to the suggested name a session already shows makes no marker") {
+    RenameMarker.event(shown: "Suggested title", renamedTo: "Suggested title") == nil
+}
+
+check("a driver's rename of a session showing its suggested name makes a marker") {
+    RenameMarker.event(shown: "Suggested title", renamedTo: "Step 1: plan")?
+        .detail["title"] as? String == "Step 1: plan"
+}
+
+check("Kelly's rename of a session a driver named makes a marker") {
+    RenameMarker.event(shown: "Step 1: plan", renamedTo: "Mine")?.detail["title"] as? String == "Mine"
+}
+
+check("clearing a name makes no marker") {
+    RenameMarker.event(shown: "Step 3", renamedTo: "") == nil
+        && RenameMarker.event(shown: "Step 3", renamedTo: "   ") == nil
+}
+
 // MARK: - Whoami
 
 check("whoami is a request the CLI makes") {

@@ -181,6 +181,7 @@ targets:
       - GalaxyApp/Models/Driven/ClaudeTrust.swift
       - GalaxyApp/Models/Driven/DrivenExit.swift
       - GalaxyApp/Models/Driven/DrivenRename.swift
+      - GalaxyApp/Models/RenameMarker.swift
       - GalaxyApp/Models/Driven/SessionWhoami.swift
       - GalaxyApp/Models/Driven/WaitingAgents.swift
       - GalaxyApp/Models/Driven/SessionAlerts.swift

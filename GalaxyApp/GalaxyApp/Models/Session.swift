@@ -42,6 +42,24 @@ class Session: Identifiable, ObservableObject {
     /// When set, displayName shows "givenName (sessionRef)".
     @Published var givenName: String?
 
+    /// Every rename of a live session, Kelly's in the sidebar or a driver's,
+    /// passes here. An empty name opts out of any name. A name that changes
+    /// what the sidebar shows is marked on the session's timeline.
+    func rename(to name: String) {
+        let shown = sidebarTitle
+        givenName = name
+        SessionPersistence.shared.markDirty()
+        guard let marker = RenameMarker.event(shown: shown, renamedTo: name) else { return }
+        whenLedgerSessionKnown { ledgerSessionId in
+            TimelineService.record(
+                ledgerSessionId: ledgerSessionId,
+                eventType: marker.eventType,
+                source: marker.source,
+                detailData: marker.detail
+            )
+        }
+    }
+
     /// Display string for user-facing contexts that benefit from the
     /// disambiguating session ref (menu, dialogs, notifications,
     /// stopped screen). The sidebar uses `sidebarTitle` instead.

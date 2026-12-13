@@ -716,8 +716,7 @@ struct SessionRow: View {
         let trimmed = editingNameText.trimmingCharacters(in: .whitespacesAndNewlines)
         // Three-state: non-empty → set name, empty → explicit opt-out ("")
         // (nil means "never set" and is only the initial state)
-        session.givenName = trimmed.isEmpty ? "" : trimmed
-        SessionPersistence.shared.markDirty()
+        session.rename(to: trimmed)
         isEditingName = false
         restoreTerminalFocus()
     }

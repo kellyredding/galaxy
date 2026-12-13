@@ -42,6 +42,9 @@ links. This page is what a driver needs to know beyond it.
 - **The `~` and project-file rules come from Claude Code's docs,** not a
   test: they say trust on `~` is never saved, and that a folder trusted
   through a parent still asks about its own settings and MCP servers.
+- **A rename adds a timeline marker named for the new name,** whoever renames
+  (`Session.rename`): no marker for the name already shown, for the name a
+  session starts with, or for a cleared one.
 - **`galaxy://session?id=<id>`** brings Galaxy forward and selects the session.
   An unknown or dismissed id selects nothing and is logged on the `url`
   channel of `~/.claude/galaxy/galaxy.log`.
