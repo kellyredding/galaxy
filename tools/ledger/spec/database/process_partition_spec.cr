@@ -193,7 +193,7 @@ describe "daily usage process partitioning" do
     lid = GalaxyLedger::Database.create_session("sess-partition-oneshot")
 
     tick(lid, "worker", 4.00, 10_000)
-    GalaxyLedger::Database.record_oneshot_usage(lid, 0.25, 3_000)
+    seed_oneshot_usage(lid, 0.25, 3_000_i64)
     tick(lid, "worker", 6.00, 15_000)
 
     # $6.00 status line + $0.25 one-shot

@@ -24,7 +24,6 @@ tick_nokey() { # tick_nokey <resolve_via> <cost> <tokens>  -- payload carries NO
   printf '{"context":{"tokens_used":%s},"cost":{"usd":%s}}' "$3" "$2" \
     | $CLI update-session-metrics --session "$1" >/dev/null 2>&1
 }
-oneshot() { $CLI --help >/dev/null 2>&1; } # placeholder (one-shots exercised via specs)
 day() { export GALAXY_LEDGER_TODAY="$1"; }
 q()   { sqlite3 "$SB/ledger.db" "$1"; }
 

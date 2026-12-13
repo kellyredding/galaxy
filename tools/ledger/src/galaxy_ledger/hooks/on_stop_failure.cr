@@ -6,8 +6,8 @@ module GalaxyLedger
     # response fails (API error, rate limit, etc.).
     #
     # Minimal hook — only consumes the turn state file and
-    # records a turn:failed timeline event. No name
-    # suggestion, no context indicator.
+    # records a turn:failed timeline event. No context
+    # indicator.
     class OnStopFailure
       @stdin_session_identifier : String?
       @transcript_path : String?

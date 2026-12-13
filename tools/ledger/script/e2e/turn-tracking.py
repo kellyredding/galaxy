@@ -174,11 +174,10 @@ class Session:
     def _prepare_sandbox(self):
         (self.galaxy_dir / "data").mkdir(parents=True, exist_ok=True)
         (self.galaxy_dir / "ledger").mkdir(parents=True, exist_ok=True)
-        # The ledger's own defaults, with the job that calls Claude switched off.
+        # The ledger's own defaults.
         printed = subprocess.run([str(self.ledger), "config"], env=self.env,
                                  capture_output=True, text=True).stdout
         config = json.loads(printed)
-        config["suggested_name"]["enabled"] = False
         (self.galaxy_dir / "ledger/config.json").write_text(json.dumps(config, indent=2))
         (self.galaxy_dir / "config.json").write_text(json.dumps(
             {"_schema_version": "0.0.1",

@@ -247,6 +247,26 @@ def flush_wal_for(session_id : String, retries = 5)
   end
 end
 
+# A session's usage row for today on the 'oneshot' partition, the kind
+# earlier ledgers wrote and the spend queries still read.
+def seed_oneshot_usage(
+  ledger_session_id : Int64,
+  cost_usd : Float64,
+  tokens : Int64,
+)
+  GalaxyLedger::Database.open do |db|
+    db.exec(
+      <<-SQL,
+        INSERT INTO ledger_session_daily_usages (
+          ledger_session_id, date, process_key,
+          oneshot_cost_usd, oneshot_tokens
+        ) VALUES (?, ?, 'oneshot', ?, ?)
+      SQL
+      ledger_session_id, GalaxyLedger::LedgerTime.today_str, cost_usd, tokens,
+    )
+  end
+end
+
 # A transcript JSONL holding the queue-operation records Claude Code
 # writes for messages typed while a turn is running, yielded by path.
 #

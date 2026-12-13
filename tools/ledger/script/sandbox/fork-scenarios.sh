@@ -37,9 +37,6 @@ export CLI SB
 echo "binary:     $CLI"
 echo "sandbox DB: $GALAXY_LEDGER_DATABASE_PATH"
 
-# The name suggestion would call Claude; keep it off.
-"$CLI" config set suggested_name.enabled false >/dev/null
-
 cat > "$SB/bin/timeline-stub" <<'STUB'
 #!/bin/bash
 # Log the event type and, for a recorded turn, its duration id.

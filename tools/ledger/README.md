@@ -7,7 +7,6 @@ A context continuity system for Claude Code that tracks what a session says and 
 - **Context restoration** - After `/clear` or auto-compact, points the agent at what to reread and what was said
 - **File operation tracking** - Records reads, edits, and writes
 - **SQLite storage** - Sessions, their files and their usage
-- **Session names** - Suggests a name for each session with a Claude one-shot
 
 ## Installation
 
@@ -37,13 +36,9 @@ galaxy-ledger prune --summary         # What old sessions' file records hold
 galaxy-ledger config                  # Show current config
 ```
 
-## Hook Recursion Prevention
+## Skipping Hooks
 
-Ledger suggests session names by spawning `claude -p` one-shot subprocesses. Without safeguards, this would cause infinite recursion: the subprocess triggers hooks → hooks spawn a one-shot → the one-shot triggers hooks → ∞
-
-**Solution:** The `GALAXY_SKIP_HOOKS` environment variable.
-
-When ledger spawns Claude CLI, it sets `GALAXY_SKIP_HOOKS=1`. All hook handlers check for this and return early:
+A `claude -p` subprocess run with `GALAXY_SKIP_HOOKS=1` in its environment fires no ledger hooks, so it can't be tracked as a session or trigger further work. All hook handlers check for the variable and return early:
 
 ```crystal
 return if ENV["GALAXY_SKIP_HOOKS"]? == "1"

@@ -46,6 +46,18 @@ describe GalaxyLedger::Config do
       saved["restoration"]?.should be_nil
       saved["thresholds"]["warning"].as_i.should eq(60)
     end
+
+    it "loads a file that still has the suggested_name setting" do
+      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
+      json["thresholds"] = JSON.parse(%({"warning":60,"critical":90}))
+      json["suggested_name"] = JSON.parse(%({"enabled":false}))
+      File.write(GalaxyLedger::CONFIG_FILE, json.to_json)
+
+      # Defaults would mean the file failed to parse.
+      config = GalaxyLedger::Config.load
+      config.thresholds.warning.should eq(60)
+      config.thresholds.critical.should eq(90)
+    end
   end
 
   describe "#set and #get" do
@@ -80,6 +92,16 @@ describe GalaxyLedger::Config do
       end
       expect_raises(Exception, /Unknown setting/) do
         config.get("restoration.max_essential_tokens")
+      end
+    end
+
+    it "no longer knows the suggested_name setting" do
+      config = GalaxyLedger::Config.default
+      expect_raises(Exception, /Unknown setting/) do
+        config.set("suggested_name.enabled", "true")
+      end
+      expect_raises(Exception, /Unknown setting/) do
+        config.get("suggested_name.enabled")
       end
     end
 

@@ -448,100 +448,6 @@ describe GalaxyLedger::Database do
     end
   end
 
-  describe ".update_suggested_name" do
-    it "writes suggested name to DB when provided" do
-      ledger_session_id = GalaxyLedger::Database.create_session("sess-name-write")
-
-      result = GalaxyLedger::Database.update_suggested_name(ledger_session_id, "Checkout Upsells Theming")
-      result.should be_true
-
-      session = GalaxyLedger::Database.get_session("sess-name-write")
-      session.should_not be_nil
-      session.not_nil!.suggested_name.should eq("Checkout Upsells Theming")
-    end
-
-    it "overwrites existing name with new value" do
-      ledger_session_id = GalaxyLedger::Database.create_session("sess-name-overwrite")
-
-      GalaxyLedger::Database.update_suggested_name(ledger_session_id, "Original Name")
-      GalaxyLedger::Database.update_suggested_name(ledger_session_id, "Updated Name")
-
-      session = GalaxyLedger::Database.get_session("sess-name-overwrite")
-      session.should_not be_nil
-      session.not_nil!.suggested_name.should eq("Updated Name")
-    end
-
-    it "returns false for nil name" do
-      ledger_session_id = GalaxyLedger::Database.create_session("sess-name-nil")
-
-      result = GalaxyLedger::Database.update_suggested_name(ledger_session_id, nil)
-      result.should be_false
-    end
-
-    it "returns false for invalid session ID (0)" do
-      result = GalaxyLedger::Database.update_suggested_name(0_i64, "Some Name")
-      result.should be_false
-    end
-
-    it "returns false for negative session ID" do
-      result = GalaxyLedger::Database.update_suggested_name(-1_i64, "Some Name")
-      result.should be_false
-    end
-  end
-
-  describe ".update_suggested_name_data" do
-    it "writes state data to DB" do
-      ledger_session_id = GalaxyLedger::Database.create_session("sess-name-data-write")
-
-      data = %({"attempts":1,"quality":3,"finalized":false,"status":"awaiting_improvement"})
-      result = GalaxyLedger::Database.update_suggested_name_data(ledger_session_id, data)
-      result.should be_true
-
-      session = GalaxyLedger::Database.get_session("sess-name-data-write")
-      session.should_not be_nil
-      session.not_nil!.suggested_name_data.should eq(data)
-    end
-
-    it "returns false for invalid session ID (0)" do
-      result = GalaxyLedger::Database.update_suggested_name_data(0_i64, "{}")
-      result.should be_false
-    end
-  end
-
-  describe ".update_suggested_name_with_data" do
-    it "writes both name and state data atomically" do
-      ledger_session_id = GalaxyLedger::Database.create_session("sess-name-both")
-
-      data = %({"attempts":1,"quality":4,"finalized":true,"status":"finalized_quality_met"})
-      result = GalaxyLedger::Database.update_suggested_name_with_data(ledger_session_id, "Event System Design", data)
-      result.should be_true
-
-      session = GalaxyLedger::Database.get_session("sess-name-both")
-      session.should_not be_nil
-      session.not_nil!.suggested_name.should eq("Event System Design")
-      session.not_nil!.suggested_name_data.should eq(data)
-    end
-
-    it "allows nil name (clears suggested name while updating data)" do
-      ledger_session_id = GalaxyLedger::Database.create_session("sess-name-nil-both")
-
-      GalaxyLedger::Database.update_suggested_name(ledger_session_id, "Old Name")
-      data = %({"attempts":1,"quality":0,"finalized":false,"status":"code_detected"})
-      result = GalaxyLedger::Database.update_suggested_name_with_data(ledger_session_id, nil, data)
-      result.should be_true
-
-      session = GalaxyLedger::Database.get_session("sess-name-nil-both")
-      session.should_not be_nil
-      session.not_nil!.suggested_name.should be_nil
-      session.not_nil!.suggested_name_data.should eq(data)
-    end
-
-    it "returns false for invalid session ID (0)" do
-      result = GalaxyLedger::Database.update_suggested_name_with_data(0_i64, "Name", "{}")
-      result.should be_false
-    end
-  end
-
   describe ".merge_session_context" do
     it "adds a key to the session context JSON" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-ctx-1")
@@ -1285,65 +1191,10 @@ describe GalaxyLedger::Database do
   end
 
   # ============================================================
-  # One-Shot Usage Recording
+  # One-Shot Usage Rows
   # ============================================================
 
-  describe ".record_oneshot_usage" do
-    it "creates a daily record when none exists" do
-      lid = GalaxyLedger::Database.create_session("sess-oneshot-create")
-      result = GalaxyLedger::Database.record_oneshot_usage(lid, 0.15, 5000_i64)
-      result.should be_true
-
-      today = GalaxyLedger::LedgerTime.today_str
-      GalaxyLedger::Database.open do |db|
-        row = db.query_one?(
-          <<-SQL,
-            SELECT baseline_cost_usd, cumulative_cost_usd, oneshot_cost_usd,
-                   cumulative_tokens, oneshot_tokens
-            FROM ledger_session_daily_usages
-            WHERE ledger_session_id = ? AND date = ?
-          SQL
-          lid, today,
-        ) do |rs|
-          {
-            baseline_cost:   rs.read(Float64),
-            cumulative_cost: rs.read(Float64),
-            oneshot_cost:    rs.read(Float64),
-            cumulative_tok:  rs.read(Int64),
-            oneshot_tok:     rs.read(Int64),
-          }
-        end
-
-        row.should_not be_nil
-        row = row.not_nil!
-        row[:baseline_cost].should eq(0.0)
-        row[:cumulative_cost].should eq(0.0)
-        row[:oneshot_cost].should eq(0.15)
-        row[:cumulative_tok].should eq(0_i64)
-        row[:oneshot_tok].should eq(5000_i64)
-      end
-    end
-
-    it "increments on repeated calls" do
-      lid = GalaxyLedger::Database.create_session("sess-oneshot-incr")
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.10, 3000_i64)
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.05, 2000_i64)
-
-      today = GalaxyLedger::LedgerTime.today_str
-      GalaxyLedger::Database.open do |db|
-        row = db.query_one?(
-          "SELECT oneshot_cost_usd, oneshot_tokens FROM ledger_session_daily_usages WHERE ledger_session_id = ? AND date = ?",
-          lid, today,
-        ) do |rs|
-          {cost: rs.read(Float64), tokens: rs.read(Int64)}
-        end
-        row.should_not be_nil
-        row = row.not_nil!
-        row[:cost].should be_close(0.15, 0.001)
-        row[:tokens].should eq(5000_i64)
-      end
-    end
-
+  describe "one-shot usage rows" do
     it "oneshot columns are independent of status line columns" do
       lid = GalaxyLedger::Database.create_session("sess-oneshot-indep")
 
@@ -1352,7 +1203,7 @@ describe GalaxyLedger::Database do
       GalaxyLedger::Database.update_session_metrics(lid, status)
 
       # Then one-shot
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.10, 3000_i64)
+      seed_oneshot_usage(lid, 0.10, 3000_i64)
 
       today = GalaxyLedger::LedgerTime.today_str
       GalaxyLedger::Database.open do |db|
@@ -1391,7 +1242,7 @@ describe GalaxyLedger::Database do
       lid = GalaxyLedger::Database.create_session("sess-oneshot-nostomp")
 
       # One-shot first
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.10, 3000_i64)
+      seed_oneshot_usage(lid, 0.10, 3000_i64)
 
       # Then status line tick
       status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","context":{"tokens_used":10000},"cost":{"usd":0.50}}))
@@ -1420,15 +1271,12 @@ describe GalaxyLedger::Database do
       status1 = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","context":{"tokens_used":5000},"cost":{"usd":0.50}}))
       GalaxyLedger::Database.update_session_metrics(lid, status1)
 
-      # One-shot 1: cost=0.10, tokens=3000
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.10, 3000_i64)
+      # One-shot: cost=0.15, tokens=4000
+      seed_oneshot_usage(lid, 0.15, 4000_i64)
 
       # Status tick 2: cost=1.00, tokens=12000
       status2 = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","context":{"tokens_used":12000},"cost":{"usd":1.00}}))
       GalaxyLedger::Database.update_session_metrics(lid, status2)
-
-      # One-shot 2: cost=0.05, tokens=1000
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.05, 1000_i64)
 
       GalaxyLedger::Database.open do |db|
         row = db.query_one?(
@@ -1456,28 +1304,16 @@ describe GalaxyLedger::Database do
       end
     end
 
-    it "handles zero values without error" do
-      lid = GalaxyLedger::Database.create_session("sess-oneshot-zero")
-      result = GalaxyLedger::Database.record_oneshot_usage(lid, 0.0, 0_i64)
-      result.should be_true
-    end
-
-    it "returns false for invalid session ID" do
-      result = GalaxyLedger::Database.record_oneshot_usage(0_i64, 0.10, 3000_i64)
-      result.should be_false
-    end
-
-    it "a oneshot firing first does not dump session lifetime into today" do
-      # A multi-day session crosses midnight and the first event on the
-      # new day is a one-shot (the name suggestion's LLM call), landing
-      # before any status line tick.
+    it "a oneshot row landing first does not dump session lifetime into today" do
+      # A multi-day session crosses midnight and the first row of the new
+      # day is a one-shot's, landing before any status line tick.
       #
       # The hazard is that the day's first row gets created with a zero
       # baseline, so the next status line tick computes
       # cost_diff = lifetime_cost - 0 and books the session's entire
       # lifetime as today's spend.
       #
-      # Partitioning removes the hazard structurally: the one-shot writes
+      # Partitioning removes the hazard structurally: the one-shot has
       # its own row, and the status line process seeds its baseline from
       # its own previous-day row, so it still diffs against yesterday's
       # carry-over and books only today's incremental spend.
@@ -1500,13 +1336,12 @@ describe GalaxyLedger::Database do
         )
       end
 
-      # Today: one-shot fires first (no status line tick yet).
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.15, 5000_i64)
+      # Today: the one-shot row lands first (no status line tick yet).
+      seed_oneshot_usage(lid, 0.15, 5000_i64)
 
-      # The one-shot lands on its own 'oneshot' partition and carries no
-      # status line baseline at all. It cannot influence what the status
-      # line process diffs against, which is what makes the seeding this
-      # method used to perform unnecessary.
+      # The one-shot sits on its own 'oneshot' partition and carries no
+      # status line baseline at all, so it cannot influence what the
+      # status line process diffs against.
       GalaxyLedger::Database.open do |db|
         row = db.query_one?(
           <<-SQL,
@@ -1547,41 +1382,6 @@ describe GalaxyLedger::Database do
       daily[0].cost.should be_close(3.26, 0.001)
       # tokens: 25000 cumulative + 5000 oneshot = 30000
       daily[0].tokens.should eq(30000_i64)
-    end
-
-    it "seeds baseline as 0 when no prior day exists (first-day session)" do
-      # When a session has no prior daily_usage row at all, a oneshot
-      # that creates the first row should still default baseline to 0,
-      # matching the prior (pre-fix) behavior for brand-new sessions.
-      lid = GalaxyLedger::Database.create_session("sess-oneshot-firstday-seed")
-      today = GalaxyLedger::LedgerTime.today_str
-
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.15, 5000_i64)
-
-      GalaxyLedger::Database.open do |db|
-        row = db.query_one?(
-          <<-SQL,
-            SELECT baseline_cost_usd, current_cost_usd,
-                   baseline_tokens, current_tokens
-            FROM ledger_session_daily_usages
-            WHERE ledger_session_id = ? AND date = ?
-          SQL
-          lid, today,
-        ) do |rs|
-          {
-            baseline_cost: rs.read(Float64),
-            current_cost:  rs.read(Float64),
-            baseline_tok:  rs.read(Int64),
-            current_tok:   rs.read(Int64),
-          }
-        end
-        row.should_not be_nil
-        row = row.not_nil!
-        row[:baseline_cost].should eq(0.0)
-        row[:current_cost].should eq(0.0)
-        row[:baseline_tok].should eq(0_i64)
-        row[:current_tok].should eq(0_i64)
-      end
     end
   end
 
@@ -1708,7 +1508,7 @@ describe GalaxyLedger::Database do
 
       status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","context":{"tokens_used":5000},"cost":{"usd":1.00}}))
       GalaxyLedger::Database.update_session_metrics(lid, status)
-      GalaxyLedger::Database.record_oneshot_usage(lid, 0.25, 5000_i64)
+      seed_oneshot_usage(lid, 0.25, 5000_i64)
 
       today = GalaxyLedger::LedgerTime.today_str
       GalaxyLedger::Database.spend_daily(today, today).size.should eq(1)

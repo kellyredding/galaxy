@@ -149,7 +149,7 @@ describe "OnStop JSON output format" do
 
     json = JSON.parse(result[:output])
     json["decision"].as_s.should eq("approve")
-    json["systemMessage"].as_s.should_not be_empty
+    json.as_h.has_key?("systemMessage").should be_true
 
     File.delete(transcript_file.path)
   end
@@ -568,118 +568,6 @@ describe "OnStop last_stop_cwd stamping" do
     session = GalaxyLedger::Database.get_session(test_session_id).not_nil!
     ctx = JSON.parse(session.context)
     ctx["last_stop_cwd"].as_s.should eq("/projects/galaxy-poc")
-
-    File.delete(transcript_file.path)
-  end
-end
-
-# Helper: build a complete config JSON with overrides for on_stop tests.
-# Partial JSONs fall back to Config.default,
-# so tests that need to change features must write a full config.
-def build_on_stop_config(suggested_name_enabled : Bool) : String
-  config = GalaxyLedger::Config.new
-  config.suggested_name.enabled = suggested_name_enabled
-  config.to_pretty_json
-end
-
-describe "OnStop background task count in systemMessage" do
-  test_session_id = "bg-task-count-#{Random.rand(10000)}"
-  ledger_session_id = 0_i64
-
-  before_each do
-    GalaxyLedger::Database.delete_session(test_session_id)
-    ledger_session_id = GalaxyLedger::Database.create_session(test_session_id)
-  end
-
-  after_each do
-    GalaxyLedger::Database.delete_session(test_session_id)
-  end
-
-  it "shows no background tasks when suggestion is disabled" do
-    File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      suggested_name_enabled: false,
-    ))
-
-    transcript_file = File.tempfile("transcript", ".jsonl")
-    transcript_file.print(%|{"type": "user", "timestamp": "2026-02-01T10:00:00Z", "message": {"role": "user", "content": "Test message"}}\n|)
-    transcript_file.print(%|{"type": "assistant", "timestamp": "2026-02-01T10:01:00Z", "message": {"role": "assistant", "content": "Test response"}}\n|)
-    transcript_file.close
-
-    hook_input = {
-      "session_id"       => test_session_id,
-      "transcript_path"  => transcript_file.path,
-      "stop_hook_active" => false,
-    }.to_json
-
-    result = run_binary(["on-stop"], stdin: hook_input)
-    result[:status].should eq(0)
-
-    json = JSON.parse(result[:output])
-    msg = json["systemMessage"].as_s
-    msg.should_not contain("background")
-
-    File.delete(transcript_file.path)
-  end
-
-  it "shows the name suggestion as one background task" do
-    File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      suggested_name_enabled: true,
-    ))
-
-    transcript_file = File.tempfile("transcript", ".jsonl")
-    transcript_file.print(%|{"type": "user", "timestamp": "2026-02-01T10:00:00Z", "message": {"role": "user", "content": "Test message"}}\n|)
-    transcript_file.print(%|{"type": "assistant", "timestamp": "2026-02-01T10:01:00Z", "message": {"role": "assistant", "content": "Test response"}}\n|)
-    transcript_file.close
-
-    hook_input = {
-      "session_id"       => test_session_id,
-      "transcript_path"  => transcript_file.path,
-      "stop_hook_active" => false,
-    }.to_json
-
-    result = run_binary(["on-stop"], stdin: hook_input)
-    result[:status].should eq(0)
-
-    json = JSON.parse(result[:output])
-    msg = json["systemMessage"].as_s
-    msg.should contain("1 background task spawned")
-    msg.should_not contain("tasks")
-
-    File.delete(transcript_file.path)
-  end
-
-  it "skips name suggestion when already finalized" do
-    File.write(SPEC_CONFIG_DIR / "config.json", build_on_stop_config(
-      suggested_name_enabled: true,
-    ))
-
-    # Finalize the name so the pre-check short-circuits
-    state_data = {
-      "attempts"  => 1,
-      "quality"   => 4,
-      "finalized" => true,
-      "status"    => "finalized_quality_met",
-    }.to_json
-    GalaxyLedger::Database.update_suggested_name_with_data(ledger_session_id, "Test Name", state_data)
-
-    transcript_file = File.tempfile("transcript", ".jsonl")
-    transcript_file.print(%|{"type": "user", "timestamp": "2026-02-01T10:00:00Z", "message": {"role": "user", "content": "Test message"}}\n|)
-    transcript_file.print(%|{"type": "assistant", "timestamp": "2026-02-01T10:01:00Z", "message": {"role": "assistant", "content": "Test response"}}\n|)
-    transcript_file.close
-
-    hook_input = {
-      "session_id"       => test_session_id,
-      "transcript_path"  => transcript_file.path,
-      "stop_hook_active" => false,
-    }.to_json
-
-    result = run_binary(["on-stop"], stdin: hook_input)
-    result[:status].should eq(0)
-
-    json = JSON.parse(result[:output])
-    msg = json["systemMessage"].as_s
-    # No background tasks — name already finalized
-    msg.should_not contain("background")
 
     File.delete(transcript_file.path)
   end

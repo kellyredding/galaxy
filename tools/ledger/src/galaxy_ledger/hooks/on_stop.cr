@@ -6,7 +6,6 @@ module GalaxyLedger
     # - Resolves session by Claude Code PID
     # - Records turn:completed or turn:continued timeline events
     # - Reports context usage via colored status indicator
-    # - Spawns async session name suggestion
     #
     # Output: Claude Code Stop hook JSON format
     #   { "decision": "approve", "systemMessage": "🟢 Context 34% │ ..." }
@@ -67,19 +66,12 @@ module GalaxyLedger
 
         refresh_async(current_sid)
 
-        # Spawn async name suggestion process.
-        # Short-circuits internally if name already finalized.
-        name_suggestion_spawned = spawn_name_suggestion_async(ledger_session_id, current_sid)
-
         # Re-read session record to get latest context_percentage
         session_record = Database.get_session_by_id(ledger_session_id)
         return unless session_record
 
         # Build and output structured JSON system message
-        system_message = build_system_message(
-          percentage: session_record.context_percentage,
-          name_suggestion_spawned: name_suggestion_spawned,
-        )
+        system_message = build_context_indicator(session_record.context_percentage) || ""
         puts output_stop_json(system_message)
       end
 
@@ -280,19 +272,6 @@ module GalaxyLedger
         true
       end
 
-      # Assemble the full system message from activity parts.
-      # Format: {context_indicator} │ {activity parts...}
-      private def build_system_message(
-        percentage : Float64,
-        name_suggestion_spawned : Bool,
-      ) : String
-        parts = [] of String
-        indicator = build_context_indicator(percentage)
-        parts << indicator if indicator
-        parts << "1 background task spawned" if name_suggestion_spawned
-        parts.join(" \u2502 ")
-      end
-
       # Output Claude Code Stop hook JSON format.
       private def output_stop_json(system_message : String) : String
         {
@@ -312,37 +291,6 @@ module GalaxyLedger
         )
       rescue
         # Galaxy.app also refreshes from the status line.
-      end
-
-      private def spawn_name_suggestion_async(ledger_session_id : Int64, current_sid : String) : Bool
-        transcript_path = @transcript_path
-        return false unless transcript_path
-
-        # Check if suggestion is enabled in config
-        config = Config.load
-        return false unless config.suggested_name.enabled
-
-        # Pre-check: skip if already finalized (avoid subprocess overhead)
-        session = Database.get_session_by_id(ledger_session_id)
-        if session
-          state = SuggestedName::StateData.from_json_safe(session.suggested_name_data)
-          return false if state.generation_complete?
-        end
-
-        begin
-          binary = Process.executable_path || "galaxy-ledger"
-
-          Process.new(
-            binary,
-            args: ["suggest-name", "--session", current_sid, "--transcript-path", transcript_path],
-            input: Process::Redirect::Close,
-            output: Process::Redirect::Close,
-            error: Process::Redirect::Close,
-          )
-          true
-        rescue
-          false
-        end
       end
 
       private def compute_git_branch : String?

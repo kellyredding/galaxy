@@ -842,15 +842,6 @@ module GalaxyLedger
         end
         JSON::Any.new(obj)
       },
-      "0.3.5" => Proc(JSON::Any, JSON::Any).new { |config_json|
-        obj = config_json.as_h.dup
-        unless obj.has_key?("suggested_name")
-          obj["suggested_name"] = JSON::Any.new({
-            "enabled" => JSON::Any.new(true),
-          })
-        end
-        JSON::Any.new(obj)
-      },
       "0.4.1" => Proc(JSON::Any, JSON::Any).new { |config_json|
         obj = config_json.as_h.dup
 
