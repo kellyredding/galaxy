@@ -25,6 +25,10 @@ ASSET="galaxy-darwin.tar.gz"
 OLD_ASSET="galaxy-darwin-arm64.tar.gz"
 MIN_MACOS=15
 IDENTITY="Galaxy Release Signing"
+# Its certificate's SHA-1. This script runs on its own when downloaded, so it
+# keeps a copy of bin/lib/signing-env.sh's GX_MAC_RELEASE_SHA1
+# (scripts/test-signing checks the two match).
+IDENTITY_SHA1="71C7DBBBF17C1A4AE4D2973A4864334691DB172A"
 GALAXY_HOME="$HOME/.claude/galaxy"
 BIN_DIR="$GALAXY_HOME/bin"
 LOCAL_BIN="$HOME/.local/bin"
@@ -151,6 +155,16 @@ codesign --verify --strict "$pkg/Galaxy.app" 2>/dev/null \
 signature="$(codesign -dv --verbose=2 "$pkg/Galaxy.app" 2>&1)"
 [[ "$signature" == *$'\n'"Authority=$IDENTITY"$'\n'* ]] \
   || die "Galaxy.app in $ASSET is not signed by $IDENTITY, so Galaxy would lose its Full Disk Access and notification permissions. Package it with bin/package (--sign op); nothing was installed"
+# Another certificate of that name would lose them too: the app's designated
+# requirement names its certificate by hash.
+mkdir "$work/certificate"
+cert_sha1=""
+if codesign -d --extract-certificates="$work/certificate/cert" "$pkg/Galaxy.app" >/dev/null 2>&1 \
+   && [[ -s "$work/certificate/cert0" ]]; then
+  cert_sha1="$(shasum -a 1 "$work/certificate/cert0" | cut -d' ' -f1 | tr a-f A-F)"
+fi
+[[ "$cert_sha1" == "$IDENTITY_SHA1" ]] \
+  || die "Galaxy.app in $ASSET is signed by a certificate named $IDENTITY whose SHA-1 is ${cert_sha1:-unreadable}, not $IDENTITY_SHA1, so Galaxy would lose its Full Disk Access and notification permissions; nothing was installed"
 
 new_version="$(manifest_field version "$pkg/manifest.json")"
 new_commit="$(manifest_field commit "$pkg/manifest.json")"

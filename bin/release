@@ -200,6 +200,11 @@ codesign --verify --strict "$pkg/Galaxy.app" || die "Galaxy.app does not verify"
 signature="$(codesign -dv --verbose=2 "$pkg/Galaxy.app" 2>&1)"
 [[ "$signature" == *$'\n'"Authority=$IDENTITY"$'\n'* ]] \
   || die "Galaxy.app is not signed by $IDENTITY"
+mkdir "$verify/certificate"
+cert_sha1="$(gx_app_cert_sha1 "$pkg/Galaxy.app" "$verify/certificate")" \
+  || die "could not read the certificate that signed Galaxy.app"
+[[ "$cert_sha1" == "$GX_MAC_RELEASE_SHA1" ]] \
+  || die "Galaxy.app is signed by a certificate whose SHA-1 is $cert_sha1, not $GX_MAC_RELEASE_SHA1 (GX_MAC_RELEASE_SHA1)"
 echo "    archive verified: $(find "$pkg/bin" -type f | wc -l | tr -d ' ') tools, app signed by $IDENTITY," \
      "all for $GALAXY_ARCHS on macOS $GALAXY_MIN_MACOS or later"
 printf '%s\n' "$head" > "$checked_stamp"

@@ -68,9 +68,10 @@ reads from 1Password; without `op`, or without the two variables that say
 where the identity is ([The signing identity](#the-signing-identity)), the
 build refuses. macOS keys an app's privacy permissions to its signature, so a
 build signed any other way loses them, and `install.sh` refuses an archive
-whose app isn't signed by the release identity. To exercise the installer with
-an ad-hoc archive in a sandboxed `HOME`, put a stand-in `codesign` first on
-`PATH`.
+whose app isn't signed by the release identity, by its certificate's SHA-1.
+To exercise the installer with an ad-hoc archive in a sandboxed `HOME`, put
+stand-ins for `codesign` and `shasum` first on `PATH`, as
+`scripts/test-signing` does.
 
 A fresh Galaxy asks for no notification permission: every notification
 setting starts off, and macOS asks when you turn the first one on in Settings
@@ -211,4 +212,33 @@ bin/signing-identity create   # first time only; refuses if it exists
 ```
 
 Every release must be signed with the same identity: macOS keys privacy
-permissions to it, so a new one makes every user grant them again.
+permissions to it, so a new one makes every user grant them again. Its
+certificate's SHA-1 is pinned as `GX_MAC_RELEASE_SHA1` in
+`bin/lib/signing-env.sh`, with a copy in `install.sh`, which runs on its own
+when downloaded (`make check` refuses the two differing). Signing refuses any
+other identity, and `install.sh` and `bin/release` any app another
+certificate signed, whatever its name.
+
+### Approving a signing on your phone
+
+With A+ installed, Galaxy.app signs through A+'s shared signing rule, its
+`signing-route.sh`, so a signing can be approved on the phone paired with A+
+instead of at the Mac: when A+ shows you away, or when 1Password's approval at
+the Mac times out. That covers `galaxy update --local` and `bin/release`
+alike. The phone's card reads "Galaxy.app" and names the version and commit
+being signed, and hears how the signing ended. Whichever way the identity
+comes, it must be the pinned one. Without A+, or with no `a-plus` on
+`PATH`, signing is 1Password at the Mac alone, as before.
+`GALAXY_SIGNING_ROUTE_LIB` points signing at another copy of the rule.
+
+Galaxy joins A+'s signing bundle once, from the repository root, approving the
+1Password prompt at the Mac (A+'s `SETUP.md` has the rest):
+
+```bash
+. bin/lib/signing-env.sh
+a-plus signing keys enroll "$GX_MAC_SIGNING" --item "$GALAXY_SIGNING_OP_ITEM" \
+  --kind mac-p12 --pin "sha1:$GX_MAC_RELEASE_SHA1" --title "Galaxy.app"
+```
+
+The item must be in the 1Password account that holds A+'s signing bundle.
+Enrolling changes neither the identity nor its certificate.

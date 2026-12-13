@@ -3,8 +3,9 @@
 # test-package: runs bin/package in a scratch repository whose tool builds, app
 # build and smoke checks are stand-ins, with stand-ins for Xcode's, Crystal's
 # and the signing commands first on PATH. Checks that the project is generated
-# once, every build runs side by side, and a failed tool build, smoke check or
-# app build stops the run, naming it, before anything is staged or signed.
+# once, every build runs side by side, a failed tool build, smoke check or app
+# build stops the run, naming it, before anything is staged or signed, and
+# signing is handed what the phone's card names.
 # Everything lives in one temp folder, removed on exit. Run by make check.
 # shellcheck disable=SC2016 # the stand-ins' own variables, quoted as they run
 
@@ -115,7 +116,7 @@ tp_command shards 'echo "shards $*" >>"$TP_DIR/calls"; echo 1.0.0'
 tp_command otool 'echo "otool $*" >>"$TP_DIR/calls"; printf "%s:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n" "$4"'
 tp_command lipo 'echo "lipo $*" >>"$TP_DIR/calls"'
 tp_command vtool 'echo "    minos 15.0"'
-tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"'
+tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"; echo "what ${GX_SIGNING_WHAT:-}" >>"$TP_DIR/calls"'
 
 # --- Running it --------------------------------------------------------------
 
@@ -140,6 +141,7 @@ status=0
 tp_package() {
   rm -rf "${tmp:?}/d" "${tmp:?}/dist" "${tmp:?}/t"
   git -C "$r" clean --quiet -fdx
+  [ -z "${tp_uncommitted:-}" ] || echo "an uncommitted change" >"$r/uncommitted.txt"
   mkdir -p "$tmp/d" "$tmp/t"
   : >"$tmp/d/calls"
   status=0
@@ -177,6 +179,13 @@ tp_check "stages and signs only after every build" \
 tp_check "signs" tp_called codesign
 tp_check "calls no build tool itself" \
   test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node) ' "$tmp/d/calls" || true)"
+tp_commit="$(git -C "$r" rev-parse --short=12 HEAD)"
+tp_check "tells the phone's card the version and commit it signs" \
+  grep -qxF "what Galaxy 1.2.3 ($tp_commit)" "$tmp/d/calls"
+
+tp_uncommitted=1 tp_package
+tp_check "tells the phone's card when it signs uncommitted changes" \
+  grep -qxF "what Galaxy 1.2.3 ($tp_commit, uncommitted changes)" "$tmp/d/calls"
 
 for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the app build:build-app"; do
   label="${tp_case%%:*}"

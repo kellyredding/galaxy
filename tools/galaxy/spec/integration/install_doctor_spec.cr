@@ -4,8 +4,8 @@ private INSTALL = File.expand_path("../../../../install.sh", __DIR__)
 
 # An archive as bin/package writes it, with a stand-in `galaxy` whose doctor
 # finds a problem, installed into a home of its own with nothing registered. A
-# stand-in codesign on PATH vouches for the empty app bundle, since install.sh
-# refuses one the release identity didn't sign.
+# stand-in codesign and shasum on PATH vouch for the empty app bundle and its
+# certificate, since install.sh refuses one the release identity didn't sign.
 private def sandboxed_install : {Process::Status, String, String}
   dir = Path.new(Dir.tempdir) / "galaxy-install-spec-#{Random.rand(100000)}"
   pkg = dir / "work" / "galaxy"
@@ -20,8 +20,11 @@ private def sandboxed_install : {Process::Status, String, String}
                                     %(  "archs": "arm64 x86_64",\n  "min_macos": "15.0",\n) +
                                     %(  "tools": {\n    "galaxy": "0.0.0"\n  }\n}\n))
   File.write(fakes / "codesign",
-    "#!/bin/sh\nprintf 'Executable=x\\nAuthority=Galaxy Release Signing\\nTeamIdentifier=not set\\n' >&2\n")
-  File.chmod(fakes / "codesign", 0o755)
+    "#!/bin/sh\ncase \"$2\" in --extract-certificates=*) echo cert > \"${2#--extract-certificates=}0\" ;; esac\n" \
+    "printf 'Executable=x\\nAuthority=Galaxy Release Signing\\nTeamIdentifier=not set\\n' >&2\n")
+  pin = File.read(INSTALL)[/^IDENTITY_SHA1="([0-9A-F]{40})"$/m, 1]
+  File.write(fakes / "shasum", "#!/bin/sh\necho '#{pin.downcase}  x'\n")
+  {"codesign", "shasum"}.each { |name| File.chmod(fakes / name, 0o755) }
 
   archive = dir / "galaxy-darwin.tar.gz"
   Process.run("tar", ["-czf", archive.to_s, "-C", (dir / "work").to_s, "galaxy"]).success?.should be_true

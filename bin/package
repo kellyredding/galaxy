@@ -11,6 +11,7 @@
 #   --sign    op (the default, always): the release identity from 1Password,
 #             found through GALAXY_SIGNING_OP_ACCOUNT and GALAXY_SIGNING_OP_ITEM
 #             (bin/lib/signing-env.sh); without them it exits 2 before building.
+#             With A+ installed, its paired phone can approve it (SETUP.md).
 #             adhoc, with --local only, checks that a build signs.
 #             install.sh refuses its archive: an ad-hoc Galaxy.app would lose
 #             its Full Disk Access and every other privacy permission.
@@ -33,7 +34,7 @@ while [[ $# -gt 0 ]]; do
     --local) local_build=true ;;
     --sign) sign="${2:?--sign needs op or adhoc}"; shift ;;
     --out) out="${2:?--out needs a directory}"; shift ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "bin/package: unknown option '$1'" >&2; exit 2 ;;
   esac
   shift
@@ -83,8 +84,10 @@ fi
 version="$(tr -d '[:space:]' < VERSION)"
 commit="$(git rev-parse --short=12 HEAD)"
 built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+built_from="$commit"
+$dirty && built_from+=", uncommitted changes"
 
-say "Packaging Galaxy $version ($commit$($dirty && echo ', uncommitted changes')), signing: $sign"
+say "Packaging Galaxy $version ($built_from), signing: $sign"
 
 # Build tools are loud on stderr even when they succeed. Keep each step's
 # output in a log and show its tail only when the step fails. Logs survive a
@@ -217,6 +220,8 @@ problem="$(gx_check_universal "$stage")" || die "$problem"
 say "Signing Galaxy.app ($sign)"
 # Not logged and not piped: op talks to the 1Password app on the user's
 # behalf, and signing may need to ask the user to approve it.
+# What the phone's Sign card names, when the signing goes to Kelly's phone.
+export GX_SIGNING_WHAT="Galaxy $version ($built_from)"
 "$ROOT/bin/lib/sign-app.sh" "$sign" "$stage/Galaxy.app" || die "signing failed"
 signature="$(codesign -dv --verbose=2 "$stage/Galaxy.app" 2>&1)"
 [[ "$signature" == *$'\nAuthority='* || "$sign" == "adhoc" ]] \
