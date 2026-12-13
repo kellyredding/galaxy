@@ -20,10 +20,14 @@ links. This page is what a driver needs to know beyond it.
   hook (`DrivenLaunch`). `Session.startProcess` applies all of it on every
   launch, so it survives `/clear`, handoff, resume and a restart of Galaxy.
 - **It runs with `GALAXY_DRIVEN=1` in its environment,** and the
-  `galaxy:artifact` and `galaxy:diff` skills are turned off for it alone. The
-  hooks skip artifact and snapshot work when they see the variable. Other
-  sessions keep both skills. A running driven session picks this up on its next
-  launch or resume.
+  `galaxy:artifact`, `galaxy:diff`, `galaxy:files` and `galaxy:timeline-marker`
+  skills are turned off for it alone. The hooks skip artifact and snapshot work
+  when they see the variable. Other sessions keep all four skills. A running
+  driven session picks this up on its next launch or resume.
+- **Galaxy stays quiet about it,** whatever the user's settings say: no
+  notification, no sound, no bell flash and no unread dot or dock badge, since
+  A Plus is the channel for it (`SessionAlerts`). The settings govern the user's
+  own sessions only.
 - **`new` and `resume` refuse a start folder Claude Code hasn't trusted,**
   because nobody can answer the trust dialog in a locked session. Trust is
   keyed by the folder's `realpath`. A start folder is trusted by its own entry;

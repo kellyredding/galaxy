@@ -170,13 +170,62 @@ check("the inline settings mark the session as driven") {
     return env?["GALAXY_DRIVEN"] as? String == "1"
 }
 
-check("the inline settings turn off the artifact and diff skills") {
+check("the inline settings turn off the four hidden skills") {
     let data = DrivenLaunch.settingsJSON.data(using: .utf8)!
     let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     let overrides = object?["skillOverrides"] as? [String: Any]
     return overrides?["galaxy:artifact"] as? String == "off"
         && overrides?["galaxy:diff"] as? String == "off"
-        && overrides?.count == 2
+        && overrides?["galaxy:files"] as? String == "off"
+        && overrides?["galaxy:timeline-marker"] as? String == "off"
+        && overrides?.count == 4
+}
+
+// MARK: - Alerts
+
+check("a driven session may raise no banner or sound, whatever the settings") {
+    !SessionAlerts.mayAlert(isDriven: true)
+}
+
+check("the person's own session may still alert") {
+    SessionAlerts.mayAlert(isDriven: false)
+}
+
+check("a driven session's bell sounds, flashes and notifies nothing") {
+    [true, false].allSatisfy { viewing in
+        SessionAlerts.bell(
+            isDriven: true, visualFlash: true, notify: true, isViewing: viewing
+        ) == SessionAlerts.Bell(sound: false, flash: false, banner: false)
+    }
+}
+
+check("the person's bell sounds, flashes and notifies as each setting says") {
+    SessionAlerts.bell(
+        isDriven: false, visualFlash: true, notify: true, isViewing: false
+    ) == SessionAlerts.Bell(sound: true, flash: true, banner: true)
+        && SessionAlerts.bell(
+            isDriven: false, visualFlash: false, notify: false, isViewing: false
+        ) == SessionAlerts.Bell(sound: true, flash: false, banner: false)
+        && SessionAlerts.bell(
+            isDriven: false, visualFlash: true, notify: true, isViewing: true
+        ) == SessionAlerts.Bell(sound: true, flash: true, banner: false)
+}
+
+check("a driven session is never marked unread, from any trigger") {
+    !SessionAlerts.marksUnread(isDriven: true)
+        && SessionAlerts.marksUnread(isDriven: false)
+}
+
+check("a driven turn end sets no unread dot, however long the turn") {
+    [0.0, 3.0, 600.0].allSatisfy {
+        !SessionAlerts.marksUnreadAtTurnEnd(isDriven: true, turnDuration: $0)
+    }
+}
+
+check("the person's turn end sets the dot from three seconds on") {
+    !SessionAlerts.marksUnreadAtTurnEnd(isDriven: false, turnDuration: 2.9)
+        && SessionAlerts.marksUnreadAtTurnEnd(isDriven: false, turnDuration: 3.0)
+        && SessionAlerts.marksUnreadAtTurnEnd(isDriven: false, turnDuration: 60)
 }
 
 // MARK: - Replies

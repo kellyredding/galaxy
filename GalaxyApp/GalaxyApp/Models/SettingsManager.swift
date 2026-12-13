@@ -764,6 +764,14 @@ class SettingsManager: ObservableObject {
         }
     }
 
+    /// A session's sound: silent for a driven session. A nil session is one
+    /// Galaxy can't place, which plays as it always has.
+    func playSound(_ preference: SoundPreference, for session: Session?) {
+        guard SessionAlerts.mayAlert(isDriven: session?.isDriven ?? false)
+        else { return }
+        playSound(preference)
+    }
+
     /// Play a sound based on the given preference.
     /// Reusable for terminal bell, permission request, etc.
     func playSound(_ preference: SoundPreference) {

@@ -21,6 +21,14 @@ final class NotificationService: NSObject,
         lastWarnedContextPct.removeValue(forKey: sessionId)
     }
 
+    /// Every banner leaves through here, so a driven session raises none.
+    private func deliver(_ request: UNNotificationRequest, for sessionId: UUID) {
+        let isDriven = SessionManager.shared.sessions
+            .first { $0.id == sessionId }?.isDriven ?? false
+        guard SessionAlerts.mayAlert(isDriven: isDriven) else { return }
+        UNUserNotificationCenter.current().add(request)
+    }
+
     // MARK: - Notification Senders
 
     /// Send a "Session Idle" notification.
@@ -62,7 +70,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        deliver(request, for: sessionId)
     }
 
     /// Send a "Session Exited Unexpectedly" notification.
@@ -85,7 +93,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        deliver(request, for: sessionId)
     }
 
     /// Send a "High Context Warning" notification.
@@ -119,7 +127,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        deliver(request, for: sessionId)
         return true
     }
 
@@ -151,7 +159,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        deliver(request, for: sessionId)
     }
 
     /// Send a "Terminal Bell" notification with context
@@ -179,7 +187,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        deliver(request, for: sessionId)
     }
 
     /// Send a "Permission Request" notification.
@@ -202,7 +210,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        deliver(request, for: sessionId)
     }
 
     // MARK: - UNUserNotificationCenterDelegate

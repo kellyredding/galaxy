@@ -1289,8 +1289,9 @@ class SessionManager: ObservableObject {
         // A turn ending is only worth flagging if it ran long enough to have
         // been worth waiting for — the extra condition this path has and the
         // other two do not.
-        let unreadMinBusy: TimeInterval = 3.0
-        if turnDuration >= unreadMinBusy {
+        if SessionAlerts.marksUnreadAtTurnEnd(
+            isDriven: session.isDriven, turnDuration: turnDuration
+        ) {
             markAttentionWanted(for: session)
         }
 
@@ -1331,7 +1332,8 @@ class SessionManager: ObservableObject {
                         // 1:1 with the banner.
                         SettingsManager.shared.playSound(
                             SettingsManager.shared.settings
-                                .notifySessionIdleSound
+                                .notifySessionIdleSound,
+                            for: session
                         )
 
                         NotificationService.shared
@@ -2119,8 +2121,10 @@ class SessionManager: ObservableObject {
     ///
     /// Silent when neither cue is enabled: with no dot and no badge there is
     /// nothing to mark, and setting the flag anyway would leave state that only
-    /// surfaces later if a setting is switched on.
+    /// surfaces later if a setting is switched on. A driven session is never
+    /// marked, so it never counts toward the dock badge either.
     func markAttentionWanted(for session: Session) {
+        guard SessionAlerts.marksUnread(isDriven: session.isDriven) else { return }
         let settings = SettingsManager.shared.settings
         let anythingWouldShowIt = settings.showUnreadIndicator
             || settings.showDockBadge
@@ -2290,9 +2294,17 @@ class SessionManager: ObservableObject {
             guard let self = self else { return }
 
             let settings = SettingsManager.shared.settings
+            let alerts = SessionAlerts.bell(
+                isDriven: session.isDriven,
+                visualFlash: settings.bellVisualFlash,
+                notify: settings.notifyTerminalBell,
+                isViewing: self.isViewing(session)
+            )
 
             // Play sound (regardless of focus)
-            SettingsManager.shared.playSound(settings.bellSound)
+            if alerts.sound {
+                SettingsManager.shared.playSound(settings.bellSound)
+            }
 
             // Visual flash (regardless of focus, honors setting).
             // `bellVisualFlash` gates both cues: the sidebar
@@ -2300,7 +2312,7 @@ class SessionManager: ObservableObject {
             // (immediate in-place acknowledgment). Pulse fires
             // once at the start of the bell sequence; the
             // sidebar continues its 3-flash cadence.
-            if settings.bellVisualFlash {
+            if alerts.flash {
                 self.triggerVisualBell(for: session)
                 if let view = session.backend?.view {
                     TerminalVisualBell.pulse(over: view)
@@ -2312,13 +2324,8 @@ class SessionManager: ObservableObject {
             // another notification.
             self.markAttentionWanted(for: session)
 
-            // Still needed below: notifying is a separate decision from the
-            // indicator, sharing only this predicate.
-            let isViewing = self.isViewing(session)
-
-            // Terminal bell notification (honors setting + not viewing)
-            guard settings.notifyTerminalBell else { return }
-            guard !isViewing else { return }
+            // Terminal bell notification (honors setting, driven and viewing)
+            guard alerts.banner else { return }
 
             guard let lsid = session.ledgerSessionId else { return }
             let sessionId = session.id

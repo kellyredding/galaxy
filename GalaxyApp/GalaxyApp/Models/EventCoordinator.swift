@@ -608,20 +608,22 @@ final class EventCoordinator {
                 let settings =
                     SettingsManager.shared.settings
 
-                // Play sound (always, regardless of focus)
-                SettingsManager.shared.playSound(
-                    settings.permissionRequestSound
-                )
-
                 // Resolve the session this request belongs to.
                 let appSessionId =
                     self?.ledgerSessionIdCache[
                         envelope.ledgerSessionId
                     ]
-                guard let appSessionId,
-                      let session = sm.sessions.first(
-                          where: { $0.id == appSessionId }
-                      )
+                let resolved = sm.sessions.first(
+                    where: { $0.id == appSessionId }
+                )
+
+                // Play sound (always, regardless of focus)
+                SettingsManager.shared.playSound(
+                    settings.permissionRequestSound,
+                    for: resolved
+                )
+
+                guard let appSessionId, let session = resolved
                 else { return }
 
                 // Still needed below to gate the notification, which is a
