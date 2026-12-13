@@ -392,27 +392,85 @@ module GalaxyArtifacts
       return false unless artifact
 
       begin
-        open do |db|
-          result = db.exec(
-            "DELETE FROM artifacts WHERE ledger_session_id = ? AND number = ?",
-            ledger_session_id,
-            number,
-          )
-          if result.rows_affected > 0
-            # Clean up the file on disk
-            File.delete(artifact.stored_path) if File.exists?(artifact.stored_path)
-            # Remove session directory if now empty
-            session_dir = Path.new(artifact.stored_path).parent
-            if Dir.exists?(session_dir) && Dir.empty?(session_dir)
-              Dir.delete(session_dir)
-            end
-            true
-          else
-            false
-          end
-        end
+        open { |db| remove_artifact(db, artifact) }
       rescue
         false
+      end
+    end
+
+    # Remove one artifact's row, then its file, then its folder once empty.
+    # Row first: an interruption can leave a file the index no longer knows,
+    # never a row whose file is gone. A file another row still names stays.
+    def self.remove_artifact(db, artifact : Artifact) : Bool
+      result = db.exec("DELETE FROM artifacts WHERE id = ?", artifact.id)
+      return false unless result.rows_affected > 0
+
+      path = artifact.stored_path
+      return true if path.empty? || indexed_path?(db, path)
+
+      File.delete(path) if File.exists?(path)
+      session_dir = Path.new(path).parent
+      if Dir.exists?(session_dir) && Dir.empty?(session_dir)
+        Dir.delete(session_dir)
+      end
+      true
+    end
+
+    def self.indexed_path?(db, path : String) : Bool
+      !db.query_one?(
+        "SELECT 1 FROM artifacts WHERE stored_path = ? LIMIT 1",
+        path,
+        as: Int64,
+      ).nil?
+    end
+
+    # Every stored_path the index holds inside a folder, whichever
+    # session's row holds it: some rows name another session's folder.
+    def self.indexed_paths_under(db, dir : String) : Set(String)
+      prefix = dir.ends_with?('/') ? dir : "#{dir}/"
+      paths = Set(String).new
+      db.query(
+        "SELECT stored_path FROM artifacts " \
+        "WHERE substr(stored_path, 1, ?) = ?",
+        prefix.size,
+        prefix,
+      ) do |rs|
+        rs.each { paths << rs.read(String) }
+      end
+      paths
+    end
+
+    # Every artifact of a session on an open connection, ordered by number.
+    def self.session_artifacts(db, ledger_session_id : Int64) : Array(Artifact)
+      artifacts = [] of Artifact
+      db.query(
+        <<-SQL,
+          SELECT id, ledger_session_id, number, created_at,
+                 updated_at, title, artifact_type, mime_type,
+                 original_filename, stored_path, source_path,
+                 file_size, content_hash, description, metadata
+          FROM artifacts
+          WHERE ledger_session_id = ?
+          ORDER BY number ASC
+        SQL
+        ledger_session_id,
+      ) do |rs|
+        rs.each { artifacts << Artifact.from_row(rs) }
+      end
+      artifacts
+    end
+
+    # A single connection that refuses writes, with no migration and no
+    # journal-mode switch, so looking at the index never changes it.
+    # Yields nothing when there is no database yet.
+    def self.open_read_only(&)
+      path = database_path
+      return unless File.exists?(path)
+
+      DB.connect("sqlite3://#{path}") do |conn|
+        conn.exec("PRAGMA busy_timeout=5000")
+        conn.exec("PRAGMA query_only=ON")
+        yield conn
       end
     end
 

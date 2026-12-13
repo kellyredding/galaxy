@@ -248,6 +248,50 @@ describe GalaxyArtifacts::Database do
       result = GalaxyArtifacts::Database.delete_artifact_by_number(1_i64, 99)
       result.should be_false
     end
+
+    it "keeps a stored file that another row still names" do
+      stored_dir = SPEC_DATA_DIR / "artifacts" / "1"
+      Dir.mkdir_p(stored_dir)
+      stored_file = (stored_dir / "001_shared.csv").to_s
+      File.write(stored_file, "content")
+
+      [1_i64, 2_i64].each do |session|
+        GalaxyArtifacts::Database.save_artifact(
+          session, title: "Shared", artifact_type: "csv",
+          mime_type: "text/csv", original_filename: "shared.csv",
+          stored_path: stored_file, source_path: nil, file_size: 7_i64,
+          content_hash: "h1",
+        )
+      end
+
+      GalaxyArtifacts::Database.delete_artifact_by_number(1_i64, 1)
+        .should be_true
+      File.exists?(stored_file).should be_true
+      GalaxyArtifacts::Database.session_artifact_count(2_i64).should eq(1)
+    end
+  end
+
+  describe ".open_read_only" do
+    it "yields nothing when there is no database" do
+      yielded = false
+      GalaxyArtifacts::Database.open_read_only { yielded = true }
+      yielded.should be_false
+      File.exists?(GalaxyArtifacts::Database.database_path).should be_false
+    end
+
+    it "reads the index on a connection that refuses writes" do
+      GalaxyArtifacts::Database.save_artifact(
+        1_i64, title: "A", artifact_type: "text", mime_type: "text/plain",
+        original_filename: "a.txt", stored_path: "/tmp/a.txt",
+        source_path: nil, file_size: 1_i64, content_hash: "h1",
+      )
+
+      GalaxyArtifacts::Database.open_read_only do |db|
+        GalaxyArtifacts::Database.session_artifacts(db, 1_i64).size
+          .should eq(1)
+        db.scalar("PRAGMA query_only").should eq(1)
+      end
+    end
   end
 
   describe ".session_artifact_count" do

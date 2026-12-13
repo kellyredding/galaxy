@@ -54,6 +54,12 @@ module GalaxyArtifacts
         else
           handle_delete(rest)
         end
+      when "prune"
+        if rest.includes?("-h") || rest.includes?("--help")
+          show_prune_help
+        else
+          handle_prune(rest)
+        end
       when "stats"
         if rest.includes?("-h") || rest.includes?("--help")
           show_stats_help
@@ -1418,6 +1424,245 @@ module GalaxyArtifacts
         )
         exit(1)
       end
+    end
+
+    # ============================================================
+    # prune
+    # ============================================================
+
+    private def self.handle_prune(args : Array(String))
+      ids = [] of Int64
+      driven = false
+      kind = Prune::Kind::All
+      delete = false
+      json_mode = false
+
+      i = 0
+      while i < args.size
+        arg = args[i]
+        case arg
+        when "--ledger-session-id"
+          if i + 1 < args.size
+            id = resolve_ledger_session_id_str(args[i + 1])
+            if id <= 0
+              STDERR.puts(
+                "Error: invalid --ledger-session-id value " \
+                "'#{args[i + 1]}' (must be above 0)",
+              )
+              exit(1)
+            end
+            ids << id
+            i += 2
+          else
+            STDERR.puts "Error: --ledger-session-id requires a value"
+            exit(1)
+          end
+        when "--driven"
+          driven = true
+          i += 1
+        when "--kind"
+          if i + 1 < args.size
+            kind = case args[i + 1]
+                   when "all"               then Prune::Kind::All
+                   when "agent-transcripts" then Prune::Kind::AgentTranscripts
+                   else
+                     STDERR.puts(
+                       "Error: --kind must be 'all' or " \
+                       "'agent-transcripts', not '#{args[i + 1]}'",
+                     )
+                     exit(1)
+                   end
+            i += 2
+          else
+            STDERR.puts "Error: --kind requires a value"
+            exit(1)
+          end
+        when "--delete"
+          delete = true
+          i += 1
+        when "--json"
+          json_mode = true
+          i += 1
+        else
+          STDERR.puts "Error: Unknown option '#{arg}'"
+          STDERR.puts "Run 'galaxy-artifacts prune --help' for usage"
+          exit(1)
+        end
+      end
+
+      if ids.empty? && !driven
+        STDERR.puts "Error: --ledger-session-id or --driven is required"
+        STDERR.puts "Run 'galaxy-artifacts prune --help' for usage"
+        exit(1)
+      end
+
+      driven_sessions = [] of Prune::Target
+      without_ledger_id = 0
+      if driven
+        begin
+          found = Prune.driven_sessions
+          driven_sessions = found.targets
+          without_ledger_id = found.without_ledger_id
+        rescue ex
+          STDERR.puts "Error: could not list driven sessions: #{ex.message}"
+          exit(1)
+        end
+      end
+
+      targets = Prune.targets(ids, driven_sessions)
+      report = delete ? Prune.run(targets, kind) : Prune.plan(targets, kind)
+
+      if json_mode
+        print_prune_json(report, kind, delete, without_ledger_id)
+      else
+        print_prune_text(report, kind, delete, without_ledger_id)
+      end
+
+      exit(1) if report.sessions.any? { |s| s.failed_count > 0 }
+    end
+
+    private def self.print_prune_json(
+      report : Prune::Report,
+      kind : Prune::Kind,
+      delete : Bool,
+      without_ledger_id : Int32,
+    )
+      sessions = report.sessions
+      JSON.build(STDOUT) do |json|
+        json.object do
+          json.field "dry_run", !delete
+          json.field "kind", kind.label
+          json.field "sessions" do
+            json.array do
+              sessions.each do |s|
+                json.object do
+                  json.field "ledger_session_id", s.target.ledger_session_id
+                  json.field "name", s.target.name
+                  json.field "owner", s.target.owner
+                  json.field "dismissed", s.target.dismissed
+                  json.field "artifact_count", s.artifact_count
+                  json.field "total_bytes", s.total_bytes
+                  json.field "missing_files", s.missing_files
+                  json.field "removed_count", s.removed_count
+                  json.field "removed_bytes", s.removed_bytes
+                  json.field "failed_count", s.failed_count
+                  json.field "folder_removed", s.folder_removed
+                  json.field "unindexed_files" do
+                    json.array do
+                      s.unindexed.each do |f|
+                        json.object do
+                          json.field "path", f.path
+                          json.field "size", f.size
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+          json.field "totals" do
+            json.object do
+              json.field "sessions", sessions.size
+              json.field "artifact_count", sessions.sum(&.artifact_count)
+              json.field "total_bytes", sessions.sum(0_i64, &.total_bytes)
+              json.field "removed_count", sessions.sum(&.removed_count)
+              json.field "removed_bytes", sessions.sum(0_i64, &.removed_bytes)
+              json.field "failed_count", sessions.sum(&.failed_count)
+              json.field "unindexed_files", sessions.sum(&.unindexed.size)
+            end
+          end
+          json.field "driven_without_ledger_id", without_ledger_id
+          json.field "interrupted_files", report.interrupted
+        end
+      end
+      puts ""
+    end
+
+    private def self.print_prune_text(
+      report : Prune::Report,
+      kind : Prune::Kind,
+      delete : Bool,
+      without_ledger_id : Int32,
+    )
+      sessions = report.sessions
+      what = kind.agent_transcripts? ? "agent transcripts" : "artifacts"
+
+      if delete
+        unless report.interrupted.empty?
+          puts "Finished #{report.interrupted.size} file(s) an " \
+               "interrupted prune had left on disk."
+        end
+        puts "Removed #{what} from #{sessions.size} session(s):"
+      else
+        puts "Dry run: nothing was deleted. " \
+             "Add --delete to remove these #{what}."
+      end
+      puts ""
+
+      puts "  %8s  %9s  %8s  %s" % ["LEDGER", "ARTIFACTS", "SIZE", "SESSION"]
+      sessions.each do |s|
+        count = delete ? s.removed_count : s.artifact_count
+        bytes = delete ? s.removed_bytes : s.total_bytes
+        puts "  %8d  %9d  %8s  %s" % [
+          s.target.ledger_session_id, count,
+          format_file_size(bytes), prune_session_label(s, delete),
+        ]
+      end
+      puts ""
+
+      count = sessions.sum { |s| delete ? s.removed_count : s.artifact_count }
+      bytes = sessions.sum(0_i64) do |s|
+        delete ? s.removed_bytes : s.total_bytes
+      end
+      puts "Total: #{sessions.size} session(s), #{count} #{what}, " \
+           "#{format_file_size(bytes)}"
+
+      failed = sessions.sum(&.failed_count)
+      puts "Failed to remove: #{failed}" if failed > 0
+
+      missing = sessions.sum(&.missing_files)
+      if missing > 0
+        puts "Index rows whose file is already gone: #{missing}"
+      end
+
+      if without_ledger_id > 0
+        puts "Driven sessions with no ledger id, skipped: " \
+             "#{without_ledger_id}"
+      end
+
+      if !delete && !report.interrupted.empty?
+        puts "An interrupted prune left #{report.interrupted.size} " \
+             "file(s) out of the index; --delete finishes them:"
+        report.interrupted.each { |path| puts "  #{path}" }
+      end
+
+      unindexed = sessions.flat_map(&.unindexed)
+      unless unindexed.empty?
+        puts "Files in these sessions' folders the index does not know, " \
+             "left alone: #{unindexed.size} " \
+             "(#{format_file_size(unindexed.sum(0_i64, &.size))})"
+        unindexed.each do |f|
+          puts "  #{f.path}  #{format_file_size(f.size)}"
+        end
+      end
+    end
+
+    private def self.prune_session_label(
+      s : Prune::SessionReport,
+      delete : Bool,
+    ) : String
+      notes = [] of String
+      if owner = s.target.owner
+        notes << owner
+      end
+      case s.target.dismissed
+      when true  then notes << "dismissed"
+      when false then notes << "open"
+      end
+      notes << "folder removed" if delete && s.folder_removed
+      name = s.target.name || "(not a driven session)"
+      notes.empty? ? name : "#{name}  [#{notes.join(", ")}]"
     end
 
     # ============================================================
@@ -3094,7 +3339,9 @@ module GalaxyArtifacts
 
     # Format file size for display (e.g., 1024 -> "1.0k", 1048576 -> "1.0M")
     private def self.format_file_size(bytes : Int64) : String
-      if bytes >= 1_048_576
+      if bytes >= 1_073_741_824
+        "#{"%.1f" % (bytes / 1_073_741_824.0)}G"
+      elsif bytes >= 1_048_576
         "#{"%.1f" % (bytes / 1_048_576.0)}M"
       elsif bytes >= 1024
         "#{"%.1f" % (bytes / 1024.0)}k"
@@ -3146,6 +3393,7 @@ module GalaxyArtifacts
         show        Show an artifact in Galaxy.app
         open        Open an artifact in native app
         delete      Delete an artifact
+        prune       Clear whole sessions' artifacts (dry run first)
         annotation  Manage artifact annotations
         review      Manage annotation reviews
         stats       Get artifact count for a session (JSON)
@@ -3347,6 +3595,40 @@ module GalaxyArtifacts
 
       DESCRIPTION:
         Permanently deletes an artifact record and its stored file.
+      HELP
+    end
+
+    private def self.show_prune_help
+      puts <<-HELP
+      galaxy-artifacts prune - Clear whole sessions' artifacts
+
+      USAGE:
+        galaxy-artifacts prune --driven [--kind KIND] [--delete] [--json]
+        galaxy-artifacts prune --ledger-session-id ID [...] [--delete]
+
+      SELECTION (at least one; both may be given):
+        --ledger-session-id ID   A session to clear; repeat for more
+        --driven                 Every session Galaxy.app reports as driven
+                                 (made by an owner with 'galaxy session new'),
+                                 dismissed ones included. Needs Galaxy.app
+
+      OPTIONS:
+        --kind KIND              all (default) or agent-transcripts, which
+                                 limits it to transcripts galaxy-agents saved
+        --delete                 Remove them. Without it, a dry run
+        --json                   Output as JSON
+
+      DESCRIPTION:
+        Without --delete, reports per session what would be removed (count
+        and size from the index) and deletes nothing.
+
+        With --delete, removes each selected artifact's index row and then
+        its stored file, and a session's folder once it is empty. A file
+        in a session's folder that the index does not know is left alone
+        and reported. Only the sessions selected are touched.
+
+        An interrupted run is finished by the next --delete, which removes
+        the files whose rows the earlier run had already removed.
       HELP
     end
 

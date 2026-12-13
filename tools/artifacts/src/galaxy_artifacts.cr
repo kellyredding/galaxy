@@ -11,6 +11,7 @@ module GalaxyArtifacts
   SKILLS_DIR        = GALAXY_DIR / "artifacts" / "skills"
   CLAUDE_SKILLS_DIR = CLAUDE_CONFIG_DIR / "skills"
   LEDGER_BIN        = Path.new(ENV.fetch("GALAXY_LEDGER_BIN", (GALAXY_DIR / "bin" / "galaxy-ledger").to_s))
+  GALAXY_BIN        = Path.new(ENV.fetch("GALAXY_BIN", (GALAXY_DIR / "bin" / "galaxy").to_s))
   TIMELINE_BIN      = Path.new(
     ENV.fetch(
       "GALAXY_TIMELINE_BIN",
