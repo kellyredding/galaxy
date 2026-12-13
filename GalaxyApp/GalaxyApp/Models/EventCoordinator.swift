@@ -4,7 +4,7 @@ import Foundation
 /// debouncing, enrichment, and session state updates.
 ///
 /// Startup sequence (critical ordering):
-/// 1. Create socket, start NWListener (events buffer in queue)
+/// 1. Create socket, start listening (events buffer in queue)
 /// 2. Call `galaxy-ledger sessions --json` for current truth
 /// 3. Drain buffer, merge with snapshot (latest timestamp wins)
 /// 4. Mark sync complete — process events in real-time

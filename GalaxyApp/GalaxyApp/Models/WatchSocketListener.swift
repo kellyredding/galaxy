@@ -1,5 +1,4 @@
 import Foundation
-import Network
 
 /// The events Galaxy raises with no timeline row behind them, such as a
 /// driver's input that could not be recorded. They reach a session's
@@ -49,7 +48,7 @@ final class WatchSocketListener {
     }()
 
     private final class Subscriber {
-        let connection: NWConnection
+        let connection: UnixStreamServer.Connection
         var handshake = Data()
         /// Set once subscribed: the id as the subscriber wrote it, echoed in
         /// every line, and the session it names.
@@ -58,13 +57,13 @@ final class WatchSocketListener {
         var followsSidebar = false
         var backpressure = WatchBackpressure()
 
-        init(connection: NWConnection) { self.connection = connection }
+        init(connection: UnixStreamServer.Connection) { self.connection = connection }
     }
 
     private let socketPath: String
     private var lockFilePath: String { socketPath + ".lock" }
     private var lockFileDescriptor: Int32 = -1
-    private var listener: NWListener?
+    private var server: UnixStreamServer?
     private let queue = DispatchQueue(label: "com.kellyredding.galaxy.watch-listener")
     private var subscribers: [ObjectIdentifier: Subscriber] = [:]
 
@@ -87,7 +86,7 @@ final class WatchSocketListener {
     deinit {
         // No hop onto `queue`: nothing else can reach this object now, and a
         // sync onto `queue` traps when the last release happens on it.
-        cancelSubscribers()
+        server?.tearDown()
         closeListener()
     }
 
@@ -101,51 +100,40 @@ final class WatchSocketListener {
         }
         try? FileManager.default.removeItem(atPath: socketPath)
 
-        let params = NWParameters()
-        params.defaultProtocolStack.transportProtocol = NWProtocolTCP.Options()
-        params.requiredLocalEndpoint = NWEndpoint.unix(path: socketPath)
-        do {
-            listener = try NWListener(using: params)
-        } catch {
-            GalaxyLog.socket("watch: could not create listener: \(error.localizedDescription)")
+        // Owner-only, like the timeline it signals about.
+        let server = UnixStreamServer(
+            path: socketPath, queue: queue, mode: 0o600, maxRead: 4096, logPrefix: "watch: ")
+        server.onAccept = { [weak self] connection in
+            self?.accept(connection)
+        }
+        server.onData = { [weak self] connection, data in
+            guard let self, let subscriber = self.subscribers[ObjectIdentifier(connection)],
+                subscriber.requestedID == nil
+            else { return }
+            self.readHandshake(data, from: subscriber)
+        }
+        server.onClose = { [weak self] connection in
+            self?.subscribers.removeValue(forKey: ObjectIdentifier(connection))
+        }
+        server.onFailure = { [weak self] in
+            self?.restartAfterFailure()
+        }
+        guard server.start() else {
             releaseLock()
             return false
         }
-
-        listener?.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .ready:
-                // Owner-only, like the timeline it signals about.
-                chmod(self.socketPath, 0o600)
-            case .failed(let error):
-                GalaxyLog.socket("watch: listener failed: \(error.localizedDescription)")
-                self.restartAfterFailure()
-            default:
-                break
-            }
-        }
-        listener?.newConnectionHandler = { [weak self] connection in
-            self?.accept(connection)
-        }
-        listener?.start(queue: queue)
+        self.server = server
         GalaxyLog.socket("watch: listening on \(socketPath)")
         return true
     }
 
     func stop() {
-        queue.sync { cancelSubscribers() }
+        server?.stop()
+        server = nil
         closeListener()
     }
 
-    private func cancelSubscribers() {
-        for subscriber in subscribers.values { subscriber.connection.cancel() }
-        subscribers.removeAll()
-    }
-
     private func closeListener() {
-        listener?.cancel()
-        listener = nil
         try? FileManager.default.removeItem(atPath: socketPath)
         releaseLock()
     }
@@ -190,43 +178,26 @@ final class WatchSocketListener {
             for subscriber in self.subscribers.values where subscriber.sessionID == sessionID {
                 guard let requestedID = subscriber.requestedID else { continue }
                 subscriber.sessionID = nil
-                let connection = subscriber.connection
-                connection.send(
-                    content: self.framed(
-                        WatchLine.encode(
-                            event: event, ref: nil, ts: ts, sessionID: requestedID,
-                            detail: detail)),
-                    completion: .contentProcessed { _ in connection.cancel() })
+                self.sendThenHangUp(
+                    WatchLine.encode(
+                        event: event, ref: nil, ts: ts, sessionID: requestedID, detail: detail),
+                    on: subscriber.connection)
             }
         }
     }
 
     // MARK: - Connections
 
-    private func accept(_ connection: NWConnection) {
+    /// After the subscribe line, the server keeps reading only to notice the
+    /// subscriber hanging up; anything else it sends is ignored.
+    private func accept(_ connection: UnixStreamServer.Connection) {
         guard subscribers.count < WatchBackpressure.maxSubscribers else {
             GalaxyLog.socket("watch: refusing a subscriber, \(subscribers.count) already connected")
-            connection.start(queue: queue)
-            connection.send(
-                content: framed(WatchLine.error("too many subscribers")),
-                completion: .contentProcessed { _ in connection.cancel() })
+            sendThenHangUp(WatchLine.error("too many subscribers"), on: connection)
             return
         }
         let subscriber = Subscriber(connection: connection)
         subscribers[ObjectIdentifier(connection)] = subscriber
-
-        connection.stateUpdateHandler = { [weak self, weak connection] state in
-            guard let connection else { return }
-            switch state {
-            case .cancelled, .failed:
-                self?.subscribers.removeValue(forKey: ObjectIdentifier(connection))
-                if case .failed = state { connection.cancel() }
-            default:
-                break
-            }
-        }
-        connection.start(queue: queue)
-        receive(on: subscriber)
 
         queue.asyncAfter(deadline: .now() + Self.handshakeDeadline) {
             [weak self, weak subscriber] in
@@ -235,20 +206,9 @@ final class WatchSocketListener {
         }
     }
 
-    /// Reads the subscribe line, then keeps reading only to notice the
-    /// subscriber hanging up; anything else it sends is ignored.
-    private func receive(on subscriber: Subscriber) {
-        subscriber.connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) {
-            [weak self, weak subscriber] data, _, isComplete, error in
-            guard let self, let subscriber else { return }
-            if let data, !data.isEmpty, subscriber.requestedID == nil {
-                self.readHandshake(data, from: subscriber)
-            }
-            if isComplete || error != nil {
-                subscriber.connection.cancel()
-            } else {
-                self.receive(on: subscriber)
-            }
+    private func sendThenHangUp(_ line: Data, on connection: UnixStreamServer.Connection) {
+        server?.send(framed(line), on: connection) { [weak self] _ in
+            self?.server?.hangUp(connection)
         }
     }
 
@@ -288,10 +248,7 @@ final class WatchSocketListener {
 
     private func refuse(_ subscriber: Subscriber, _ message: String) {
         subscriber.requestedID = subscriber.requestedID ?? ""
-        let connection = subscriber.connection
-        connection.send(
-            content: framed(WatchLine.error(message)),
-            completion: .contentProcessed { _ in connection.cancel() })
+        sendThenHangUp(WatchLine.error(message), on: subscriber.connection)
     }
 
     private func send(_ line: Data, to subscriber: Subscriber) {
@@ -299,14 +256,12 @@ final class WatchSocketListener {
             GalaxyLog.socket(
                 "watch: dropping a subscriber to \(subscriber.requestedID ?? "?"),"
                     + " \(WatchBackpressure.capacity) lines behind")
-            subscriber.connection.cancel()
+            server?.hangUp(subscriber.connection)
             return
         }
-        subscriber.connection.send(
-            content: framed(line),
-            completion: .contentProcessed { [weak self, weak subscriber] _ in
-                self?.queue.async { subscriber?.backpressure.delivered() }
-            })
+        server?.send(framed(line), on: subscriber.connection) { [weak subscriber] _ in
+            subscriber?.backpressure.delivered()
+        }
     }
 
     private func framed(_ line: Data) -> Data {
@@ -341,10 +296,9 @@ final class WatchSocketListener {
     private func restartAfterFailure() {
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
-            self.listener?.cancel()
-            self.listener = nil
-            try? FileManager.default.removeItem(atPath: self.socketPath)
-            self.releaseLock()
+            self.server?.tearDown()
+            self.server = nil
+            self.closeListener()
             self.start()
         }
     }

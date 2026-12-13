@@ -128,7 +128,7 @@ smoke-stall: own-build generate
 	./$(DERIVED_DATA)/Build/Products/Debug/StallSmoke
 
 # The socket listener on a /tmp socket while the main thread is blocked:
-# reads answer and hook events are read. Foundation and Network only, so it
+# reads answer and hook events are read. Foundation only, so it
 # needs no framework path to run.
 smoke-request: own-build generate
 	xcodebuild -scheme RequestSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build

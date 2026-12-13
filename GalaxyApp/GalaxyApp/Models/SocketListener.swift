@@ -1,7 +1,6 @@
 import Foundation
-import Network
 
-/// Listens for event envelopes on a Unix domain socket using Network.framework.
+/// Listens for event envelopes on a Unix domain socket.
 ///
 /// Manages the socket lifecycle including stale socket cleanup via a companion
 /// lock file. Events are decoded into `EventEnvelope` structs and forwarded
@@ -22,7 +21,7 @@ final class SocketListener {
     private var lockFilePath: String { socketPath + ".lock" }
 
     private let socketPath: String
-    private var listener: NWListener?
+    private var server: UnixStreamServer?
     private let queue = DispatchQueue(label: "com.kellyredding.galaxy.socket-listener")
 
     /// File descriptor for the lock file — kept open for process lifetime to hold flock
@@ -43,29 +42,7 @@ final class SocketListener {
     /// reply closure may be called from any thread, once.
     var onDeferredRequest: ((EventEnvelope, RequestTrace, @escaping (Data) -> Void) -> Bool)?
 
-    /// Track active connections for cleanup
-    private var activeConnections: [NWConnection] = []
-
-    /// Per-connection accumulator for partial JSON lines. A
-    /// single envelope can span multiple `connection.receive`
-    /// callbacks when its serialized size exceeds the kernel's
-    /// per-callback chunk boundary — commonly observed with
-    /// `timeline.turn:completed` envelopes that carry the full
-    /// `user_message` and `assistant_response` in `detail_data`
-    /// (~25 KB+ for orchestrator/task-notification turns).
-    /// Bytes accumulate here until a newline arrives, at which
-    /// point complete lines are extracted and parsed. Keyed by
-    /// `ObjectIdentifier(connection)`. All mutations happen on
-    /// `queue` (the listener's serial DispatchQueue), so no
-    /// additional synchronization is needed.
-    private var connectionBuffers: [ObjectIdentifier: Data] = [:]
-
-    /// Per-connection receive-callback counter. Reset to 0
-    /// after each complete line is parsed; > 1 at parse time
-    /// means the envelope was reassembled from multiple chunks
-    /// (logged as `Reassembled envelope ...` to confirm the
-    /// framing fix is doing its job).
-    private var connectionChunks: [ObjectIdentifier: Int] = [:]
+    fileprivate typealias Connection = UnixStreamServer.Connection
 
     /// Safety cap on per-connection buffer growth. The Crystal
     /// publisher always terminates with `\n`, so a buffer
@@ -79,7 +56,10 @@ final class SocketListener {
     }
 
     deinit {
-        stop()
+        // No hop onto `queue`, as in WatchSocketListener's deinit.
+        server?.tearDown()
+        try? FileManager.default.removeItem(atPath: socketPath)
+        releaseLock()
     }
 
     // MARK: - Lifecycle
@@ -88,7 +68,7 @@ final class SocketListener {
     ///
     /// 1. Acquires an exclusive flock on the companion .lock file
     /// 2. Removes any stale socket file
-    /// 3. Binds NWListener to the socket path
+    /// 3. Binds and listens on the socket path
     ///
     /// Returns false if another Galaxy.app instance owns the lock.
     @discardableResult
@@ -104,31 +84,22 @@ final class SocketListener {
         // Step 2: Remove stale socket file
         removeStaleSocket()
 
-        // Step 3: Create and start NWListener
-        let endpoint = NWEndpoint.unix(path: socketPath)
-        let params = NWParameters()
-        params.defaultProtocolStack.transportProtocol = NWProtocolTCP.Options()
-        params.requiredLocalEndpoint = endpoint
-
-        do {
-            listener = try NWListener(using: params)
-        } catch {
-            GalaxyLog.socket("Failed to create NWListener: \(error.localizedDescription)")
+        // Step 3: Bind and listen
+        let server = UnixStreamServer(path: socketPath, queue: queue, maxRead: 65536)
+        server.onData = { [weak self] connection, data in
+            self?.processReceivedData(data, on: connection)
+        }
+        server.onClose = { connection in
+            Self.reportUnconsumed(connection)
+        }
+        server.onFailure = { [weak self] in
+            self?.restartAfterFailure()
+        }
+        guard server.start() else {
+            releaseLock()
             return false
         }
-
-        listener?.stateUpdateHandler = { [weak self] state in
-            if case .failed(let error) = state {
-                GalaxyLog.socket("Listener entered failed state: \(error.localizedDescription)")
-                self?.restartAfterFailure()
-            }
-        }
-
-        listener?.newConnectionHandler = { [weak self] connection in
-            self?.handleNewConnection(connection)
-        }
-
-        listener?.start(queue: queue)
+        self.server = server
         GalaxyLog.socket("Listener started")
         return true
     }
@@ -136,14 +107,8 @@ final class SocketListener {
     /// Stop the listener and clean up resources.
     func stop() {
         GalaxyLog.socket("Listener stopping")
-        // Cancel all active connections
-        for connection in activeConnections {
-            connection.cancel()
-        }
-        activeConnections.removeAll()
-
-        listener?.cancel()
-        listener = nil
+        server?.stop()
+        server = nil
 
         // Remove socket file
         try? FileManager.default.removeItem(atPath: socketPath)
@@ -199,90 +164,38 @@ final class SocketListener {
 
     // MARK: - Connection Handling
 
-    private func handleNewConnection(_ connection: NWConnection) {
-        activeConnections.append(connection)
-        let key = ObjectIdentifier(connection)
-        connectionBuffers[key] = Data()
-        connectionChunks[key] = 0
-
-        connection.stateUpdateHandler = { [weak self, weak connection] state in
-            if case .cancelled = state {
-                if let conn = connection {
-                    self?.removeConnection(conn)
-                }
-            } else if case .failed = state {
-                if let conn = connection {
-                    self?.removeConnection(conn)
-                }
-                connection?.cancel()
-            }
-        }
-
-        connection.start(queue: queue)
-        receiveData(on: connection)
-    }
-
-    private func removeConnection(_ connection: NWConnection) {
-        activeConnections.removeAll { $0 === connection }
-        let key = ObjectIdentifier(connection)
-        // Surface unconsumed bytes at close. The publisher
-        // always terminates with `\n`, so partial data here
-        // means truncation (publisher crash mid-write, or
-        // kernel buffer drop). Loud signal that something
-        // upstream is misbehaving.
-        if let buffer = connectionBuffers[key], !buffer.isEmpty {
-            let preview = String(
-                data: buffer.prefix(200),
-                encoding: .utf8
-            ) ?? "<binary>"
-            GalaxyLog.socket(
-                "Connection closed with \(buffer.count)B"
-                + " unconsumed (no terminating newline)"
-                + " — preview: \(preview)"
-            )
-        }
-        connectionBuffers.removeValue(forKey: key)
-        connectionChunks.removeValue(forKey: key)
-    }
-
-    /// Read data from a connection, accumulating until a complete newline-delimited
-    /// JSON line is received. Crystal's publisher writes one JSON line + newline
-    /// per connection, then closes.
-    private func receiveData(on connection: NWConnection) {
-        connection.receive(
-            minimumIncompleteLength: 1,
-            maximumLength: 65536
-        ) { [weak self] data, _, isComplete, error in
-            if let data = data, !data.isEmpty {
-                self?.processReceivedData(data, on: connection)
-            }
-
-            if isComplete || error != nil {
-                connection.cancel()
-            } else {
-                // More data may follow — keep reading
-                self?.receiveData(on: connection)
-            }
-        }
+    /// Surface unconsumed bytes at close. The publisher
+    /// always terminates with `\n`, so partial data here
+    /// means truncation (publisher crash mid-write, or
+    /// kernel buffer drop).
+    private static func reportUnconsumed(_ connection: Connection) {
+        let buffer = connection.buffer
+        guard !buffer.isEmpty else { return }
+        let preview = String(
+            data: buffer.prefix(200),
+            encoding: .utf8
+        ) ?? "<binary>"
+        GalaxyLog.socket(
+            "Connection closed with \(buffer.count)B"
+            + " unconsumed (no terminating newline)"
+            + " — preview: \(preview)"
+        )
     }
 
     /// Parse received data as newline-delimited JSON and decode
-    /// event envelopes. Buffers per-connection because a single
-    /// envelope can arrive across multiple `connection.receive`
-    /// callbacks when its serialized size exceeds the kernel's
-    /// per-callback chunk boundary. Bytes accumulate in the
-    /// connection's slot in `connectionBuffers` until a newline
-    /// terminator arrives; complete lines are then parsed. Any
-    /// trailing partial line stays in the buffer for the next
-    /// callback.
+    /// event envelopes. A single envelope can arrive across
+    /// several reads — `timeline.turn:completed` carries whole
+    /// turns, 25 KB and more — so bytes accumulate in the
+    /// connection's buffer until a newline arrives; any
+    /// trailing partial line waits for the next read.
     private func processReceivedData(
         _ data: Data,
-        on connection: NWConnection
+        on connection: Connection
     ) {
-        let key = ObjectIdentifier(connection)
-        var buffer = connectionBuffers[key] ?? Data()
+        var buffer = connection.buffer
+        connection.buffer = Data()
         buffer.append(data)
-        connectionChunks[key, default: 0] += 1
+        connection.chunks += 1
 
         // Sanity cap — drop runaway buffers rather than grow
         // unbounded. Publisher always terminates with `\n`, so
@@ -293,8 +206,7 @@ final class SocketListener {
                 + " \(Self.maxBufferBytes)B without newline"
                 + " — dropping (\(buffer.count)B accumulated)"
             )
-            connectionBuffers[key] = Data()
-            connectionChunks[key] = 0
+            connection.chunks = 0
             return
         }
 
@@ -320,7 +232,7 @@ final class SocketListener {
                   let jsonData = trimmed.data(using: .utf8)
             else { continue }
 
-            let chunks = connectionChunks[key] ?? 1
+            let chunks = connection.chunks
 
             do {
                 let envelope = try JSONDecoder().decode(
@@ -349,8 +261,9 @@ final class SocketListener {
                     RequestTraceBook.shared.add(trace)
                     sendReply(reply, on: connection, trace: trace)
                 } else if onDeferredRequest?(envelope, trace, { [weak self] reply in
-                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
+                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace, settles: true) }
                 }) ?? false {
+                    connection.repliesOwed += 1
                     RequestTraceBook.shared.add(trace)
                 } else {
                     DispatchQueue.main.async { [weak self] in
@@ -372,25 +285,31 @@ final class SocketListener {
             // a subsequent line on the same connection starts
             // fresh. (Publisher writes one envelope per
             // connection in practice, but be defensive.)
-            connectionChunks[key] = 0
+            connection.chunks = 0
         }
 
-        // Retain any trailing partial line for the next callback.
+        // Retain any trailing partial line for the next read.
         if cursor < buffer.endIndex {
-            connectionBuffers[key] = Data(buffer[cursor...])
-        } else {
-            connectionBuffers[key] = Data()
+            connection.buffer = Data(buffer[cursor...])
         }
     }
 
     /// Newline-framed so the CLI's line reader gets a whole record; the
-    /// connection closes when the client does.
-    private func sendReply(_ data: Data, on connection: NWConnection, trace: RequestTrace) {
+    /// connection closes when the client does. `settles` marks the reply a
+    /// deferred or acknowledged request owed.
+    private func sendReply(
+        _ data: Data, on connection: Connection, trace: RequestTrace, settles: Bool = false
+    ) {
+        guard let server else {
+            GalaxyLog.request(trace.finish(clientGone: true))
+            return
+        }
         var framed = data
         framed.append(0x0A)
-        connection.send(content: framed, completion: .contentProcessed { error in
-            GalaxyLog.request(trace.finish(clientGone: error != nil))
-        })
+        server.send(framed, on: connection) { ok in
+            GalaxyLog.request(trace.finish(clientGone: !ok))
+        }
+        if settles { server.settle(connection) }
     }
 
     /// Runs `answer` on this listener's queue, behind whatever it is doing:
@@ -406,9 +325,9 @@ final class SocketListener {
         // Small delay before restart attempt
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { return }
-            self.listener?.cancel()
-            self.listener = nil
-            self.removeStaleSocket()
+            self.server?.tearDown()
+            self.server = nil
+            self.releaseLock()
             self.start()
         }
     }
@@ -420,7 +339,7 @@ extension SocketListener {
     /// A request from a client that sends it again until Galaxy says it took
     /// it. Always answered on this connection.
     fileprivate func admitAcknowledged(
-        _ envelope: EventEnvelope, trace: RequestTrace, on connection: NWConnection
+        _ envelope: EventEnvelope, trace: RequestTrace, on connection: Connection
     ) {
         let label = "\(envelope.event) request \(envelope.requestId ?? "-")"
         let readAt = RequestAdmission.nowMs()
@@ -431,33 +350,35 @@ extension SocketListener {
             sendReply(RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace)
             return
         }
-        connection.send(
-            content: RequestAdmission.ackLine,
-            completion: .contentProcessed { [weak self] error in
-                guard let self else { return }
-                let writtenAt = RequestAdmission.nowMs()
-                if error == nil { trace.markAck() }
-                guard error == nil,
-                    RequestAdmission.mayRun(acceptByMs: envelope.acceptByMs, ackWrittenAtMs: writtenAt)
-                else {
-                    GalaxyLog.socket(
-                        "refused \(label) unrun: its acknowledgement "
-                            + (error == nil ? "went out \(writtenAt - readAt) ms after reading it" : "failed"))
-                    trace.markExpired()
-                    self.sendReply(
-                        RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace)
-                    return
-                }
-                if let reply = self.onRequest?(envelope, trace) {
-                    self.sendReply(reply, on: connection, trace: trace)
-                    return
-                }
-                let deferred = self.onDeferredRequest?(envelope, trace) { [weak self] reply in
-                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
-                } ?? false
-                guard !deferred else { return }
+        guard let server else { return }
+        connection.repliesOwed += 1
+        server.send(RequestAdmission.ackLine, on: connection) { [weak self] ok in
+            guard let self else { return }
+            let writtenAt = RequestAdmission.nowMs()
+            if ok { trace.markAck() }
+            guard ok,
+                RequestAdmission.mayRun(acceptByMs: envelope.acceptByMs, ackWrittenAtMs: writtenAt)
+            else {
+                GalaxyLog.socket(
+                    "refused \(label) unrun: its acknowledgement "
+                        + (ok ? "went out \(writtenAt - readAt) ms after reading it" : "failed"))
+                trace.markExpired()
                 self.sendReply(
-                    RequestAdmission.unknownReply(event: envelope.event), on: connection, trace: trace)
-            })
+                    RequestAdmission.expiredReply(event: envelope.event), on: connection, trace: trace,
+                    settles: true)
+                return
+            }
+            if let reply = self.onRequest?(envelope, trace) {
+                self.sendReply(reply, on: connection, trace: trace, settles: true)
+                return
+            }
+            let deferred = self.onDeferredRequest?(envelope, trace) { [weak self] reply in
+                self?.queue.async { self?.sendReply(reply, on: connection, trace: trace, settles: true) }
+            } ?? false
+            guard !deferred else { return }
+            self.sendReply(
+                RequestAdmission.unknownReply(event: envelope.event), on: connection, trace: trace,
+                settles: true)
+        }
     }
 }

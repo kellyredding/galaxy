@@ -55,14 +55,49 @@ final class Seen: @unchecked Sendable {
     }
 }
 
-/// One client connection: writes a line, then reads reply lines, each with
-/// the seconds since the write.
-func exchange(
-    _ path: String, _ line: String, replies wanted: Int, timeout: TimeInterval = 6
-) -> [(text: String, after: TimeInterval)] {
+/// Which envelopes the listener read, by `ref`, and how many times each.
+final class Reads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private var pads: [String: Int] = [:]
+
+    func note(_ envelope: EventEnvelope) {
+        guard let ref = envelope.ref else { return }
+        lock.lock(); defer { lock.unlock() }
+        counts[ref, default: 0] += 1
+        if let pad = envelope.detailData?["pad"]?.value as? String { pads[ref] = pad.count }
+    }
+
+    func distinct(_ prefix: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return counts.keys.filter { $0.hasPrefix(prefix) }.count
+    }
+
+    func times(_ ref: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return counts[ref] ?? 0
+    }
+
+    func pad(_ ref: String) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return pads[ref]
+    }
+}
+
+func waitFor(_ seconds: TimeInterval, _ done: () -> Bool) -> Bool {
+    let deadline = StallClock.now() + seconds
+    while !done() {
+        guard StallClock.now() < deadline else { return false }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    return true
+}
+
+func connectUnix(_ path: String) -> Int32? {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { return [] }
-    defer { close(fd) }
+    guard fd >= 0 else { return nil }
+    var on: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
     let bytes = Array(path.utf8)
@@ -74,7 +109,62 @@ func exchange(
             connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
     }
-    guard connected == 0 else { return [] }
+    guard connected == 0 else {
+        close(fd)
+        return nil
+    }
+    return fd
+}
+
+func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
+    var offset = 0
+    while offset < bytes.count {
+        let written = bytes[offset...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        guard written > 0 else { return false }
+        offset += written
+    }
+    return true
+}
+
+/// How a hook publisher leaves after writing its line: at once; after
+/// polling 100 ms for a reply, as publishers did before they half-closed; or
+/// half-closing and waiting up to 3 s for Galaxy's close.
+enum HangUp { case atOnce, afterPoll, afterGalaxyCloses }
+
+/// False when the line wasn't written, or Galaxy's close never came.
+@discardableResult
+func publish(_ path: String, _ line: String, _ hangUp: HangUp) -> Bool {
+    guard let fd = connectUnix(path) else { return false }
+    defer { close(fd) }
+    guard writeAll(fd, Array((line + "\n").utf8)) else { return false }
+    var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    switch hangUp {
+    case .atOnce:
+        return true
+    case .afterPoll:
+        _ = poll(&poller, 1, 100)
+        return true
+    case .afterGalaxyCloses:
+        shutdown(fd, SHUT_WR)
+        let deadline = StallClock.now() + 3
+        var byte: UInt8 = 0
+        while StallClock.now() < deadline {
+            guard poll(&poller, 1, 100) >= 0 else { return false }
+            guard poller.revents != 0 else { continue }
+            let count = read(fd, &byte, 1)
+            if count <= 0 { return count == 0 }
+        }
+        return false
+    }
+}
+
+/// One client connection: writes a line, then reads reply lines, each with
+/// the seconds since the write.
+func exchange(
+    _ path: String, _ line: String, replies wanted: Int, timeout: TimeInterval = 6
+) -> [(text: String, after: TimeInterval)] {
+    guard let fd = connectUnix(path) else { return [] }
+    defer { close(fd) }
 
     let start = StallClock.now()
     let payload = Array((line + "\n").utf8)
@@ -100,11 +190,14 @@ func exchange(
     return replies
 }
 
-func envelope(_ event: String, detail: [String: Any] = [:], acked: Bool = false) -> String {
+func envelope(
+    _ event: String, detail: [String: Any] = [:], acked: Bool = false, ref: String? = nil
+) -> String {
     var object: [String: Any] = [
         "v": 1, "event": event, "ledger_session_id": 7, "session_identifiers": ["smoke"], "ts": 0,
         "detail_data": detail,
     ]
+    if let ref { object["ref"] = ref }
     if acked {
         object["ack"] = true
         object["accept_by_ms"] = RequestAdmission.nowMs() + 5000
@@ -128,6 +221,21 @@ func pumpMain(until done: () -> Bool, for seconds: TimeInterval) {
         _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
     }
     keepAlive.invalidate()
+}
+
+// `RequestSmoke --listen <path>`: a bare listener that prints "listening",
+// then "read <ref>" for each envelope it reads, until terminated. The SIGSTOP
+// check runs it as a child; a load run can too.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--listen" {
+    GalaxyLog.sink = { _ in }
+    let bare = SocketListener(socketPath: CommandLine.arguments[2])
+    bare.onRequest = { envelope, _ in
+        FileHandle.standardOutput.write(Data("read \(envelope.ref ?? "-")\n".utf8))
+        return nil
+    }
+    guard bare.start() else { exit(2) }
+    FileHandle.standardOutput.write(Data("listening\n".utf8))
+    dispatchMain()
 }
 
 let blockFor: TimeInterval = 3
@@ -165,9 +273,11 @@ let socketPath = "/tmp/galaxy-request-smoke-\(getpid()).sock"
 let listener = SocketListener(socketPath: socketPath)
 wire(listener)
 let seen = Seen()
+let reads = Reads()
 let routed = listener.onRequest
 listener.onRequest = { envelope, trace in
     seen.note(envelope.event)
+    reads.note(envelope)
     return routed?(envelope, trace)
 }
 
@@ -205,9 +315,8 @@ DispatchQueue.global().async(group: group) {
 DispatchQueue.global().async(group: group) {
     Thread.sleep(forTimeInterval: 0.05)
     results.hookWrittenAt = StallClock.now()
-    // Held open half a second: here, a client that wrote and hung up at once
-    // was never read, main blocked or not. Why is not known.
-    _ = exchange(socketPath, envelope("timeline.turn:started"), replies: 1, timeout: 0.5)
+    // Hangs up at once, as hooks do: see the OBSERVED note in UnixStreamServer.
+    _ = exchange(socketPath, envelope("timeline.turn:started"), replies: 0)
 }
 DispatchQueue.global().async(group: group) {
     results.acked = exchange(
@@ -271,6 +380,119 @@ check("only the files request is named as waiting on the blocked main thread") {
     let waited = RequestTraceBook.shared.events(waitingFrom: blockStart + 0.5, to: blockEnd)
     print("      waited: \(waited)")
     return waited == ["file_set.list"]
+}
+
+// MARK: - Hook events from clients that hang up early
+
+func hook(_ ref: String, pad: Int = 0) -> String {
+    envelope(
+        "timeline.turn:started", detail: pad > 0 ? ["pad": String(repeating: "x", count: pad)] : [:],
+        ref: ref)
+}
+
+/// Runs each client on its own thread and waits for all of them.
+func together(_ clients: [() -> Void]) {
+    let all = DispatchGroup()
+    for client in clients { DispatchQueue.global().async(group: all, execute: client) }
+    all.wait()
+}
+
+check("20 clients that write and hang up at once are all read") {
+    together((0..<20).map { index in { publish(socketPath, hook("free-\(index)"), .atOnce) } })
+    _ = waitFor(2) { reads.distinct("free-") == 20 }
+    print("      read \(reads.distinct("free-"))/20")
+    return reads.distinct("free-") == 20
+}
+
+check("a 25 KB envelope written and hung up on at once is read whole, once") {
+    publish(socketPath, hook("big-free", pad: 25_000), .atOnce)
+    _ = waitFor(2) { reads.times("big-free") > 0 }
+    Thread.sleep(forTimeInterval: 0.2)
+    print("      read \(reads.times("big-free")) time(s), pad \(reads.pad("big-free") ?? 0)")
+    return reads.times("big-free") == 1 && reads.pad("big-free") == 25_000
+}
+
+check("21 clients are read while the listener's queue is blocked 1.2 s") {
+    listener.probe { Thread.sleep(forTimeInterval: 1.2) }
+    var halfClosed = false
+    together(
+        (0..<10).map { index in { publish(socketPath, hook("blocked-close-\(index)"), .atOnce) } }
+            + (0..<10).map { index in { publish(socketPath, hook("blocked-poll-\(index)"), .afterPoll) } }
+            + [{ halfClosed = publish(socketPath, hook("blocked-big", pad: 25_000), .afterGalaxyCloses) }])
+    _ = waitFor(3) { reads.distinct("blocked-") == 21 }
+    print("      read \(reads.distinct("blocked-"))/21; the 25 KB client saw Galaxy close: \(halfClosed)")
+    return reads.distinct("blocked-") == 21 && reads.pad("blocked-big") == 25_000 && halfClosed
+}
+
+/// A `--listen` child of this binary, its output gathered line by line.
+final class Child: @unchecked Sendable {
+    let process = Process()
+    let output = Lines()
+    private var pending = Data()
+
+    init?(listeningOn path: String) {
+        guard let executable = Bundle.main.executableURL else { return nil }
+        process.executableURL = executable
+        process.arguments = ["--listen", path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            self?.take(handle.availableData)
+        }
+        do { try process.run() } catch { return nil }
+    }
+
+    private func take(_ data: Data) {
+        pending.append(data)
+        while let newline = pending.firstIndex(of: 0x0A) {
+            output.add(String(decoding: pending[pending.startIndex..<newline], as: UTF8.self))
+            pending = Data(pending[pending.index(after: newline)...])
+        }
+    }
+
+    func reads(_ prefix: String) -> Int {
+        Set(output.all.filter { $0.hasPrefix("read \(prefix)") }).count
+    }
+
+    func end() {
+        kill(process.processIdentifier, SIGCONT)
+        process.terminate()
+        process.waitUntilExit()
+    }
+}
+
+check("10 clients that hang up at once are read after the listener's process resumes") {
+    guard let child = Child(listeningOn: socketPath + ".child") else { return false }
+    defer { child.end() }
+    guard waitFor(3, { child.output.all.contains("listening") }) else { return false }
+    Thread.sleep(forTimeInterval: 0.2)
+    kill(child.process.processIdentifier, SIGSTOP)
+    together((0..<10).map { index in { publish(socketPath + ".child", hook("stopped-\(index)"), .atOnce) } })
+    Thread.sleep(forTimeInterval: 1)
+    kill(child.process.processIdentifier, SIGCONT)
+    _ = waitFor(2) { child.reads("stopped-") == 10 }
+    print("      read \(child.reads("stopped-"))/10")
+    return child.reads("stopped-") == 10
+}
+
+check("a burst of 50 clients that hang up at once is read while four `yes` load the CPU") {
+    let load: [Process] = (0..<4).compactMap { _ in
+        let yes = Process()
+        yes.executableURL = URL(fileURLWithPath: "/usr/bin/yes")
+        yes.standardOutput = FileHandle.nullDevice
+        return (try? yes.run()) == nil ? nil : yes
+    }
+    defer {
+        for yes in load {
+            yes.terminate()
+            yes.waitUntilExit()
+        }
+    }
+    let start = StallClock.now()
+    together((0..<50).map { index in { publish(socketPath, hook("burst-\(index)"), .atOnce) } })
+    _ = waitFor(5) { reads.distinct("burst-") == 50 }
+    print("      read \(reads.distinct("burst-"))/50 in \(StallPolicy.seconds(StallClock.now() - start))")
+    return load.count == 4 && reads.distinct("burst-") == 50
 }
 
 listener.stop()

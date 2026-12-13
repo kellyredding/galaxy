@@ -272,6 +272,7 @@ targets:
     platform: macOS
     sources:
       - GalaxyApp/Models/SocketListener.swift
+      - GalaxyApp/Models/UnixStreamServer.swift
       - GalaxyApp/Models/EventEnvelope.swift
       - GalaxyApp/Models/Stall/StallPolicy.swift
       - GalaxyApp/Models/Stall/StallWatchdog.swift
