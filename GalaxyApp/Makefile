@@ -1,4 +1,4 @@
-.PHONY: generate build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-release canary sweep lint-log test-scripts metal-toolchain check
+.PHONY: generate own-build build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-release canary sweep lint-log test-scripts metal-toolchain check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -32,6 +32,16 @@ endef
 generate:
 	xcodegen generate
 
+# xcodebuild trusts the absolute paths a derived-data folder recorded, so one
+# carried over from another checkout (a copy, a clone) is built and cleaned as
+# that checkout's: its files are rewritten and removed there, not here. The
+# folder keeps the checkout it belongs to; any other, or none, starts over.
+own-build:
+	@[ "$$(cat $(DERIVED_DATA)/.checkout 2>/dev/null)" = "$(CURDIR)" ] || { \
+	  rm -rf $(DERIVED_DATA); \
+	  mkdir -p $(DERIVED_DATA); \
+	  echo "$(CURDIR)" >$(DERIVED_DATA)/.checkout; }
+
 # Syntax-check the JavaScript that ships inside the app — standalone
 # Resources/*.js plus JS embedded in Swift """ literals marked with a
 # `// js-validate` comment. xcodebuild treats embedded JS as opaque
@@ -48,17 +58,17 @@ metal-toolchain:
 	  echo "  xcodebuild -downloadComponent MetalToolchain" >&2; \
 	  exit 1; }
 
-build: metal-toolchain generate validate-js
+build: own-build metal-toolchain generate validate-js
 	$(call build_app,Debug)
 
 # Releases run on Apple Silicon and Intel; development builds stay native.
-release: metal-toolchain generate validate-js
+release: own-build metal-toolchain generate validate-js
 	$(call build_app,Release,ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
 
 # Sandboxed smoke checks: build every standalone tool in one xcodebuild run
 # (the Smoke scheme), then run them side by side. No app launch — each runs as
 # its own process. The smoke-* targets below build and run one alone.
-smoke: generate
+smoke: own-build generate
 	xcodebuild -scheme Smoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	scripts/run-smokes.sh $(DERIVED_DATA)/Build/Products/Debug $(SMOKE_TARGETS)
 
@@ -66,7 +76,7 @@ smoke: generate
 # searches run through the real matcher and the real glyph table, which is why
 # the run step needs DYLD_FRAMEWORK_PATH — the same reason assist-ant's
 # ItemsSmoke does.
-smoke-keystrokes: generate
+smoke-keystrokes: own-build generate
 	xcodebuild -scheme KeystrokeSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/KeystrokeSmoke
@@ -74,38 +84,38 @@ smoke-keystrokes: generate
 # The sortable lists' ordering, selection and timestamp policy. Foundation
 # only, so unlike the keystroke catalog this links nothing and needs no
 # framework path to run.
-smoke-lists: generate
+smoke-lists: own-build generate
 	xcodebuild -scheme ListSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/ListSmoke
 
 # The sessions panel's preference-versus-condition rule. Foundation only, so
 # like the lists this links nothing and needs no framework path to run.
-smoke-sessions-panel: generate
+smoke-sessions-panel: own-build generate
 	xcodebuild -scheme SessionsPanelSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/SessionsPanelSmoke
 
 # How a turn's two events become one pair, and what a truncated record
 # becomes. Foundation only, so like the lists this links nothing and needs no
 # framework path to run.
-smoke-turn-history: generate
+smoke-turn-history: own-build generate
 	xcodebuild -scheme TurnHistorySmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/TurnHistorySmoke
 
 # Driven sessions' lock state, token and launch arguments. Foundation and
 # Security only, so like the lists this needs no framework path to run.
-smoke-driven: generate
+smoke-driven: own-build generate
 	xcodebuild -scheme LockSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/LockSmoke
 
 # The sidebar's rules for programs: moves, markers, refusals and events.
 # Foundation and CryptoKit only, so it needs no framework path to run.
-smoke-sidebar: generate
+smoke-sidebar: own-build generate
 	xcodebuild -scheme SidebarSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/SidebarSmoke
 
 # Which views take the first click on a window that isn't key. Links Galactic
 # for its web views, so like the keystrokes it needs the framework path.
-smoke-mouse: generate
+smoke-mouse: own-build generate
 	xcodebuild -scheme MouseSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/MouseSmoke
@@ -122,7 +132,7 @@ SMOKE_RELEASE_PRODUCTS = $(SMOKE_RELEASE_DATA)/Build/Products/Release
 
 # The canary compiles with swiftc into a folder of its own, so it runs while
 # xcodebuild builds; its report prints once both are done.
-smoke-release: sweep generate
+smoke-release: own-build sweep generate
 	@mkdir -p $(DERIVED_DATA)/canary
 	scripts/canary.sh $(DERIVED_DATA)/canary >$(DERIVED_DATA)/canary/report.log 2>&1 & canary=$$!; \
 	status=0; \
@@ -152,8 +162,10 @@ lint-log:
 	scripts/lint-log.sh
 
 # What the log lint, the Metal toolchain check and the sweep's ast-grep check
-# refuse and let through, and what the canary calls affected, fixed or broken.
+# refuse and let through, which build folders a checkout keeps, and what the
+# canary calls affected, fixed or broken.
 test-scripts:
+	scripts/test-own-build.sh
 	scripts/test-lint-log.sh
 	scripts/test-metal-toolchain.sh
 	scripts/test-sweep.sh
@@ -168,6 +180,6 @@ test-scripts:
 # gates it restates from MainMenu, which nothing outside this repo can see.
 check: test-scripts lint-log sweep build smoke
 
-clean:
+clean: own-build
 	xcodebuild -scheme GalaxyApp -derivedDataPath $(DERIVED_DATA) clean
 	rm -rf $(DERIVED_DATA)
