@@ -163,6 +163,22 @@ check("the inline settings install the always-allow permission hook") {
             == "~/.claude/galaxy/bin/galaxy-ledger allow-permission"
 }
 
+check("the inline settings mark the session as driven") {
+    let data = DrivenLaunch.settingsJSON.data(using: .utf8)!
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let env = object?["env"] as? [String: Any]
+    return env?["GALAXY_DRIVEN"] as? String == "1"
+}
+
+check("the inline settings turn off the artifact and diff skills") {
+    let data = DrivenLaunch.settingsJSON.data(using: .utf8)!
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let overrides = object?["skillOverrides"] as? [String: Any]
+    return overrides?["galaxy:artifact"] as? String == "off"
+        && overrides?["galaxy:diff"] as? String == "off"
+        && overrides?.count == 2
+}
+
 // MARK: - Replies
 
 func decodedReply(_ reply: DrivenReply) throws -> [String: Any] {

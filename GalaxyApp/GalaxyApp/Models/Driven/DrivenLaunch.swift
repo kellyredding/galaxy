@@ -6,16 +6,26 @@ import Foundation
 ///
 /// Together they keep an unattended session from ever stopping for input: the
 /// question and plan tools are removed outright, and the hook answers any
-/// permission request that a mode change could still produce.
+/// permission request that a mode change could still produce. They also mark
+/// the session as driven and hide the artifact and snapshot skills from it.
 enum DrivenLaunch {
     static let disallowedTools = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
 
     static let permissionHookCommand =
         "~/.claude/galaxy/bin/galaxy-ledger allow-permission"
 
+    /// What every hook and tool of a driven session reads to know it is one.
+    static let drivenEnvironment = ["GALAXY_DRIVEN": "1"]
+
+    /// The artifact and snapshot skills are user-scope, so a per-session
+    /// override is the only way to hide them without touching other sessions.
+    static let hiddenSkills = ["galaxy:artifact", "galaxy:diff"]
+
     /// Inline, so the hook reaches only the session launched with it.
     static var settingsJSON: String {
         let settings: [String: Any] = [
+            "env": drivenEnvironment,
+            "skillOverrides": Dictionary(uniqueKeysWithValues: hiddenSkills.map { ($0, "off") }),
             "hooks": [
                 "PermissionRequest": [
                     [
