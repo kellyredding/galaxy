@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "./fake_galaxy"
 
 describe GalaxyTimeline::EventPublisher do
   describe ".build_envelope" do
@@ -100,17 +101,17 @@ describe GalaxyTimeline::EventPublisher do
   end
 
   describe ".send_to_socket" do
-    it "returns false for nonexistent socket path" do
+    it "is not written for nonexistent socket path" do
       result = GalaxyTimeline::EventPublisher
         .send_to_socket(
           envelope: %({"v":1,"event":"test"}),
           socket_path: "/tmp/galaxy-test-nonexistent" \
                        "-#{Random.rand(100000)}.sock",
         )
-      result.should be_false
+      result.should eq(GalaxyTimeline::EventPublisher::Delivery::NotWritten)
     end
 
-    it "returns false for a path that is not a socket" do
+    it "is not written for a path that is not a socket" do
       temp_file = "/tmp/galaxy-test-not-a-socket" \
                   "-#{Random.rand(100000)}"
       File.write(temp_file, "not a socket")
@@ -120,9 +121,68 @@ describe GalaxyTimeline::EventPublisher do
             envelope: %({"v":1,"event":"test"}),
             socket_path: temp_file,
           )
-        result.should be_false
+        result.should eq(GalaxyTimeline::EventPublisher::Delivery::NotWritten)
       ensure
         File.delete(temp_file) if File.exists?(temp_file)
+      end
+    end
+
+    it "is confirmed when Galaxy accepts the connection late" do
+      FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
+        result = nil
+        elapsed = Time.measure do
+          result = GalaxyTimeline::EventPublisher.send_to_socket(
+            %({"v":1,"event":"late"}), galaxy.path)
+        end
+
+        result.should eq(GalaxyTimeline::EventPublisher::Delivery::Confirmed)
+        JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("late")
+        elapsed.should be >= 450.milliseconds
+      end
+    end
+
+    it "delivers a 25 KB envelope whole to a Galaxy that reads it late" do
+      envelope = {v: 1, event: "big", pad: "x" * 25_000}.to_json
+      FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
+        GalaxyTimeline::EventPublisher.send_to_socket(envelope, galaxy.path)
+          .should eq(GalaxyTimeline::EventPublisher::Delivery::Confirmed)
+        galaxy.lines.receive.should eq(envelope)
+      end
+    end
+
+    it "is written but unconfirmed when Galaxy never reads or closes" do
+      FakeGalaxy.serve(stalled: true) do |galaxy|
+        result = nil
+        elapsed = Time.measure do
+          result = GalaxyTimeline::EventPublisher.send_to_socket(
+            %({"v":1,"event":"stalled"}), galaxy.path, 200.milliseconds)
+        end
+
+        result.should eq(GalaxyTimeline::EventPublisher::Delivery::WrittenUnconfirmed)
+        elapsed.should be >= 190.milliseconds
+        elapsed.should be < 400.milliseconds
+      end
+    end
+
+    it "is not written when an envelope too big for the socket buffer meets a stalled Galaxy" do
+      envelope = {v: 1, event: "big", pad: "x" * 1_000_000}.to_json
+      FakeGalaxy.serve(stalled: true) do |galaxy|
+        GalaxyTimeline::EventPublisher.send_to_socket(envelope, galaxy.path, 200.milliseconds)
+          .should eq(GalaxyTimeline::EventPublisher::Delivery::NotWritten)
+      end
+    end
+
+    it "is confirmed when Galaxy closes only after its own read sees the end" do
+      FakeGalaxy.serve(close_on_eof: true) do |galaxy|
+        result = nil
+        elapsed = Time.measure do
+          result = GalaxyTimeline::EventPublisher.send_to_socket(
+            %({"v":1,"event":"nw"}), galaxy.path)
+        end
+
+        result.should eq(GalaxyTimeline::EventPublisher::Delivery::Confirmed)
+        JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("nw")
+        elapsed.should be < 100.milliseconds
       end
     end
   end
@@ -150,7 +210,7 @@ describe GalaxyTimeline::EventPublisher do
             envelope: %({"v":1,"event":"timeline.turn:completed","ledger_session_id":42}),
             socket_path: socket_path,
           )
-        result.should be_true
+        result.should eq(GalaxyTimeline::EventPublisher::Delivery::Confirmed)
 
         line = received.receive
         parsed = JSON.parse(line)

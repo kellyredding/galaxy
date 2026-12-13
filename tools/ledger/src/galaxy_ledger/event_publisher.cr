@@ -18,8 +18,22 @@ module GalaxyLedger
     # Socket path for Galaxy.app listener
     SOCKET_PATH = GalaxyLedger::GALAXY_DIR / "galaxy.sock"
 
-    # Write timeout (100ms)
-    WRITE_TIMEOUT = 100.milliseconds
+    # How long one attempt may take to write the envelope and see Galaxy close.
+    SEND_DEADLINE = 2.seconds
+
+    # What became of one attempt to send an envelope.
+    enum Delivery
+      # Connect failed, or the envelope was not wholly written.
+      NotWritten
+      # Written, and Galaxy closed after reading it.
+      Confirmed
+      # Written whole, but Galaxy had not closed by the deadline.
+      WrittenUnconfirmed
+
+      def delivered? : Bool
+        !not_written?
+      end
+    end
 
     # Pauses between attempts in `publish_reliably`. Kept well under a second:
     # the callers are hooks the agent waits on, and the case that exhausts it,
@@ -69,7 +83,7 @@ module GalaxyLedger
     # rescued — ENOENT (no socket), ECONNREFUSED (app not listening),
     # EPIPE (broken connection), timeout, and any other IO error.
     #
-    # Returns true if the event was successfully written, false otherwise.
+    # Returns true if the envelope was written whole, false otherwise.
     # The return value is informational only — callers should never
     # branch on it.
     def self.publish(
@@ -86,16 +100,18 @@ module GalaxyLedger
         ref: ref,
       )
 
-      send_to_socket(envelope)
+      send_to_socket(envelope).delivered?
     rescue
       false
     end
 
-    # Publish a signal whose loss strands a session: retried, and recorded
-    # when every attempt fails.
+    # Publish a signal whose loss strands a session: retried while it could
+    # not be written, and recorded when it was not confirmed.
     #
     # For `session:ready`, which Galaxy waits on before sending anything into
-    # a session after a context reset. Never raises.
+    # a session after a context reset. A second copy of one Galaxy read late
+    # would mark the session ready again mid-clear, so a written envelope is
+    # never sent again. Never raises.
     def self.publish_reliably(
       ledger_session_id : Int64,
       event : String,
@@ -103,6 +119,7 @@ module GalaxyLedger
       socket_path : String = SOCKET_PATH.to_s,
       backoff : Array(Time::Span) = RETRY_BACKOFF,
       failure_log_path : String = FAILURE_LOG_PATH.to_s,
+      deadline : Time::Span = SEND_DEADLINE,
     ) : Bool
       envelope = build_envelope(
         event: event,
@@ -116,20 +133,25 @@ module GalaxyLedger
       return false unless File.exists?(socket_path)
 
       attempts = 1
-      return true if send_to_socket(envelope, socket_path)
+      outcome = send_to_socket(envelope, socket_path, deadline)
       backoff.each do |pause|
+        break unless outcome.not_written?
         sleep pause
         attempts += 1
-        return true if send_to_socket(envelope, socket_path)
+        outcome = send_to_socket(envelope, socket_path, deadline)
       end
 
-      record_failure(
-        failure_log_path,
-        "#{event}#{ref ? " ref=#{ref}" : ""} " \
-        "ledger_session_id=#{ledger_session_id} " \
-        "not delivered after #{attempts} attempts",
-      )
-      false
+      label = "#{event}#{ref ? " ref=#{ref}" : ""} ledger_session_id=#{ledger_session_id}"
+      case outcome
+      in .confirmed?
+        true
+      in .written_unconfirmed?
+        record_failure(failure_log_path, "#{label} written, unconfirmed on attempt #{attempts}")
+        true
+      in .not_written?
+        record_failure(failure_log_path, "#{label} not delivered after #{attempts} attempts")
+        false
+      end
     rescue
       false
     end
@@ -142,31 +164,39 @@ module GalaxyLedger
       # Recording the failure must not become a second one.
     end
 
-    # Low-level socket write. Connects, writes the JSON line, closes.
-    # Separated from publish for testability.
+    # Writes the envelope as one line, half-closes, and waits for Galaxy to
+    # close in turn, all within one deadline. Separated from publish for
+    # testability.
     def self.send_to_socket(
       envelope : String,
       socket_path : String = SOCKET_PATH.to_s,
-    ) : Bool
-      socket = UNIXSocket.new(socket_path)
+      deadline : Time::Span = SEND_DEADLINE,
+    ) : Delivery
+      started = Time.monotonic
+      socket = begin
+        UNIXSocket.new(socket_path)
+      rescue
+        return Delivery::NotWritten
+      end
+      written = false
       begin
         socket.sync = true
-        socket.write_timeout = WRITE_TIMEOUT
-        socket.puts(envelope)
-        # Read the server's close to ensure data was received before
-        # we close our end. This blocks until NWListener processes the
-        # data and closes the connection (isComplete=true), or until
-        # read_timeout. Prevents the FIN/RST race where close()
-        # destroys the socket before NWListener reads from it.
-        socket.read_timeout = WRITE_TIMEOUT
-        buf = Bytes.new(1)
-        socket.read(buf) rescue nil
-        true
+        socket.write_timeout = deadline
+        socket.write("#{envelope}\n".to_slice)
+        written = true
+        socket.close_write
+        buf = Bytes.new(64)
+        loop do
+          left = deadline - (Time.monotonic - started)
+          return Delivery::WrittenUnconfirmed unless left.positive?
+          socket.read_timeout = left
+          return Delivery::Confirmed if socket.read(buf) == 0
+        end
+      rescue
+        written ? Delivery::WrittenUnconfirmed : Delivery::NotWritten
       ensure
-        socket.close
+        socket.close rescue nil
       end
-    rescue
-      false
     end
   end
 end

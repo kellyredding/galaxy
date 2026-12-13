@@ -20,8 +20,22 @@ module GalaxyTimeline
     # Socket path for Galaxy.app listener
     SOCKET_PATH = GalaxyTimeline::GALAXY_DIR / "galaxy.sock"
 
-    # Write timeout (100ms)
-    WRITE_TIMEOUT = 100.milliseconds
+    # How long one attempt may take to write the envelope and see Galaxy close.
+    SEND_DEADLINE = 2.seconds
+
+    # What became of one attempt to send an envelope.
+    enum Delivery
+      # Connect failed, or the envelope was not wholly written.
+      NotWritten
+      # Written, and Galaxy closed after reading it.
+      Confirmed
+      # Written whole, but Galaxy had not closed by the deadline.
+      WrittenUnconfirmed
+
+      def delivered? : Bool
+        !not_written?
+      end
+    end
 
     # Build a JSON envelope string for the given event.
     # Returns the JSON line (without trailing newline).
@@ -64,7 +78,7 @@ module GalaxyTimeline
     # rescued — ENOENT (no socket), ECONNREFUSED (app not listening),
     # EPIPE (broken connection), timeout, and any other IO error.
     #
-    # Returns true if the event was successfully written, false otherwise.
+    # Returns true if the envelope was written whole, false otherwise.
     # The return value is informational only — callers should never
     # branch on it.
     def self.publish(
@@ -83,36 +97,44 @@ module GalaxyTimeline
         detail_data: detail_data,
       )
 
-      send_to_socket(envelope)
+      send_to_socket(envelope).delivered?
     rescue
       false
     end
 
-    # Low-level socket write. Connects, writes the JSON line, closes.
-    # Separated from publish for testability.
+    # Writes the envelope as one line, half-closes, and waits for Galaxy to
+    # close in turn, all within one deadline. Separated from publish for
+    # testability.
     def self.send_to_socket(
       envelope : String,
       socket_path : String = SOCKET_PATH.to_s,
-    ) : Bool
-      socket = UNIXSocket.new(socket_path)
+      deadline : Time::Span = SEND_DEADLINE,
+    ) : Delivery
+      started = Time.monotonic
+      socket = begin
+        UNIXSocket.new(socket_path)
+      rescue
+        return Delivery::NotWritten
+      end
+      written = false
       begin
         socket.sync = true
-        socket.write_timeout = WRITE_TIMEOUT
-        socket.puts(envelope)
-        # Read the server's close to ensure data was received before
-        # we close our end. This blocks until NWListener processes the
-        # data and closes the connection (isComplete=true), or until
-        # read_timeout. Prevents the FIN/RST race where close()
-        # destroys the socket before NWListener reads from it.
-        socket.read_timeout = WRITE_TIMEOUT
-        buf = Bytes.new(1)
-        socket.read(buf) rescue nil
-        true
+        socket.write_timeout = deadline
+        socket.write("#{envelope}\n".to_slice)
+        written = true
+        socket.close_write
+        buf = Bytes.new(64)
+        loop do
+          left = deadline - (Time.monotonic - started)
+          return Delivery::WrittenUnconfirmed unless left.positive?
+          socket.read_timeout = left
+          return Delivery::Confirmed if socket.read(buf) == 0
+        end
+      rescue
+        written ? Delivery::WrittenUnconfirmed : Delivery::NotWritten
       ensure
-        socket.close
+        socket.close rescue nil
       end
-    rescue
-      false
     end
 
     # Resolve session identifiers by delegating to the galaxy-ledger CLI.

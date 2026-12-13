@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "./fake_galaxy"
 
 describe GalaxyLedger::EventPublisher do
   describe ".build_envelope" do
@@ -148,39 +149,92 @@ describe GalaxyLedger::EventPublisher do
       end
     end
 
-    it "delivers on a retry once the app is listening again" do
+    it "sends again when the first connect is refused, and delivers on the second" do
       ledger_session_id = GalaxyLedger::Database.create_session("reliable-3")
       socket_path = "/tmp/galaxy-test-late-#{Random.rand(100000)}.sock"
       log_path = "/tmp/galaxy-test-failures-#{Random.rand(100000)}.log"
       UNIXServer.new(socket_path).close(delete: false)
       received = Channel(String).new(1)
+      accepted = 0
+      server = nil.as(UNIXServer?)
 
       spawn do
         sleep 10.milliseconds
         File.delete(socket_path)
-        server = UNIXServer.new(socket_path)
-        client = server.accept
-        received.send(client.gets || "")
-        client.close
-        server.close
+        listening = server = UNIXServer.new(socket_path)
+        while client = listening.accept?
+          accepted += 1
+          received.send(client.gets || "")
+          client.close
+        end
       end
 
       begin
-        GalaxyLedger::EventPublisher.publish_reliably(
-          ledger_session_id: ledger_session_id,
-          event: "session:ready",
-          ref: "clear",
-          socket_path: socket_path,
-          backoff: [50.milliseconds],
-          failure_log_path: log_path,
-        ).should be_true
+        elapsed = Time.measure do
+          GalaxyLedger::EventPublisher.publish_reliably(
+            ledger_session_id: ledger_session_id,
+            event: "session:ready",
+            ref: "clear",
+            socket_path: socket_path,
+            backoff: [50.milliseconds, 50.milliseconds],
+            failure_log_path: log_path,
+          ).should be_true
+        end
 
         parsed = JSON.parse(received.receive)
         parsed["event"].as_s.should eq("session:ready")
         parsed["ref"].as_s.should eq("clear")
+        sleep 150.milliseconds
+        accepted.should eq(1)
+        elapsed.should be >= 50.milliseconds
+        elapsed.should be < 100.milliseconds
         File.exists?(log_path).should be_false
       ensure
+        server.try(&.close)
         File.delete?(socket_path)
+      end
+    end
+
+    it "never sends again an envelope it wrote whole, though Galaxy never closed" do
+      ledger_session_id = GalaxyLedger::Database.create_session("reliable-5")
+      socket_path = "/tmp/galaxy-test-stalled-#{Random.rand(100000)}.sock"
+      log_path = "/tmp/galaxy-test-failures-#{Random.rand(100000)}.log"
+      server = UNIXServer.new(socket_path)
+      received = Channel(String).new(4)
+      held = [] of UNIXSocket
+
+      spawn do
+        while client = server.accept?
+          held << client
+          received.send(client.gets || "")
+        end
+      end
+
+      begin
+        elapsed = Time.measure do
+          GalaxyLedger::EventPublisher.publish_reliably(
+            ledger_session_id: ledger_session_id,
+            event: "session:ready",
+            ref: "clear",
+            socket_path: socket_path,
+            backoff: [10.milliseconds, 10.milliseconds, 10.milliseconds],
+            failure_log_path: log_path,
+            deadline: 200.milliseconds,
+          ).should be_true
+        end
+
+        JSON.parse(received.receive)["ref"].as_s.should eq("clear")
+        sleep 100.milliseconds
+        held.size.should eq(1)
+        elapsed.should be >= 190.milliseconds
+        elapsed.should be < 400.milliseconds
+        log = File.read(log_path)
+        log.should contain("session:ready ref=clear ledger_session_id=#{ledger_session_id}")
+        log.should contain("written, unconfirmed on attempt 1")
+      ensure
+        held.each(&.close)
+        server.close
+        File.delete?(log_path)
       end
     end
 
@@ -212,15 +266,15 @@ describe GalaxyLedger::EventPublisher do
   end
 
   describe ".send_to_socket" do
-    it "returns false for nonexistent socket path (ENOENT)" do
+    it "is not written for nonexistent socket path (ENOENT)" do
       result = GalaxyLedger::EventPublisher.send_to_socket(
         envelope: %({"v":1,"event":"test"}),
         socket_path: "/tmp/galaxy-test-nonexistent-#{Random.rand(100000)}.sock",
       )
-      result.should be_false
+      result.should eq(GalaxyLedger::EventPublisher::Delivery::NotWritten)
     end
 
-    it "returns false for a path that is not a socket" do
+    it "is not written for a path that is not a socket" do
       temp_file = "/tmp/galaxy-test-not-a-socket-#{Random.rand(100000)}"
       File.write(temp_file, "not a socket")
       begin
@@ -228,9 +282,68 @@ describe GalaxyLedger::EventPublisher do
           envelope: %({"v":1,"event":"test"}),
           socket_path: temp_file,
         )
-        result.should be_false
+        result.should eq(GalaxyLedger::EventPublisher::Delivery::NotWritten)
       ensure
         File.delete(temp_file) if File.exists?(temp_file)
+      end
+    end
+
+    it "is confirmed when Galaxy accepts the connection late" do
+      FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
+        result = nil
+        elapsed = Time.measure do
+          result = GalaxyLedger::EventPublisher.send_to_socket(
+            %({"v":1,"event":"late"}), galaxy.path)
+        end
+
+        result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
+        JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("late")
+        elapsed.should be >= 450.milliseconds
+      end
+    end
+
+    it "delivers a 25 KB envelope whole to a Galaxy that reads it late" do
+      envelope = {v: 1, event: "big", pad: "x" * 25_000}.to_json
+      FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
+        GalaxyLedger::EventPublisher.send_to_socket(envelope, galaxy.path)
+          .should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
+        galaxy.lines.receive.should eq(envelope)
+      end
+    end
+
+    it "is written but unconfirmed when Galaxy never reads or closes" do
+      FakeGalaxy.serve(stalled: true) do |galaxy|
+        result = nil
+        elapsed = Time.measure do
+          result = GalaxyLedger::EventPublisher.send_to_socket(
+            %({"v":1,"event":"stalled"}), galaxy.path, 200.milliseconds)
+        end
+
+        result.should eq(GalaxyLedger::EventPublisher::Delivery::WrittenUnconfirmed)
+        elapsed.should be >= 190.milliseconds
+        elapsed.should be < 400.milliseconds
+      end
+    end
+
+    it "is not written when an envelope too big for the socket buffer meets a stalled Galaxy" do
+      envelope = {v: 1, event: "big", pad: "x" * 1_000_000}.to_json
+      FakeGalaxy.serve(stalled: true) do |galaxy|
+        GalaxyLedger::EventPublisher.send_to_socket(envelope, galaxy.path, 200.milliseconds)
+          .should eq(GalaxyLedger::EventPublisher::Delivery::NotWritten)
+      end
+    end
+
+    it "is confirmed when Galaxy closes only after its own read sees the end" do
+      FakeGalaxy.serve(close_on_eof: true) do |galaxy|
+        result = nil
+        elapsed = Time.measure do
+          result = GalaxyLedger::EventPublisher.send_to_socket(
+            %({"v":1,"event":"nw"}), galaxy.path)
+        end
+
+        result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
+        JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("nw")
+        elapsed.should be < 100.milliseconds
       end
     end
   end
@@ -258,7 +371,7 @@ describe GalaxyLedger::EventPublisher do
           envelope: %({"v":1,"event":"session.metrics","ledger_session_id":42}),
           socket_path: socket_path,
         )
-        result.should be_true
+        result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
 
         # Read what the server received
         line = received.receive
@@ -304,7 +417,7 @@ describe GalaxyLedger::EventPublisher do
           envelope: envelope,
           socket_path: socket_path,
         )
-        result.should be_true
+        result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
 
         line = received.receive
         parsed = JSON.parse(line)
