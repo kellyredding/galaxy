@@ -126,6 +126,17 @@ enum GalaxyLog {
         write("[Galaxy/ledger] \(message)")
     }
 
+    /// `StallWatchdog`: the main thread or the socket queue blocked past a
+    /// second, or the whole process paused, and the sample each was given.
+    static func stall(_ message: String) {
+        write("[Galaxy/stall] \(message)")
+    }
+
+    /// Each agent request's wait to reach the main thread and to be answered.
+    static func request(_ message: String) {
+        write("[Galaxy/request] \(message)")
+    }
+
     /// Galactic's own diagnostics, under the tag it gives them.
     static func galactic(_ tag: String, _ message: String) {
         write("[Galaxy/galactic/\(tag)] \(message)")

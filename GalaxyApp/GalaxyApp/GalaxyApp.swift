@@ -9,6 +9,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainMenu: MainMenu?
     private var cancellables = Set<AnyCancellable>()
     private var eventCoordinator: EventCoordinator?
+    private var stallWatchdog: StallWatchdog?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Give the engine somewhere to log before anything it owns can run.
@@ -247,9 +248,32 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        let folder = StallWatchdog.folder
+        let watchdog = StallWatchdog(
+            folder: folder,
+            log: { GalaxyLog.stall($0) },
+            capturer: StallWatchdog.sampler(pid: ProcessInfo.processInfo.processIdentifier),
+            freeBytes: { StallWatchdog.freeBytes(near: folder) },
+            appState: { [weak self] in
+                MainActor.assumeIsolated {
+                    let window = self?.mainWindowController?.window
+                    let visible = window?.occlusionState.contains(.visible) ?? false
+                    return "app active=\(NSApp.isActive ? "yes" : "no"), "
+                        + "window visible=\(visible ? "yes" : "no")"
+                }
+            }
+        )
+        watchdog.start()
+        stallWatchdog = watchdog
+
         // Start the event system (socket listener + enrichment pipeline)
-        eventCoordinator = EventCoordinator(sessionManager: SessionManager.shared)
-        eventCoordinator?.start()
+        let coordinator = EventCoordinator(sessionManager: SessionManager.shared)
+        eventCoordinator = coordinator
+        coordinator.start()
+        watchdog.setSocketProbe { [weak coordinator] answer in
+            guard let coordinator else { return answer() }
+            coordinator.probeSocketQueue(answer)
+        }
 
         // Wire session close → event coordinator cache cleanup
         SessionManager.shared.onSessionClosed = { [weak self] sessionId in
@@ -380,6 +404,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ViewedFilesPersistence.shared.flushSync()
         FilesStatePersistence.shared.flushSync()
         eventCoordinator?.stop()
+        stallWatchdog?.stop()
         GalaxyLog.flush()
     }
 

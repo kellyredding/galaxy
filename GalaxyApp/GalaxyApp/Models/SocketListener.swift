@@ -33,14 +33,15 @@ final class SocketListener {
 
     /// Answers an envelope that expects a reply, on this listener's queue so
     /// the reply goes back on the same connection. Nil passes it to `onEvent`.
-    var onRequest: ((EventEnvelope) -> Data?)?
+    /// The trace is marked when the answer starts on the main thread.
+    var onRequest: ((EventEnvelope, RequestTrace) -> Data?)?
 
     /// Claims an envelope whose reply comes later, returning false for one it
     /// does not answer. For requests that wait on something slow, such as a
     /// process exiting: answered synchronously, they would hold this queue,
     /// and with it every hook event behind them. The reply closure may be
     /// called from any thread, once.
-    var onDeferredRequest: ((EventEnvelope, @escaping (Data) -> Void) -> Bool)?
+    var onDeferredRequest: ((EventEnvelope, RequestTrace, @escaping (Data) -> Void) -> Bool)?
 
     /// Track active connections for cleanup
     private var activeConnections: [NWConnection] = []
@@ -340,13 +341,15 @@ final class SocketListener {
                         + " chunks=\(chunks)"
                     )
                 }
-                let deferred = onDeferredRequest?(envelope) { [weak self] reply in
-                    self?.queue.async { self?.sendReply(reply, on: connection) }
+                let trace = RequestTrace(event: envelope.event)
+                let deferred = onDeferredRequest?(envelope, trace) { [weak self] reply in
+                    self?.queue.async { self?.sendReply(reply, on: connection, trace: trace) }
                 } ?? false
                 if deferred {
-                    // Answered later, on this connection.
-                } else if let reply = onRequest?(envelope) {
-                    sendReply(reply, on: connection)
+                    RequestTraceBook.shared.add(trace)
+                } else if let reply = onRequest?(envelope, trace) {
+                    RequestTraceBook.shared.add(trace)
+                    sendReply(reply, on: connection, trace: trace)
                 } else {
                     DispatchQueue.main.async { [weak self] in
                         self?.onEvent?(envelope)
@@ -380,10 +383,18 @@ final class SocketListener {
 
     /// Newline-framed so the CLI's line reader gets a whole record; the
     /// connection closes when the client does.
-    private func sendReply(_ data: Data, on connection: NWConnection) {
+    private func sendReply(_ data: Data, on connection: NWConnection, trace: RequestTrace) {
         var framed = data
         framed.append(0x0A)
-        connection.send(content: framed, completion: .contentProcessed { _ in })
+        connection.send(content: framed, completion: .contentProcessed { error in
+            GalaxyLog.request(trace.finish(clientGone: error != nil))
+        })
+    }
+
+    /// Runs `answer` on this listener's queue, behind whatever it is doing:
+    /// the stall watchdog's ping.
+    func probe(_ answer: @escaping () -> Void) {
+        queue.async(execute: answer)
     }
 
     // MARK: - Error Recovery

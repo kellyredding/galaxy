@@ -1,4 +1,4 @@
-.PHONY: generate own-build build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-release canary sweep lint-log test-scripts metal-toolchain check
+.PHONY: generate own-build build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-stall smoke-release canary sweep lint-log test-scripts metal-toolchain check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -8,7 +8,7 @@ DERIVED_DATA = build
 .NOTPARALLEL:
 
 # Every smoke tool, each also in project.yml's Smoke scheme.
-SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke
+SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke StallSmoke
 
 # Xcode registers every app it builds with Launch Services. The installed copy
 # in ~/Applications is the one that should receive galaxy:// links, so each
@@ -119,6 +119,13 @@ smoke-mouse: own-build generate
 	xcodebuild -scheme MouseSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/MouseSmoke
+
+# The stall watchdog's classifier, capture budget and request lines, and the
+# watchdog itself against queues it blocks. Foundation only, so it needs no
+# framework path to run.
+smoke-stall: own-build generate
+	xcodebuild -scheme StallSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	./$(DERIVED_DATA)/Build/Products/Debug/StallSmoke
 
 # Every smoke check again, built as the installed app is: Release, so -O and
 # whole-module, for this Mac's chip. Every install runs it (bin/package), not

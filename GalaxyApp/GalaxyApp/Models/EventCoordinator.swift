@@ -161,13 +161,14 @@ final class EventCoordinator {
         socketListener.onEvent = { [weak self] envelope in
             self?.handleEvent(envelope)
         }
-        socketListener.onRequest = { [weak self] envelope in
-            self?.handleRequest(envelope)
+        socketListener.onRequest = { [weak self] envelope, trace in
+            self?.handleRequest(envelope, trace: trace)
         }
-        socketListener.onDeferredRequest = { envelope, reply in
+        socketListener.onDeferredRequest = { envelope, trace, reply in
             guard DrivenReplyCoding.requests.contains(envelope.event) else { return false }
             let detail = envelope.detailData?.mapValues(\.value) ?? [:]
             Task { @MainActor in
+                trace.markMainStart()
                 let answer = await DrivenSessionService.shared.answer(
                     event: envelope.event, detail: detail)
                 reply(DrivenReplyCoding.encode(answer))
@@ -241,6 +242,11 @@ final class EventCoordinator {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.performStartupSync()
         }
+    }
+
+    /// Runs `answer` on the socket listener's queue, for the stall watchdog.
+    func probeSocketQueue(_ answer: @escaping () -> Void) {
+        socketListener.probe(answer)
     }
 
     /// Stop the event system. Call during applicationWillTerminate.
@@ -762,11 +768,12 @@ final class EventCoordinator {
     /// Answer an agent's file-set request, or nil for anything else. Asked on
     /// the listener's queue; matching and the Files surface are main-queue
     /// state, and the main queue never waits on the listener.
-    private func handleRequest(_ envelope: EventEnvelope) -> Data? {
+    private func handleRequest(_ envelope: EventEnvelope, trace: RequestTrace) -> Data? {
         guard GalaxyFilesModel.isAgentRequest(envelope.event) else {
             return nil
         }
         let answer = { () -> Data in
+            trace.markMainStart()
             let owner = self.appSessionId(for: envelope)?.uuidString
             return MainActor.assumeIsolated {
                 GalaxyFilesModel.shared.agentReply(
