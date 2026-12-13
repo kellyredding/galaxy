@@ -69,12 +69,50 @@ enum StallPolicy {
         let noun = events.count == 1 ? "request" : "requests"
         return "\(events.count) \(noun) waited: \(events.joined(separator: ", "))"
     }
+
+    /// CPU spent between two readings, against the time between them, and the
+    /// priorities at each. Main CPU near that time means main was working; near
+    /// zero while blocked means it was waiting or never scheduled.
+    static func cpuClause(from start: StallCPUReading, to end: StallCPUReading) -> String? {
+        var parts: [String] = []
+        if let before = start.mainCPU, let after = end.mainCPU {
+            parts.append("main CPU \(seconds(max(0, after - before))) of \(seconds(max(0, end.at - start.at)))")
+        }
+        if let before = start.processCPU, let after = end.processCPU {
+            parts.append("process CPU \(seconds(max(0, after - before)))")
+        }
+        if let main = priorities(start.mainPriority, end.mainPriority) { parts.append("main prio \(main)") }
+        if let watchdog = priorities(start.watchdogPriority, end.watchdogPriority) {
+            parts.append("watchdog prio \(watchdog)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    private static func priorities(_ start: Int32?, _ end: Int32?) -> String? {
+        switch (start, end) {
+        case let (start?, end?): return start == end ? "\(end)" : "\(start)→\(end)"
+        case let (start?, nil): return "\(start)"
+        case let (nil, end?): return "\(end)"
+        case (nil, nil): return nil
+        }
+    }
+}
+
+/// CPU time and scheduling priority at one moment, read on the watchdog
+/// thread. Nil for what couldn't be read.
+struct StallCPUReading {
+    let at: TimeInterval
+    let mainCPU: TimeInterval?
+    let mainPriority: Int32?
+    let watchdogPriority: Int32?
+    let processCPU: TimeInterval?
 }
 
 /// Folds the watchdog's late wake-ups into one line per pause episode, and
-/// allows such a line at most once per `spacing`.
+/// allows such a line at most once per `spacing`, unless the pause is long.
 struct StallPauseFold {
     static let spacing: TimeInterval = 60
+    static let logAtOnceFrom: TimeInterval = 2.0
 
     private struct Episode {
         var total: TimeInterval = 0
@@ -82,9 +120,15 @@ struct StallPauseFold {
         var worst: TimeInterval = 0
     }
 
+    private struct Folded {
+        var count = 0
+        var total: TimeInterval = 0
+        var worst: TimeInterval = 0
+    }
+
     private var episode: Episode?
     private var lastLoggedAt: TimeInterval?
-    private var folded = 0
+    private var folded = Folded()
 
     /// Call on every tick. The line comes back on the first on-time tick
     /// after an episode, when the spacing allows one.
@@ -99,19 +143,43 @@ struct StallPauseFold {
         }
         guard let ended = episode else { return nil }
         episode = nil
-        if let lastLoggedAt, now - lastLoggedAt < Self.spacing {
-            folded += 1
+        if let lastLoggedAt, now - lastLoggedAt < Self.spacing, ended.total < Self.logAtOnceFrom {
+            folded.count += 1
+            folded.total += ended.total
+            folded.worst = max(folded.worst, ended.worst)
             return nil
         }
         lastLoggedAt = now
-        let noun = ended.wakes == 1 ? "late tick" : "late ticks"
-        var line = "whole process paused \(StallPolicy.seconds(ended.total)) "
-            + "(\(ended.wakes) \(noun), worst \(StallPolicy.seconds(ended.worst)))"
-        if folded > 0 {
-            line += "; \(folded) earlier \(folded == 1 ? "pause" : "pauses") not logged"
-            folded = 0
+        return Self.line(ended) + takeFoldedClause()
+    }
+
+    /// What stopping would otherwise lose: an episode with no on-time tick
+    /// after it yet, and the pauses folded since the last line.
+    mutating func flush() -> String? {
+        if let open = episode {
+            episode = nil
+            return Self.line(open) + " until stop" + takeFoldedClause()
         }
+        guard folded.count > 0 else { return nil }
+        let noun = folded.count == 1 ? "pause" : "pauses"
+        let line = "whole process paused \(StallPolicy.seconds(folded.total)) in \(folded.count) \(noun) "
+            + "not logged till stop (worst \(StallPolicy.seconds(folded.worst)))"
+        folded = Folded()
         return line
+    }
+
+    private static func line(_ episode: Episode) -> String {
+        let noun = episode.wakes == 1 ? "late tick" : "late ticks"
+        return "whole process paused \(StallPolicy.seconds(episode.total)) "
+            + "(\(episode.wakes) \(noun), worst \(StallPolicy.seconds(episode.worst)))"
+    }
+
+    private mutating func takeFoldedClause() -> String {
+        guard folded.count > 0 else { return "" }
+        let noun = folded.count == 1 ? "pause" : "pauses"
+        let clause = "; \(folded.count) earlier \(noun) not logged, \(StallPolicy.seconds(folded.total)) in all"
+        folded = Folded()
+        return clause
     }
 }
 

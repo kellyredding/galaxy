@@ -86,6 +86,59 @@ final class RequestTraceBook: @unchecked Sendable {
     }
 }
 
+/// Reads threads' CPU time and priority by port, and the process's CPU time,
+/// without waiting on any thread.
+struct StallCPUReader {
+    /// From `pthread_mach_thread_np`, which lends libpthread's own port for
+    /// the thread's life and adds no send right (StallSmoke measures it), so
+    /// there is none to release. Zero when unknown.
+    var mainPort: mach_port_t = 0
+    var watchdogPort: mach_port_t = 0
+
+    func read(at time: TimeInterval) -> StallCPUReading {
+        let main = Self.thread(mainPort)
+        return StallCPUReading(
+            at: time, mainCPU: main.cpu, mainPriority: main.priority,
+            watchdogPriority: Self.thread(watchdogPort).priority, processCPU: Self.processCPU())
+    }
+
+    static func thread(_ port: mach_port_t) -> (cpu: TimeInterval?, priority: Int32?) {
+        guard port != 0 else { return (nil, nil) }
+        var basic = thread_basic_info_data_t()
+        var cpu: TimeInterval?
+        if info(port, THREAD_BASIC_INFO, into: &basic) {
+            cpu = seconds(basic.user_time) + seconds(basic.system_time)
+        }
+        var extended = thread_extended_info_data_t()
+        let priority = info(port, THREAD_EXTENDED_INFO, into: &extended) ? extended.pth_curpri : nil
+        return (cpu, priority)
+    }
+
+    static func processCPU() -> TimeInterval? {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return nil }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
+    private static func info<Info>(_ port: mach_port_t, _ flavor: Int32, into value: inout Info) -> Bool {
+        var count = mach_msg_type_number_t(MemoryLayout<Info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &value) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                thread_info(port, thread_flavor_t(flavor), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS
+    }
+
+    private static func seconds(_ time: time_value_t) -> TimeInterval {
+        TimeInterval(time.seconds) + TimeInterval(time.microseconds) / 1_000_000
+    }
+
+    private static func seconds(_ time: timeval) -> TimeInterval {
+        TimeInterval(time.tv_sec) + TimeInterval(time.tv_usec) / 1_000_000
+    }
+}
+
 /// Pings the main thread, the socket listener's queue and the global pool from
 /// a thread of its own, one ping each in flight. A queue that leaves its ping
 /// unanswered past a second is blocked; the watchdog's own tick waking a second
@@ -122,6 +175,7 @@ final class StallWatchdog: @unchecked Sendable {
 
     private struct Ping {
         let sentAt: TimeInterval
+        let cpu: StallCPUReading
         /// Time the whole process spent paused while this ping waited, which
         /// is no queue's fault.
         var paused: TimeInterval = 0
@@ -132,6 +186,7 @@ final class StallWatchdog: @unchecked Sendable {
     private struct Episode {
         let kind: Watched
         let startedAt: TimeInterval
+        let startCPU: StallCPUReading
         var worst: [Watched: TimeInterval]
         var worstLateness: TimeInterval = 0
         var sampleDecided = false
@@ -152,19 +207,27 @@ final class StallWatchdog: @unchecked Sendable {
     private let mainProbe: Probe
     private let poolProbe: Probe
     private let appState: (() -> String)?
+    private let clock: () -> TimeInterval
 
     private let lock = NSLock()
     private var socketProbe: Probe? // lock
     private var answered: [Watched: TimeInterval] = [:] // lock
+    private var latestAppState: String? // lock
     private var budget = StallCaptureBudget() // lock
+    private var pauseFold = StallPauseFold() // lock
     private var stopped = false // lock
     private var thread: Thread? // lock
+    private var mainPort: mach_port_t = 0 // lock
 
     private var pings: [Watched: Ping] = [:] // watchdog thread
     private var episodes: [Watched: Episode] = [:] // watchdog thread
-    private var pauseFold = StallPauseFold() // watchdog thread
+    private var cpu = StallCPUReader() // watchdog thread
+    private var lastCPU: StallCPUReading? // watchdog thread
+    private var pauseStartCPU: StallCPUReading? // watchdog thread
 
-    /// `appState` runs on the main thread when a stall ends.
+    /// `appState` runs on the main thread each time main answers its ping, so
+    /// a line is written when its stall is seen, not when main next frees up.
+    /// Requests are timed on `StallClock`; another `clock` is for tests.
     init(
         folder: URL,
         log: @escaping (String) -> Void,
@@ -173,7 +236,8 @@ final class StallWatchdog: @unchecked Sendable {
         requests: RequestTraceBook = .shared,
         mainProbe: @escaping Probe = { DispatchQueue.main.async(execute: $0) },
         poolProbe: @escaping Probe = { DispatchQueue.global(qos: .userInitiated).async(execute: $0) },
-        appState: (() -> String)? = nil
+        appState: (() -> String)? = nil,
+        clock: @escaping () -> TimeInterval = StallClock.now
     ) {
         self.folder = folder
         self.log = log
@@ -183,6 +247,7 @@ final class StallWatchdog: @unchecked Sendable {
         self.mainProbe = mainProbe
         self.poolProbe = poolProbe
         self.appState = appState
+        self.clock = clock
     }
 
     /// The socket listener starts after the watchdog; until this is set its
@@ -192,9 +257,11 @@ final class StallWatchdog: @unchecked Sendable {
         socketProbe = probe
     }
 
+    /// Call on the main thread, or the lines say nothing of main's CPU.
     func start() {
         lock.lock()
         guard thread == nil else { lock.unlock(); return }
+        if pthread_main_np() != 0 { mainPort = pthread_mach_thread_np(pthread_self()) }
         let thread = Thread { [self] in run() }
         thread.name = "galaxy.stall-watchdog"
         thread.qualityOfService = .userInteractive
@@ -203,9 +270,16 @@ final class StallWatchdog: @unchecked Sendable {
         thread.start()
     }
 
+    /// Logs on the caller's thread, before returning, any pause that would
+    /// otherwise go unlogged, since the app may exit right after.
     func stop() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         stopped = true
+        let pending = pauseFold.flush()
+        let state = latestAppState
+        lock.unlock()
+        guard let pending else { return }
+        log(([pending] + [state].compactMap { $0 } + loadClause()).joined(separator: "; "))
     }
 
     // MARK: - The real app's capture
@@ -246,28 +320,37 @@ final class StallWatchdog: @unchecked Sendable {
     }
 
     private func run() {
+        lock.lock()
+        cpu = StallCPUReader(mainPort: mainPort, watchdogPort: pthread_mach_thread_np(pthread_self()))
+        lock.unlock()
         StallCaptureBudget.prune(folder: folder)
-        var due = StallClock.now()
+        var due = clock()
         while !isStopped {
-            let now = StallClock.now()
+            let now = clock()
             tick(now: now, lateness: max(0, now - due))
             due = now + StallPolicy.tick
-            let wait = due - StallClock.now()
+            let wait = due - clock()
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         }
     }
 
     private func answer(_ kind: Watched) {
-        let time = StallClock.now()
+        let time = clock()
+        let state = kind == .main ? appState?() : nil
         lock.lock(); defer { lock.unlock() }
         answered[kind] = time
+        if let state { latestAppState = state }
     }
 
     private func tick(now: TimeInterval, lateness: TimeInterval) {
+        let reading = cpu.read(at: now)
+        defer { lastCPU = reading }
         lock.lock()
         let answers = answered
         answered = [:]
         let socketProbe = socketProbe
+        let state = latestAppState
+        let pauseHead = stopped ? nil : pauseFold.tick(lateness: lateness, now: now)
         lock.unlock()
 
         var lines: [Line] = []
@@ -277,10 +360,16 @@ final class StallWatchdog: @unchecked Sendable {
         let wasPaused = lateness >= StallPolicy.pausedAfter
         if wasPaused {
             for kind in pings.keys where answers[kind] == nil { pings[kind]?.paused += lateness }
+            if pauseStartCPU == nil { pauseStartCPU = lastCPU ?? reading }
         }
-        if let head = pauseFold.tick(lateness: lateness, now: now) {
-            lines.append(Line(head: head, tail: loadClause(), withAppState: true))
+        if let pauseHead {
+            var line = Line(head: pauseHead, tail: loadClause(), withAppState: true)
+            if let start = pauseStartCPU, let clause = StallPolicy.cpuClause(from: start, to: reading) {
+                line.tail.append(clause)
+            }
+            lines.append(line)
         }
+        if !wasPaused { pauseStartCPU = nil }
         for (kind, episode) in episodes {
             episodes[kind]?.worstLateness = max(episode.worstLateness, lateness)
         }
@@ -290,13 +379,13 @@ final class StallWatchdog: @unchecked Sendable {
             let age = ping.age(at: answeredAt)
             note(kind, age: age)
             if let episode = episodes.removeValue(forKey: kind) {
-                lines.append(endLine(episode, duration: age, end: answeredAt))
+                lines.append(endLine(episode, duration: age, end: answeredAt, reading: reading))
             } else if kind != .pool, !wasPaused, age >= StallPolicy.blockedAfter,
                       kind == .main || (pings[.main]?.age(at: now) ?? 0) < StallPolicy.blockedAfter
             {
                 // Answered between two ticks, so it was never seen starting.
-                let episode = opened(kind, startedAt: ping.sentAt, watched: watched, now: now)
-                lines.append(endLine(episode, duration: age, end: answeredAt))
+                let episode = opened(kind, ping: ping, watched: watched, now: now)
+                lines.append(endLine(episode, duration: age, end: answeredAt, reading: reading))
             }
         }
 
@@ -311,9 +400,10 @@ final class StallWatchdog: @unchecked Sendable {
         case .fine, .paused: blocked = nil
         }
         if let blocked, episodes[blocked] == nil, let ping = pings[blocked] {
-            episodes[blocked] = opened(blocked, startedAt: ping.sentAt, watched: watched, now: now)
+            episodes[blocked] = opened(blocked, ping: ping, watched: watched, now: now)
             lines.append(Line(
-                head: "\(blocked.name) blocked, no answer for \(StallPolicy.seconds(ages[blocked] ?? 0))"))
+                head: "\(blocked.name) blocked, no answer for \(StallPolicy.seconds(ages[blocked] ?? 0))",
+                tail: [StallPolicy.cpuClause(from: ping.cpu, to: reading)].compactMap { $0 }))
         }
 
         for kind in [Watched.main, .socket] {
@@ -326,7 +416,7 @@ final class StallWatchdog: @unchecked Sendable {
         }
 
         for kind in watched where pings[kind] == nil {
-            pings[kind] = Ping(sentAt: now)
+            pings[kind] = Ping(sentAt: now, cpu: reading)
             let reply: () -> Void = { [weak self] in self?.answer(kind) }
             switch kind {
             case .main: mainProbe(reply)
@@ -335,17 +425,18 @@ final class StallWatchdog: @unchecked Sendable {
             }
         }
 
-        emit(lines)
+        for line in lines {
+            let withState = line.withAppState ? [state].compactMap { $0 } : []
+            log(([line.head] + withState + line.tail).joined(separator: "; "))
+        }
     }
 
-    private func opened(
-        _ kind: Watched, startedAt: TimeInterval, watched: [Watched], now: TimeInterval
-    ) -> Episode {
+    private func opened(_ kind: Watched, ping: Ping, watched: [Watched], now: TimeInterval) -> Episode {
         var worst: [Watched: TimeInterval] = [:]
         for other in watched where other != kind {
             worst[other] = pings[other]?.age(at: now) ?? 0
         }
-        return Episode(kind: kind, startedAt: startedAt, worst: worst)
+        return Episode(kind: kind, startedAt: ping.sentAt, startCPU: ping.cpu, worst: worst)
     }
 
     private func note(_ kind: Watched, age: TimeInterval) {
@@ -390,7 +481,9 @@ final class StallWatchdog: @unchecked Sendable {
         "\(folder.lastPathComponent)/\(file.lastPathComponent)"
     }
 
-    private func endLine(_ episode: Episode, duration: TimeInterval, end: TimeInterval) -> Line {
+    private func endLine(
+        _ episode: Episode, duration: TimeInterval, end: TimeInterval, reading: StallCPUReading
+    ) -> Line {
         let others = Watched.allCases
             .filter { $0 != episode.kind }
             .compactMap { StallPolicy.status(of: $0.name, worstAge: episode.worst[$0]) }
@@ -399,6 +492,7 @@ final class StallWatchdog: @unchecked Sendable {
         var line = Line(
             head: "\(episode.kind.name) blocked \(StallPolicy.seconds(duration)) (\(context))",
             tail: loadClause(), withAppState: true)
+        if let clause = StallPolicy.cpuClause(from: episode.startCPU, to: reading) { line.tail.append(clause) }
         let waited = requests.events(waitingFrom: episode.startedAt, to: end)
         if let clause = StallPolicy.requestsClause(waited) { line.tail.append(clause) }
         if let outcome = episode.outcome { line.tail.append(outcome) }
@@ -409,23 +503,5 @@ final class StallWatchdog: @unchecked Sendable {
         var load = [Double](repeating: 0, count: 1)
         guard getloadavg(&load, 1) == 1 else { return [] }
         return [String(format: "load %.1f", load[0])]
-    }
-
-    /// Lines that carry app state are written from the main thread, which
-    /// answered moments ago.
-    private func emit(_ lines: [Line]) {
-        for line in lines where !(line.withAppState && appState != nil) {
-            log(([line.head] + line.tail).joined(separator: "; "))
-        }
-        guard let appState else { return }
-        let later = lines.filter(\.withAppState)
-        guard !later.isEmpty else { return }
-        let log = log
-        DispatchQueue.main.async {
-            let state = appState()
-            for line in later {
-                log(([line.head, state] + line.tail).joined(separator: "; "))
-            }
-        }
     }
 }

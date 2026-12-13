@@ -6,7 +6,8 @@ import Foundation
 // Exits non-zero if any check fails.
 //
 // The watchdog cases block this process's real main queue, and a stand-in for
-// the socket listener's queue, for seconds at a time: about ten seconds in all.
+// the socket listener's queue, for seconds at a time: about twenty seconds in
+// all. A pause is stood in for by moving the watchdog's clock ahead.
 
 var failures = 0
 
@@ -49,10 +50,13 @@ func pumpMain(for seconds: TimeInterval) {
 
 final class Recorder: @unchecked Sendable {
     private let lock = NSLock()
+    private let startedAt = StallClock.now()
     private var _lines: [String] = []
+    private var _loggedAt: [TimeInterval] = []
     private var _captures: [URL] = []
     private var mainBlock: TimeInterval?
     private var socketBlock: TimeInterval?
+    private var skipped: TimeInterval = 0
 
     init(blockMain: TimeInterval?, blockSocket: TimeInterval?) {
         mainBlock = blockMain
@@ -60,10 +64,23 @@ final class Recorder: @unchecked Sendable {
     }
 
     var lines: [String] { lock.lock(); defer { lock.unlock() }; return _lines }
+    /// Real seconds from the start of the watch to each line.
+    var loggedAt: [TimeInterval] { lock.lock(); defer { lock.unlock() }; return _loggedAt }
     var captures: [URL] { lock.lock(); defer { lock.unlock() }; return _captures }
 
-    func log(_ line: String) { lock.lock(); _lines.append(line); lock.unlock() }
+    func log(_ line: String) {
+        lock.lock()
+        _lines.append(line)
+        _loggedAt.append(StallClock.now() - startedAt)
+        lock.unlock()
+    }
+
     func capture(_ file: URL) { lock.lock(); _captures.append(file); lock.unlock() }
+
+    /// The watchdog's clock, which `skip` moves ahead to stand in for the
+    /// whole process pausing.
+    func now() -> TimeInterval { lock.lock(); defer { lock.unlock() }; return StallClock.now() + skipped }
+    func skip(_ seconds: TimeInterval) { lock.lock(); skipped += seconds; lock.unlock() }
 
     /// Each block fires once, queued just ahead of the probe it delays, so the
     /// probe waits the whole block whatever the tick's phase.
@@ -82,14 +99,22 @@ final class Recorder: @unchecked Sendable {
     }
 }
 
+/// Spins on the CPU, unlike `Thread.sleep`, until `seconds` pass.
+func spin(for seconds: TimeInterval) {
+    let end = StallClock.now() + seconds
+    while StallClock.now() < end {}
+}
+
 func watch(
     blockMain: TimeInterval? = nil,
+    spinMain: Bool = false,
     blockSocket: TimeInterval? = nil,
     for seconds: TimeInterval,
     requests: RequestTraceBook = RequestTraceBook(),
     appState: (() -> String)? = nil,
+    pauses: [(after: TimeInterval, seconds: TimeInterval)] = [],
     meanwhile: (() -> Void)? = nil
-) -> (lines: [String], captures: [URL], folder: URL) {
+) -> (lines: [String], loggedAt: [TimeInterval], captures: [URL], folder: URL) {
     let recorder = Recorder(blockMain: blockMain, blockSocket: blockSocket)
     let folder = tempFolder()
     let standIn = DispatchQueue(label: "stall-smoke.socket-queue")
@@ -104,11 +129,14 @@ func watch(
         requests: requests,
         mainProbe: { answer in
             if let block = recorder.takeMainBlock() {
-                DispatchQueue.main.async { Thread.sleep(forTimeInterval: block) }
+                DispatchQueue.main.async {
+                    if spinMain { spin(for: block) } else { Thread.sleep(forTimeInterval: block) }
+                }
             }
             DispatchQueue.main.async(execute: answer)
         },
-        appState: appState
+        appState: appState,
+        clock: { recorder.now() }
     )
     dog.setSocketProbe { answer in
         if let block = recorder.takeSocketBlock() {
@@ -116,12 +144,38 @@ func watch(
         }
         standIn.async(execute: answer)
     }
+    for pause in pauses {
+        DispatchQueue.global().asyncAfter(deadline: .now() + pause.after) { recorder.skip(pause.seconds) }
+    }
     dog.start()
     meanwhile?()
     pumpMain(for: seconds)
     dog.stop()
     pumpMain(for: 0.3)
-    return (recorder.lines, recorder.captures, folder)
+    return (recorder.lines, recorder.loggedAt, recorder.captures, folder)
+}
+
+/// The main CPU and the span it was measured over, from a line's CPU clause.
+func mainCPU(_ line: String) -> (cpu: Double, span: Double)? {
+    guard let range = line.range(of: "main CPU ") else { return nil }
+    let words = line[range.upperBound...].split(separator: " ")
+    let number = { (word: Substring) in Double(word.trimmingCharacters(in: CharacterSet(charactersIn: "s,;"))) }
+    guard words.count >= 3, words[1] == "of", let cpu = number(words[0]), let span = number(words[2])
+    else { return nil }
+    return (cpu, span)
+}
+
+/// The priorities a line gives for `who` ("main" or "watchdog"), one or two.
+func priorities(_ line: String, _ who: String) -> [Int]? {
+    guard let range = line.range(of: "\(who) prio ") else { return nil }
+    let word = line[range.upperBound...].prefix { $0 != "," && $0 != ";" }
+    let values = word.split(separator: "→").compactMap { Int($0) }
+    return values.isEmpty ? nil : values
+}
+
+func plausiblePriorities(_ line: String) -> Bool {
+    guard let main = priorities(line, "main"), let watchdog = priorities(line, "watchdog") else { return false }
+    return (main + watchdog).allSatisfy { (1...127).contains($0) }
 }
 
 /// The seconds an end line reports, for lines that start with `subject`.
@@ -237,7 +291,8 @@ check("pauses: a second episode 10s after the first is folded into the next allo
     ])
     return lines.count == 2
         && lines[0].line == "whole process paused 1.20s (1 late tick, worst 1.20s)"
-        && lines[1].line == "whole process paused 1.20s (1 late tick, worst 1.20s); 1 earlier pause not logged"
+        && lines[1].line
+            == "whole process paused 1.20s (1 late tick, worst 1.20s); 1 earlier pause not logged, 1.20s in all"
 }
 
 check("pauses: lines come at most 60s apart, and the count says how many were folded") {
@@ -250,7 +305,7 @@ check("pauses: lines come at most 60s apart, and the count says how many were fo
     ])
     return lines.count == 2
         && lines[1].at - lines[0].at >= StallPauseFold.spacing
-        && lines[1].line.hasSuffix("; 2 earlier pauses not logged")
+        && lines[1].line.hasSuffix("; 2 earlier pauses not logged, 2.40s in all")
 }
 
 check("pauses: the count starts over after a line carries it") {
@@ -261,6 +316,98 @@ check("pauses: the count starts over after a line carries it") {
         (0, 61), lateTick, onTime,
     ])
     return lines.count == 3 && !lines[2].line.contains("not logged")
+}
+
+check("pauses: one of 2s or more is logged at once, inside the spacing, with the count before it") {
+    let lines = pauseLines([
+        lateTick, onTime,
+        (0, 10), lateTick, onTime,
+        (0, 10), (2.5, 0.25), onTime,
+    ])
+    return lines.count == 2
+        && lines[1].line
+            == "whole process paused 2.50s (1 late tick, worst 2.50s); 1 earlier pause not logged, 1.20s in all"
+}
+
+check("pauses: one just under 2s inside the spacing is still folded") {
+    pauseLines([lateTick, onTime, (0, 10), (1.99, 0.25), onTime]).count == 1
+}
+
+check("pauses: stopping logs the pauses folded since the last line, once") {
+    var fold = StallPauseFold()
+    _ = fold.tick(lateness: 1.2, now: 1000)
+    _ = fold.tick(lateness: 0, now: 1000.25)
+    _ = fold.tick(lateness: 1.5, now: 1010)
+    _ = fold.tick(lateness: 0, now: 1010.25)
+    _ = fold.tick(lateness: 1.1, now: 1020)
+    _ = fold.tick(lateness: 0, now: 1020.25)
+    return fold.flush() == "whole process paused 2.60s in 2 pauses not logged till stop (worst 1.50s)"
+        && fold.flush() == nil
+}
+
+check("pauses: stopping mid-pause logs it, with any folded before it") {
+    var fold = StallPauseFold()
+    _ = fold.tick(lateness: 1.2, now: 1000)
+    _ = fold.tick(lateness: 0, now: 1000.25)
+    _ = fold.tick(lateness: 1.2, now: 1010)
+    _ = fold.tick(lateness: 0, now: 1010.25)
+    _ = fold.tick(lateness: 1.3, now: 1020)
+    return fold.flush()
+        == "whole process paused 1.30s (1 late tick, worst 1.30s) until stop; 1 earlier pause not logged, 1.20s in all"
+}
+
+check("pauses: stopping with nothing pending logs nothing") {
+    var fold = StallPauseFold()
+    _ = fold.tick(lateness: 1.2, now: 1000)
+    _ = fold.tick(lateness: 0, now: 1000.25)
+    return fold.flush() == nil
+}
+
+// MARK: - CPU and priority
+
+check("cpu: the clause gives main and process CPU over the span, and both priorities") {
+    let start = StallCPUReading(at: 10, mainCPU: 1, mainPriority: 46, watchdogPriority: 47, processCPU: 2)
+    let end = StallCPUReading(at: 13.3, mainCPU: 4.1, mainPriority: 4, watchdogPriority: 47, processCPU: 7.2)
+    return StallPolicy.cpuClause(from: start, to: end)
+        == "main CPU 3.10s of 3.30s, process CPU 5.20s, main prio 46→4, watchdog prio 47"
+}
+
+check("cpu: what couldn't be read is left out") {
+    let start = StallCPUReading(at: 10, mainCPU: nil, mainPriority: nil, watchdogPriority: 47, processCPU: 2)
+    let end = StallCPUReading(at: 11, mainCPU: nil, mainPriority: nil, watchdogPriority: 47, processCPU: 2.5)
+    let none = StallCPUReading(at: 11, mainCPU: nil, mainPriority: nil, watchdogPriority: nil, processCPU: nil)
+    return StallPolicy.cpuClause(from: start, to: end) == "process CPU 0.50s, watchdog prio 47"
+        && StallPolicy.cpuClause(from: none, to: none) == nil
+}
+
+check("cpu: this thread reads back its CPU time and a priority") {
+    let port = pthread_mach_thread_np(pthread_self())
+    let before = StallCPUReader.thread(port)
+    spin(for: 0.2)
+    let after = StallCPUReader.thread(port)
+    guard let start = before.cpu, let end = after.cpu, let priority = after.priority,
+          let process = StallCPUReader.processCPU()
+    else { return false }
+    return end - start >= 0.15 && (1...127).contains(priority) && process >= end - 0.01
+}
+
+/// The send rights this task holds for a port.
+func sendRights(_ port: mach_port_t) -> mach_port_urefs_t? {
+    var refs: mach_port_urefs_t = 0
+    let result = mach_port_get_refs(mach_task_self_, port, mach_port_right_t(MACH_PORT_RIGHT_SEND), &refs)
+    return result == KERN_SUCCESS ? refs : nil
+}
+
+check("cpu: the main thread's port is borrowed, so there's no right to release") {
+    let port = pthread_mach_thread_np(pthread_self())
+    guard let before = sendRights(port) else { return false }
+    for _ in 0..<3 { _ = pthread_mach_thread_np(pthread_self()) }
+    let borrowed = sendRights(port)
+    // The control: mach_thread_self does add a right, which is released here.
+    let owned = mach_thread_self()
+    let withOwned = sendRights(port)
+    mach_port_deallocate(mach_task_self_, owned)
+    return owned == port && borrowed == before && withOwned == before + 1 && sendRights(port) == before
 }
 
 // MARK: - Capture budget
@@ -466,6 +613,59 @@ check("watchdog: the stall line carries app state, load and the waiting request"
 
 check("watchdog: a main stall is not also a socket-queue stall") {
     durations(blocked.lines, "socket queue blocked").isEmpty
+}
+
+check("watchdog: a main thread asleep through its stall shows next to no main CPU") {
+    guard let line = mainEnd, let reading = mainCPU(line) else { return false }
+    return reading.cpu < 0.2 && reading.span >= 2.3
+}
+
+check("watchdog: the stall's start and end lines give plausible priorities") {
+    let start = blocked.lines.first { $0.hasPrefix("main thread blocked, no answer for ") }
+    guard let start, let end = mainEnd else { return false }
+    return mainCPU(start) != nil && plausiblePriorities(start) && plausiblePriorities(end)
+}
+
+let busy = watch(blockMain: 2.5, spinMain: true, for: 3.6)
+let busyEnd = busy.lines.first { $0.hasPrefix("main thread blocked ") && $0.contains("s (") }
+
+check("watchdog: a main thread spinning through its stall shows main CPU near the span") {
+    guard let line = busyEnd, let reading = mainCPU(line) else { return false }
+    return reading.cpu >= 2.2 && reading.cpu >= reading.span * 0.8 && reading.cpu <= reading.span + 0.05
+}
+
+let folded = watch(for: 2.0, appState: { "app active=yes, window visible=yes" },
+                   pauses: [(after: 0.4, seconds: 1.2), (after: 1.0, seconds: 1.2)])
+let foldedPauses = folded.lines.filter { $0.hasPrefix("whole process paused ") }
+
+check("watchdog: a pause folded inside the spacing is logged when the watchdog stops") {
+    foldedPauses.count == 2
+        && foldedPauses[0].contains(" (1 late tick, worst 1.2")
+        && foldedPauses[1].hasPrefix("whole process paused 1.2")
+        && foldedPauses[1].contains(" in 1 pause not logged till stop (worst 1.2")
+        && foldedPauses[1].contains("; app active=yes, window visible=yes; load ")
+}
+
+check("watchdog: a pause line gives CPU and priorities") {
+    guard let line = foldedPauses.first else { return false }
+    return mainCPU(line) != nil && line.contains(", process CPU ") && plausiblePriorities(line)
+}
+
+let long = watch(for: 2.0, pauses: [(after: 0.4, seconds: 1.2), (after: 1.0, seconds: 2.5)])
+let longPauses = long.lines.filter { $0.hasPrefix("whole process paused ") }
+
+check("watchdog: a pause of 2s or more inside the spacing is logged at once") {
+    longPauses.count == 2 && longPauses[1].contains(" (1 late tick, worst 2.5")
+        && !longPauses[1].contains("till stop")
+}
+
+let asleep = watch(blockMain: 2.5, for: 2.8, appState: { "app active=no, window visible=no" },
+                   pauses: [(after: 0.4, seconds: 1.2)])
+
+check("watchdog: a line with app state is written when seen, not when main frees up") {
+    guard let index = asleep.lines.firstIndex(where: { $0.hasPrefix("whole process paused ") })
+    else { return false }
+    return asleep.loggedAt[index] < 1.5
 }
 
 let brief = watch(blockMain: 0.5, for: 1.5)
