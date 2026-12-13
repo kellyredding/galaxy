@@ -59,6 +59,10 @@ class MainWindowController: NSWindowController {
 
         // Wrap in NSHostingView
         let hostingView = GalaxyHostingView(rootView: contentView)
+        // The default measures the whole tree for minimum, ideal and maximum
+        // size on every layout pass. The window's own `minSize` holds the
+        // minimum instead.
+        hostingView.sizingOptions = []
         // Otherwise the titlebar's row reaches SwiftUI as a safe area: the
         // strip lands a row too low, and views flush against it extend
         // their backgrounds up over the strip, taking its clicks.
