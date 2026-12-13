@@ -603,6 +603,11 @@ final class EventCoordinator {
 
         // Permission request: play sound + optional notification
         if envelope.event == "permission_request" {
+            // Read now: the hop below can outlive the session.
+            let isDriven = ledgerSessionIdCache[envelope.ledgerSessionId]
+                .flatMap { id in
+                    sessionManager?.sessions.first { $0.id == id }
+                }?.isDriven
             DispatchQueue.main.async { [weak self] in
                 guard let sm = self?.sessionManager
                 else { return }
@@ -621,7 +626,8 @@ final class EventCoordinator {
                 // Play sound (always, regardless of focus)
                 SettingsManager.shared.playSound(
                     settings.permissionRequestSound,
-                    for: resolved
+                    for: resolved,
+                    isDriven: isDriven
                 )
 
                 guard let appSessionId, let session = resolved
@@ -641,7 +647,8 @@ final class EventCoordinator {
                         .notifyPermissionRequest(
                             sessionId: appSessionId,
                             displayName:
-                                session.displayName
+                                session.displayName,
+                            isDriven: isDriven
                         )
                 }
             }
@@ -874,7 +881,8 @@ final class EventCoordinator {
                                 NotificationService.shared.notifyHighContext(
                                     sessionId: appSession.id,
                                     displayName: appSession.displayName,
-                                    contextPct: intPct
+                                    contextPct: intPct,
+                                    isDriven: appSession.isDriven
                                 )
                             }
                         }

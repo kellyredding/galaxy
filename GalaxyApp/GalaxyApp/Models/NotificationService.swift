@@ -22,10 +22,15 @@ final class NotificationService: NSObject,
     }
 
     /// Every banner leaves through here, so a driven session raises none.
-    private func deliver(_ request: UNNotificationRequest, for sessionId: UUID) {
-        let isDriven = SessionManager.shared.sessions
-            .first { $0.id == sessionId }?.isDriven ?? false
-        guard SessionAlerts.mayAlert(isDriven: isDriven) else { return }
+    /// `isDriven` is what the caller read while it still had the session.
+    private func deliver(
+        _ request: UNNotificationRequest, for sessionId: UUID,
+        isDriven: Bool?
+    ) {
+        let lookedUp = SessionManager.shared.sessions
+            .first { $0.id == sessionId }?.isDriven
+        guard SessionAlerts.mayAlert(captured: isDriven, lookedUp: lookedUp)
+        else { return }
         UNUserNotificationCenter.current().add(request)
     }
 
@@ -40,7 +45,8 @@ final class NotificationService: NSObject,
         responsePreview: String?,
         contextPct: Double?,
         linesAdded: Int?,
-        linesRemoved: Int?
+        linesRemoved: Int?,
+        isDriven: Bool?
     ) {
         let content = UNMutableNotificationContent()
         content.title = displayName
@@ -70,14 +76,15 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        deliver(request, for: sessionId)
+        deliver(request, for: sessionId, isDriven: isDriven)
     }
 
     /// Send a "Session Exited Unexpectedly" notification.
     func notifySessionExitedUnexpectedly(
         sessionId: UUID,
         displayName: String,
-        exitCode: Int32
+        exitCode: Int32,
+        isDriven: Bool?
     ) {
         let content = UNMutableNotificationContent()
         content.title = displayName
@@ -93,7 +100,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        deliver(request, for: sessionId)
+        deliver(request, for: sessionId, isDriven: isDriven)
     }
 
     /// Send a "High Context Warning" notification.
@@ -102,7 +109,8 @@ final class NotificationService: NSObject,
     func notifyHighContext(
         sessionId: UUID,
         displayName: String,
-        contextPct: Int
+        contextPct: Int,
+        isDriven: Bool?
     ) -> Bool {
         // Suppress if we already warned at or above this percentage
         if let lastWarned = lastWarnedContextPct[sessionId],
@@ -127,7 +135,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        deliver(request, for: sessionId)
+        deliver(request, for: sessionId, isDriven: isDriven)
         return true
     }
 
@@ -143,7 +151,8 @@ final class NotificationService: NSObject,
     func notifyAutoClearOccurred(
         sessionId: UUID,
         displayName: String,
-        contextPct: Int
+        contextPct: Int,
+        isDriven: Bool?
     ) {
         let content = UNMutableNotificationContent()
         content.title = displayName
@@ -159,7 +168,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        deliver(request, for: sessionId)
+        deliver(request, for: sessionId, isDriven: isDriven)
     }
 
     /// Send a "Terminal Bell" notification with context
@@ -167,7 +176,8 @@ final class NotificationService: NSObject,
     func notifyTerminalBell(
         sessionId: UUID,
         displayName: String,
-        bodyText: String?
+        bodyText: String?,
+        isDriven: Bool?
     ) {
         let content = UNMutableNotificationContent()
         content.title = displayName
@@ -187,13 +197,14 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        deliver(request, for: sessionId)
+        deliver(request, for: sessionId, isDriven: isDriven)
     }
 
     /// Send a "Permission Request" notification.
     func notifyPermissionRequest(
         sessionId: UUID,
-        displayName: String
+        displayName: String,
+        isDriven: Bool?
     ) {
         let content = UNMutableNotificationContent()
         content.title = displayName
@@ -210,7 +221,7 @@ final class NotificationService: NSObject,
             content: content,
             trigger: nil
         )
-        deliver(request, for: sessionId)
+        deliver(request, for: sessionId, isDriven: isDriven)
     }
 
     // MARK: - UNUserNotificationCenterDelegate

@@ -211,6 +211,27 @@ check("the person's own session may still alert") {
     SessionAlerts.mayAlert(isDriven: false)
 }
 
+check("a driven flag captured with the event stays silent when the session is gone") {
+    !SessionAlerts.mayAlert(captured: true, lookedUp: nil)
+        && !SessionAlerts.mayAlert(captured: true, lookedUp: false)
+}
+
+check("the captured flag outranks a later lookup, both ways") {
+    SessionAlerts.mayAlert(captured: false, lookedUp: true)
+        && !SessionAlerts.mayAlert(captured: true, lookedUp: false)
+}
+
+check("the person's session alerts with the flag captured, found later or not") {
+    SessionAlerts.mayAlert(captured: false, lookedUp: nil)
+        && SessionAlerts.mayAlert(captured: false, lookedUp: false)
+        && SessionAlerts.mayAlert(captured: nil, lookedUp: false)
+        && SessionAlerts.mayAlert(captured: nil, lookedUp: nil)
+}
+
+check("with no flag captured, the lookup decides, and a driven session is silent") {
+    !SessionAlerts.mayAlert(captured: nil, lookedUp: true)
+}
+
 check("a driven session's bell sounds, flashes and notifies nothing") {
     [true, false].allSatisfy { viewing in
         SessionAlerts.bell(

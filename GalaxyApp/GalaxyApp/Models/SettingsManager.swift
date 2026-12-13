@@ -764,11 +764,15 @@ class SettingsManager: ObservableObject {
         }
     }
 
-    /// A session's sound: silent for a driven session. A nil session is one
-    /// Galaxy can't place, which plays as it always has.
-    func playSound(_ preference: SoundPreference, for session: Session?) {
-        guard SessionAlerts.mayAlert(isDriven: session?.isDriven ?? false)
-        else { return }
+    /// A session's sound: silent for a driven session. `isDriven` is what the
+    /// caller read while it still had the session; a nil flag falls back to
+    /// the session, and a session Galaxy can't place plays as it always has.
+    func playSound(
+        _ preference: SoundPreference, for session: Session?, isDriven: Bool?
+    ) {
+        guard SessionAlerts.mayAlert(
+            captured: isDriven, lookedUp: session?.isDriven
+        ) else { return }
         playSound(preference)
     }
 

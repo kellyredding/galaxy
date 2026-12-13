@@ -474,7 +474,8 @@ class SessionManager: ObservableObject {
                         .notifySessionExitedUnexpectedly(
                             sessionId: sessionId,
                             displayName: session.displayName,
-                            exitCode: exitCode
+                            exitCode: exitCode,
+                            isDriven: session.isDriven
                         )
                 }
             }
@@ -1333,7 +1334,8 @@ class SessionManager: ObservableObject {
                         SettingsManager.shared.playSound(
                             SettingsManager.shared.settings
                                 .notifySessionIdleSound,
-                            for: session
+                            for: session,
+                            isDriven: session.isDriven
                         )
 
                         NotificationService.shared
@@ -1351,7 +1353,8 @@ class SessionManager: ObservableObject {
                                 linesAdded:
                                     session.ledgerLinesAdded,
                                 linesRemoved:
-                                    session.ledgerLinesRemoved
+                                    session.ledgerLinesRemoved,
+                                isDriven: session.isDriven
                             )
                     }
             }
@@ -1406,7 +1409,8 @@ class SessionManager: ObservableObject {
                 .notifyAutoClearOccurred(
                     sessionId: session.id,
                     displayName: session.displayName,
-                    contextPct: Int(contextPct)
+                    contextPct: Int(contextPct),
+                    isDriven: session.isDriven
                 )
         }
 
@@ -2330,6 +2334,7 @@ class SessionManager: ObservableObject {
             guard let lsid = session.ledgerSessionId else { return }
             let sessionId = session.id
             let displayName = session.displayName
+            let isDriven = session.isDriven
 
             Task {
                 do {
@@ -2343,7 +2348,8 @@ class SessionManager: ObservableObject {
                         NotificationService.shared.notifyTerminalBell(
                             sessionId: sessionId,
                             displayName: displayName,
-                            bodyText: bodyText
+                            bodyText: bodyText,
+                            isDriven: isDriven
                         )
                     }
                 } catch {
@@ -2352,7 +2358,8 @@ class SessionManager: ObservableObject {
                         NotificationService.shared.notifyTerminalBell(
                             sessionId: sessionId,
                             displayName: displayName,
-                            bodyText: nil
+                            bodyText: nil,
+                            isDriven: isDriven
                         )
                     }
                 }

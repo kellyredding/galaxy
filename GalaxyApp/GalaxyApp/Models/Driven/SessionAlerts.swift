@@ -11,6 +11,12 @@ enum SessionAlerts {
         !isDriven
     }
 
+    /// The flag read when the event arrived outranks a lookup made later: a
+    /// session closed in between is gone from the lookup, which says nothing.
+    static func mayAlert(captured: Bool?, lookedUp: Bool?) -> Bool {
+        mayAlert(isDriven: captured ?? lookedUp ?? false)
+    }
+
     static func marksUnread(isDriven: Bool) -> Bool {
         mayAlert(isDriven: isDriven)
     }
