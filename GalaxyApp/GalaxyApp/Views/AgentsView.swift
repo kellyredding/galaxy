@@ -166,11 +166,9 @@ struct AgentsView: View {
         // heartbeat. A landing is cheap now that the list orders once and does
         // not scroll to its own end.
         .onReceive(
-            sessionManager.$agentRefreshTrigger
-        ) { trigger in
-            guard let (sessionId, _) = trigger,
-                  sessionId == session.id
-            else { return }
+            sessionManager.agentRefreshTrigger
+        ) { (sessionId, _) in
+            guard sessionId == session.id else { return }
             fetchAgents()
         }
         .listNavigation(

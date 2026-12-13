@@ -297,6 +297,22 @@ targets:
       base:
         SWIFT_VERSION: "5.10"
 
+  # What reaches the main thread's views, on the same bargain as ListSmoke:
+  # `Models/Publishing/` stays free of the app's types, with the coalescer's
+  # timer injected, so a publish that should not happen is asserted without a
+  # window or a clock. Named to sort after GalaxyApp, as LockSmoke is.
+  PublishSmoke:
+    type: tool
+    platform: macOS
+    sources:
+      - GalaxyApp/Models/Publishing/StatusInfoCoalescer.swift
+      - GalaxyApp/Models/Publishing/LedgerReaderFields.swift
+      - GalaxyApp/Models/Publishing/AgentRefreshTrigger.swift
+      - PublishSmoke
+    settings:
+      base:
+        SWIFT_VERSION: "5.10"
+
 schemes:
   # Every smoke target in one xcodebuild run, built side by side: each run costs
   # seconds of start-up even with nothing to compile. No app, so nothing to
@@ -314,3 +330,4 @@ schemes:
         MouseSmoke: all
         StallSmoke: all
         RequestSmoke: all
+        PublishSmoke: all

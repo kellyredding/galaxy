@@ -10,9 +10,21 @@ class StatusLineService: ObservableObject {
     // Published status info keyed by session ID
     @Published var statusInfo: [UUID: SessionStatusInfo] = [:]
 
-    // Pause publishing during drag operations for performance
-    private var isPaused: Bool = false
-    private var pendingStatusInfo: [UUID: SessionStatusInfo]?
+    /// Results publish at most this often. The longest window a burst of
+    /// session events folds into, while a branch or dirty marker still
+    /// follows within half a second.
+    private static let publishInterval: TimeInterval = 0.5
+
+    // Pause publishing during drag operations and while the window is hidden
+    private lazy var coalescer = StatusInfoCoalescer<SessionStatusInfo>(
+        interval: Self.publishInterval,
+        schedule: { delay, block in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
+        },
+        publish: { [weak self] in self?.statusInfo = $0 }
+    )
+
+    private var isWindowHidden = false
 
     struct SessionStatusInfo: Equatable {
         let gitBranch: String?
@@ -28,6 +40,7 @@ class StatusLineService: ObservableObject {
     /// Refresh git status for all sessions. Called by ExpandedSessionSidebar
     /// on appear and session count changes.
     func refreshSessions(_ sessions: [Session]) {
+        guard !isWindowHidden else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var newStatusInfo: [UUID: SessionStatusInfo] = [:]
 
@@ -37,13 +50,7 @@ class StatusLineService: ObservableObject {
             }
 
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                if self.isPaused {
-                    // Store for later when resumed
-                    self.pendingStatusInfo = newStatusInfo
-                } else {
-                    self.statusInfo = newStatusInfo
-                }
+                self?.coalescer.replaceAll(newStatusInfo)
             }
         }
     }
@@ -52,6 +59,7 @@ class StatusLineService: ObservableObject {
     /// EventCoordinator after enrichment completes — only the
     /// session that matched the event gets refreshed.
     func refreshSession(_ session: Session) {
+        guard !isWindowHidden else { return }
         let sessionId = session.id
         let directory = session.ledgerCwd ?? session.workingDirectory
 
@@ -59,29 +67,34 @@ class StatusLineService: ObservableObject {
             let info = self?.fetchGitStatus(for: directory)
 
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                if self.isPaused {
-                    self.pendingStatusInfo = self.pendingStatusInfo ?? self.statusInfo
-                    self.pendingStatusInfo?[sessionId] = info
-                } else {
-                    self.statusInfo[sessionId] = info
-                }
+                self?.coalescer.update(sessionId, info)
             }
         }
     }
 
     /// Pause publishing updates during drag operations for performance
     func pauseUpdates() {
-        isPaused = true
+        coalescer.pause()
     }
 
-    /// Resume publishing updates after drag operations complete
+    /// Resume publishing updates after drag operations complete. Does
+    /// nothing while the window is hidden: a drag's end must not undo that
+    /// pause.
     func resumeUpdates() {
-        isPaused = false
-        // Apply any pending updates
-        if let pending = pendingStatusInfo {
-            statusInfo = pending
-            pendingStatusInfo = nil
+        guard !isWindowHidden else { return }
+        coalescer.resume()
+    }
+
+    /// A fully occluded window shows nothing, so its status lines stop
+    /// refreshing; the first visible moment brings every session up to date.
+    func windowVisibilityChanged(isVisible: Bool, sessions: [Session]) {
+        guard isVisible == isWindowHidden else { return }
+        isWindowHidden = !isVisible
+        if isVisible {
+            coalescer.resume()
+            refreshSessions(sessions)
+        } else {
+            coalescer.pause()
         }
     }
 

@@ -381,8 +381,8 @@ final class EventCoordinator {
                     + " — refreshing from the CLI"
                 )
                 sessionManager?
-                    .agentRefreshTrigger =
-                    (appSessionId, Date())
+                    .agentRefreshTrigger
+                    .send((appSessionId, Date()))
             }
             debouncer.submit(envelope)
             return
@@ -409,8 +409,8 @@ final class EventCoordinator {
                     + " — refreshing from the CLI"
                 )
                 sessionManager?
-                    .agentRefreshTrigger =
-                    (appSessionId, Date())
+                    .agentRefreshTrigger
+                    .send((appSessionId, Date()))
             }
             debouncer.submit(envelope)
             return
@@ -833,6 +833,8 @@ final class EventCoordinator {
                     // Cache the mapping
                     ledgerSessionIdCache[sessionData.ledgerSessionId] = appSession.id
 
+                    let readerFieldsBefore = LedgerReaderFields(appSession)
+
                     // Apply all enrichment fields
                     appSession.ledgerSessionId = sessionData.ledgerSessionId
                     appSession.ledgerSessionIdentifiers = sessionData.sessionIdentifiers
@@ -914,9 +916,14 @@ final class EventCoordinator {
                     // Persist updated enrichment data
                     SessionPersistence.shared.markDirty()
 
-                    // Bump version counter so LedgerView re-renders
-                    // with the latest enrichment data
-                    appSession.ledgerVersion += 1
+                    if LedgerVersionBump.isNeeded(
+                        before: readerFieldsBefore,
+                        after: LedgerReaderFields(appSession),
+                        sessionIsActive: appSession.id
+                            == sessionManager.activeSessionId
+                    ) {
+                        appSession.ledgerVersion += 1
+                    }
 
                     break
                 }

@@ -99,10 +99,9 @@ class SessionManager: ObservableObject {
     @Published var pendingArtifactReviewCheck: Int32? = nil
 
     /// Set by EventCoordinator on agent lifecycle events.
-    /// AgentsView observes this to refresh its data.
+    /// AgentsView subscribes to this to refresh its data.
     /// Tuple of (sessionId, timestamp) for targeted refresh.
-    @Published var agentRefreshTrigger:
-        (UUID, Date)? = nil
+    let agentRefreshTrigger = AgentRefreshTrigger()
 
     /// List navigation action bridged from menu shortcuts.
     /// Set by MenuActions, consumed by the active list view's onChange handler.

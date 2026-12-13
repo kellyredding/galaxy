@@ -258,6 +258,16 @@ extension MainWindowController: NSWindowDelegate {
         WindowStatePersistence.shared.saveWindowState(for: window)
     }
 
+    // MARK: - Occlusion
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = window else { return }
+        StatusLineService.shared.windowVisibilityChanged(
+            isVisible: window.occlusionState.contains(.visible),
+            sessions: sessionManager.sessions
+        )
+    }
+
     // MARK: - Programmatic Resize Detection
 
     func windowDidResize(_ notification: Notification) {
