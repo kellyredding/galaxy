@@ -144,6 +144,8 @@ struct StallCPUReader {
 /// unanswered past a second is blocked; the watchdog's own tick waking a second
 /// late means the whole process was paused. Each stall is logged when it
 /// starts and when it ends, and one still going at two seconds is sampled.
+/// Every five minutes it also logs both threads' priorities, the baseline the
+/// stall lines' priorities are read against.
 final class StallWatchdog: @unchecked Sendable {
     typealias Probe = (@escaping () -> Void) -> Void
     /// Starts a capture into the file, calling back with its exit status once
@@ -207,6 +209,7 @@ final class StallWatchdog: @unchecked Sendable {
     private let mainProbe: Probe
     private let poolProbe: Probe
     private let appState: (() -> String)?
+    private let busyState: (() -> String)?
     private let clock: () -> TimeInterval
 
     private let lock = NSLock()
@@ -224,9 +227,11 @@ final class StallWatchdog: @unchecked Sendable {
     private var cpu = StallCPUReader() // watchdog thread
     private var lastCPU: StallCPUReading? // watchdog thread
     private var pauseStartCPU: StallCPUReading? // watchdog thread
+    private var priorityCadence: StallPriorityCadence // watchdog thread
 
     /// `appState` runs on the main thread each time main answers its ping, so
     /// a line is written when its stall is seen, not when main next frees up.
+    /// `busyState` runs on the watchdog thread, once per priority line.
     /// Requests are timed on `StallClock`; another `clock` is for tests.
     init(
         folder: URL,
@@ -237,6 +242,8 @@ final class StallWatchdog: @unchecked Sendable {
         mainProbe: @escaping Probe = { DispatchQueue.main.async(execute: $0) },
         poolProbe: @escaping Probe = { DispatchQueue.global(qos: .userInitiated).async(execute: $0) },
         appState: (() -> String)? = nil,
+        busyState: (() -> String)? = nil,
+        priorityEvery: TimeInterval = StallPriorityCadence.every,
         clock: @escaping () -> TimeInterval = StallClock.now
     ) {
         self.folder = folder
@@ -247,6 +254,8 @@ final class StallWatchdog: @unchecked Sendable {
         self.mainProbe = mainProbe
         self.poolProbe = poolProbe
         self.appState = appState
+        self.busyState = busyState
+        self.priorityCadence = StallPriorityCadence(every: priorityEvery)
         self.clock = clock
     }
 
@@ -423,6 +432,12 @@ final class StallWatchdog: @unchecked Sendable {
             case .socket: socketProbe?(reply)
             case .pool: poolProbe(reply)
             }
+        }
+
+        if priorityCadence.isDue(at: now) {
+            let busy = [busyState?()].compactMap { $0 }
+            lines.append(Line(
+                head: StallPolicy.priorityHead(reading), tail: busy + loadClause(), withAppState: true))
         }
 
         for line in lines {

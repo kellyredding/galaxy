@@ -88,6 +88,14 @@ enum StallPolicy {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
+    /// The head of the periodic priority line, from the tick's own reading.
+    static func priorityHead(_ reading: StallCPUReading) -> String {
+        let main = reading.mainPriority.map { "main prio \($0)" }
+        let watchdog = reading.watchdogPriority.map { "watchdog prio \($0)" }
+        let parts = [main, watchdog].compactMap { $0 }
+        return "priority: " + (parts.isEmpty ? "unreadable" : parts.joined(separator: ", "))
+    }
+
     private static func priorities(_ start: Int32?, _ end: Int32?) -> String? {
         switch (start, end) {
         case let (start?, end?): return start == end ? "\(end)" : "\(start)→\(end)"
@@ -106,6 +114,29 @@ struct StallCPUReading {
     let mainPriority: Int32?
     let watchdogPriority: Int32?
     let processCPU: TimeInterval?
+}
+
+/// When the watchdog logs its periodic priority line: one `every` after it
+/// starts, then `every` after each line, so a late tick never brings a burst.
+struct StallPriorityCadence {
+    static let every: TimeInterval = 300
+
+    let every: TimeInterval
+    private var dueAt: TimeInterval?
+
+    init(every: TimeInterval = Self.every) {
+        self.every = every
+    }
+
+    mutating func isDue(at now: TimeInterval) -> Bool {
+        guard let dueAt else {
+            dueAt = now + every
+            return false
+        }
+        guard now >= dueAt else { return false }
+        self.dueAt = now + every
+        return true
+    }
 }
 
 /// Folds the watchdog's late wake-ups into one line per pause episode, and

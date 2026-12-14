@@ -127,7 +127,8 @@ enum GalaxyLog {
     }
 
     /// `StallWatchdog`: the main thread or the socket queue blocked past a
-    /// second, or the whole process paused, and the sample each was given.
+    /// second, or the whole process paused, and the sample each was given;
+    /// its periodic priority line; and `BusyActivity` beginning and ending.
     static func stall(_ message: String) {
         write("[Galaxy/stall] \(message)")
     }

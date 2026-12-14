@@ -10,6 +10,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var eventCoordinator: EventCoordinator?
     private var stallWatchdog: StallWatchdog?
+    private var busyActivity: BusyActivity?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Give the engine somewhere to log before anything it owns can run.
@@ -248,6 +249,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        let busy = BusyActivity(log: { GalaxyLog.stall($0) })
+        busyActivity = busy
+        watchBusySessions(busy)
+
         let folder = StallWatchdog.folder
         let watchdog = StallWatchdog(
             folder: folder,
@@ -261,7 +266,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     return "app active=\(NSApp.isActive ? "yes" : "no"), "
                         + "window visible=\(visible ? "yes" : "no")"
                 }
-            }
+            },
+            busyState: { busy.status }
         )
         watchdog.start()
         stallWatchdog = watchdog
@@ -404,6 +410,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ViewedFilesPersistence.shared.flushSync()
         FilesStatePersistence.shared.flushSync()
         eventCoordinator?.stop()
+        busyActivity?.terminate()
         stallWatchdog?.stop()
         GalaxyLog.flush()
     }
@@ -517,6 +524,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let mainWindow = mainWindowController?.window
         SessionManager.shared.isWindowFocused =
             mainWindow?.isKeyWindow ?? false
+    }
+
+    // MARK: - Busy Activity
+
+    /// Recounts the sessions in a turn whenever one starts or ends, or the
+    /// sidebar's sessions change.
+    private func watchBusySessions(_ busy: BusyActivity) {
+        let manager = SessionManager.shared
+        manager.$sidebarItems
+            .map { items in
+                Publishers.MergeMany(items.compactMap { $0.session?.$isInTurn.map { _ in () } })
+                    .prepend(())
+            }
+            .switchToLatest()
+            // @Published sends before the value is stored, so count after.
+            .receive(on: DispatchQueue.main)
+            .sink { [weak manager] in
+                guard let manager else { return }
+                busy.update(busySessions: manager.sessions.filter(\.isInTurn).count)
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - File Access

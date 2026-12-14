@@ -112,6 +112,8 @@ func watch(
     for seconds: TimeInterval,
     requests: RequestTraceBook = RequestTraceBook(),
     appState: (() -> String)? = nil,
+    busyState: (() -> String)? = nil,
+    priorityEvery: TimeInterval = StallPriorityCadence.every,
     pauses: [(after: TimeInterval, seconds: TimeInterval)] = [],
     meanwhile: (() -> Void)? = nil
 ) -> (lines: [String], loggedAt: [TimeInterval], captures: [URL], folder: URL) {
@@ -136,6 +138,8 @@ func watch(
             DispatchQueue.main.async(execute: answer)
         },
         appState: appState,
+        busyState: busyState,
+        priorityEvery: priorityEvery,
         clock: { recorder.now() }
     )
     dog.setSocketProbe { answer in
@@ -689,6 +693,201 @@ check("watchdog: main answered through it") {
 check("watchdog: a socket-queue stall samples too, named for it") {
     socketStall.captures.count == 1
         && socketStall.captures[0].lastPathComponent.hasPrefix("galaxy-stall-socket-")
+}
+
+// MARK: - Priority line
+
+check("priority: the first line comes one interval after the start, then one per interval") {
+    var cadence = StallPriorityCadence()
+    let due = [1000, 1299.9, 1300, 1301, 1599.9, 1600.1, 1650].map { cadence.isDue(at: $0) }
+    return cadence.every == 300 && due == [false, false, true, false, false, true, false]
+}
+
+check("priority: a late tick brings one line, never a burst") {
+    var cadence = StallPriorityCadence()
+    let due = [1000, 2500, 2501, 2799.9, 2800].map { cadence.isDue(at: $0) }
+    return due == [false, true, false, false, true]
+}
+
+check("priority: the head gives both priorities, or says what couldn't be read") {
+    let both = StallCPUReading(at: 1, mainCPU: nil, mainPriority: 4, watchdogPriority: 31, processCPU: nil)
+    let neither = StallCPUReading(at: 1, mainCPU: nil, mainPriority: nil, watchdogPriority: nil, processCPU: nil)
+    return StallPolicy.priorityHead(both) == "priority: main prio 4, watchdog prio 31"
+        && StallPolicy.priorityHead(neither) == "priority: unreadable"
+}
+
+let cadenced = watch(for: 1.7, appState: { "app active=no, window visible=no" },
+                     busyState: { "busy activity held, 2 busy sessions" }, priorityEvery: 0.5)
+let priorityLines = cadenced.lines.filter { $0.hasPrefix("priority: ") }
+
+check("priority: the watchdog logs one line per interval") {
+    priorityLines.count == 3 && cadenced.lines.count == 3
+}
+
+check("priority: the line gives both priorities, app state, the busy activity and load") {
+    guard let line = priorityLines.first else { return false }
+    return plausiblePriorities(line)
+        && line.contains("; app active=no, window visible=no; busy activity held, 2 busy sessions; load ")
+}
+
+// MARK: - Busy activity
+
+final class PendingRelease {
+    let at: TimeInterval
+    let work: () -> Void
+    var cancelled = false
+
+    init(at: TimeInterval, work: @escaping () -> Void) {
+        self.at = at
+        self.work = work
+    }
+}
+
+/// Stands in for the process's activities and the main queue's timer, so no
+/// check takes a real activity.
+final class FakeActivities {
+    var begun = 0
+    var ended = 0
+    var live: [NSObject] = []
+    var lines: [String] = []
+    var now: TimeInterval = 0
+    var pending: [PendingRelease] = []
+
+    func make() -> BusyActivity {
+        BusyActivity(
+            activities: BusyActivity.Activities(
+                begin: { [self] in
+                    begun += 1
+                    let token = NSObject()
+                    live.append(token)
+                    return token
+                },
+                end: { [self] token in
+                    ended += 1
+                    live.removeAll { $0 === token }
+                }),
+            log: { [self] in lines.append($0) },
+            schedule: { [self] delay, work in
+                let item = PendingRelease(at: now + delay, work: work)
+                pending.append(item)
+                return { item.cancelled = true }
+            })
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        now += seconds
+        let due = pending.filter { !$0.cancelled && $0.at <= now }
+        pending.removeAll { $0.cancelled || $0.at <= now }
+        for item in due { item.work() }
+    }
+}
+
+check("busy: the process activity is user-initiated and lets the Mac sleep and the display dim") {
+    let options = BusyActivity.options
+    return options == .userInitiatedAllowingIdleSystemSleep
+        && !options.contains(.idleSystemSleepDisabled)
+        && !options.contains(.idleDisplaySleepDisabled)
+        && options.contains(.automaticTerminationDisabled)
+}
+
+check("busy: no session busy takes nothing") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 0)
+    fake.advance(60)
+    return fake.begun == 0 && fake.lines.isEmpty && busy.status == "busy activity not held, 0 busy sessions"
+}
+
+check("busy: one session busy begins the activity once") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 1)
+    return fake.begun == 1 && fake.live.count == 1
+        && fake.lines == ["busy activity began, 1 busy session"]
+        && busy.status == "busy activity held, 1 busy session"
+}
+
+check("busy: two busy then one idle still holds it") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 2)
+    busy.update(busySessions: 1)
+    fake.advance(60)
+    return fake.begun == 1 && fake.ended == 0 && fake.lines.count == 1
+        && busy.status == "busy activity held, 1 busy session"
+}
+
+check("busy: all idle ends it after the debounce, not before") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 0)
+    fake.advance(BusyActivity.releaseAfter - 0.1)
+    let heldThrough = fake.ended == 0 && busy.status == "busy activity held, 0 busy sessions"
+    fake.advance(0.2)
+    return heldThrough && fake.ended == 1 && fake.live.isEmpty
+        && fake.lines == ["busy activity began, 1 busy session", "busy activity ended, no session busy for 5s"]
+        && busy.status == "busy activity not held, 0 busy sessions"
+}
+
+check("busy: busy again within the debounce keeps it, with no end or begin") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 0)
+    fake.advance(3)
+    busy.update(busySessions: 1)
+    fake.advance(30)
+    let kept = fake.begun == 1 && fake.ended == 0 && fake.lines.count == 1
+    busy.update(busySessions: 0)
+    fake.advance(BusyActivity.releaseAfter - 0.1)
+    let stillHeld = fake.ended == 0
+    fake.advance(0.2)
+    return kept && stillHeld && fake.begun == 1 && fake.ended == 1
+}
+
+check("busy: idle repeated during the debounce doesn't restart it") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 0)
+    fake.advance(3)
+    busy.update(busySessions: 0)
+    fake.advance(2.1)
+    return fake.ended == 1 && fake.pending.isEmpty
+}
+
+check("busy: quitting ends it at once and takes no more") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 2)
+    busy.terminate()
+    busy.update(busySessions: 1)
+    busy.terminate()
+    return fake.begun == 1 && fake.ended == 1 && fake.live.isEmpty
+        && fake.lines.last == "busy activity ended at quit, 2 busy sessions"
+        && busy.status == "busy activity not held, 2 busy sessions"
+}
+
+check("busy: quitting during the debounce ends it once, and the release never fires") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 0)
+    fake.advance(1)
+    busy.terminate()
+    fake.advance(10)
+    return fake.ended == 1 && fake.lines.last == "busy activity ended at quit, 0 busy sessions"
+}
+
+check("busy: quitting with nothing held logs nothing") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(busySessions: 0)
+    busy.terminate()
+    return fake.ended == 0 && fake.lines.isEmpty
 }
 
 // MARK: - Result

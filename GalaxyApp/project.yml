@@ -249,15 +249,17 @@ targets:
         SWIFT_VERSION: "5.10"
 
   # The stall watchdog, on the same bargain as ListSmoke: `Models/Stall/` stays
-  # Foundation-only, with the log, the capturer and the probes injected, so the
-  # smoke blocks queues of its own and never runs `sample` or writes Galaxy's
-  # log. Named to sort after GalaxyApp, as LockSmoke is.
+  # Foundation-only, with the log, the capturer, the probes and the process's
+  # activity injected, so the smoke blocks queues of its own and never runs
+  # `sample`, writes Galaxy's log or takes an activity. Named to sort after
+  # GalaxyApp, as LockSmoke is.
   StallSmoke:
     type: tool
     platform: macOS
     sources:
       - GalaxyApp/Models/Stall/StallPolicy.swift
       - GalaxyApp/Models/Stall/StallWatchdog.swift
+      - GalaxyApp/Models/Stall/BusyActivity.swift
       - StallSmoke
     settings:
       base:
