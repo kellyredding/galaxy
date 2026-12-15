@@ -7,8 +7,8 @@ installing your changes, and making releases.
 ## Prerequisites
 
 - **Apple Silicon, macOS 26** or later. That is for building; a release runs on
-  Apple Silicon and Intel Macs with macOS 15 or later
-  (`bin/lib/universal.sh`), and nothing is built on an Intel Mac.
+  Apple Silicon and Intel machines with macOS 15 or later
+  (`bin/lib/universal.sh`), and nothing is built on an Intel machine.
 - **Xcode** with Swift 6, pointed at by the developer tools:
   ```bash
   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -240,23 +240,23 @@ its name.
 
 With A+ installed, Galaxy.app signs through A+'s shared signing rule,
 `~/.a-plus/lib/signing-route.sh`, which every A+ install writes, so a signing
-can be approved on the phone paired with A+ instead of at the Mac: when A+
-shows you away, or when 1Password's approval at the Mac times out. That covers
-`galaxy update --local` and `bin/release` alike. The phone's card reads
+can be approved on the phone paired with A+ instead of at the machine: when A+
+shows you away, or when 1Password's approval at the machine times out. That
+covers `galaxy update --local` and `bin/release` alike. The phone's card reads
 "Galaxy.app" and names the version and commit being signed, and hears how the
 signing ended. Whichever way the identity comes, it must be the pinned one,
 and the signing prints which route A+'s rule chose, the phone or this machine.
 `GALAXY_SIGNING_ROUTE_LIB` points signing at another copy of the rule.
 
-The rule asks `a-plus` which way to go, and quietly picks the Mac when it
+The rule asks `a-plus` which way to go, and quietly picks the machine when it
 can't run it. So signing looks for `a-plus` on `PATH`, then in
 `~/.local/bin`, where A+ links it; with the rule installed but `a-plus` in
-neither, it signs at the Mac and says why, as it does when the installed rule
-is older than Galaxy's signing (installing A+ again brings it up to date).
-Without the rule, signing is 1Password at the Mac alone.
+neither, it signs at the machine and says why, as it does when the installed
+rule is older than Galaxy's signing (installing A+ again brings it up to
+date). Without the rule, signing is 1Password at the machine alone.
 
 Galaxy joins A+'s signing bundle once, from the repository root, approving the
-1Password prompt at the Mac (A+'s `SETUP.md` has the rest):
+1Password prompt at the machine (A+'s `SETUP.md` has the rest):
 
 ```bash
 . bin/lib/signing-env.sh
