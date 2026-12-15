@@ -26,14 +26,15 @@ branches and releases. This file covers the conventions code here follows.
 
 Each CLI tool lives in its own directory under `tools/`, and the macOS app in
 `GalaxyApp/`. They are released together as one suite version (`VERSION` at
-the repository root); each tool still records its own version.
+the repository root). The `galaxy` tool's version is the suite's; each other
+tool still records its own.
 
 ```
 tools/
 └── statusline/
     ├── README.md           # Tool documentation
     ├── Makefile            # Build configuration
-    ├── shard.yml           # This tool's version, and its Crystal dependencies
+    ├── shard.yml           # This tool's version (galaxy's: VERSION's), and its Crystal dependencies
     ├── src/                # Source code
     └── spec/               # Tests
 ```

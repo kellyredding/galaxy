@@ -151,7 +151,7 @@ describe "galaxy CLI" do
 
       exit_code.should eq(0)
       stderr.should be_empty
-      stdout.strip.should match(/^\d+\.\d+\.\d+$/)
+      stdout.strip.should match(/^galaxy \d+\.\d+\.\d+$/)
     end
 
     it "shows version with -v flag" do
@@ -161,7 +161,7 @@ describe "galaxy CLI" do
 
       exit_code.should eq(0)
       stderr.should be_empty
-      stdout.strip.should match(/^\d+\.\d+\.\d+$/)
+      stdout.strip.should match(/^galaxy \d+\.\d+\.\d+$/)
     end
 
     it "shows version with version command" do
@@ -171,7 +171,7 @@ describe "galaxy CLI" do
 
       exit_code.should eq(0)
       stderr.should be_empty
-      stdout.strip.should match(/^\d+\.\d+\.\d+$/)
+      stdout.strip.should match(/^galaxy \d+\.\d+\.\d+$/)
     end
 
     it "version matches Galaxy::VERSION constant" do
@@ -180,7 +180,7 @@ describe "galaxy CLI" do
       exit_code, stdout, _ = CLITestHelper.run_cli_with_env(["version"])
 
       exit_code.should eq(0)
-      stdout.strip.should eq(Galaxy::VERSION)
+      stdout.strip.should eq("galaxy #{Galaxy::VERSION}")
     end
   end
 

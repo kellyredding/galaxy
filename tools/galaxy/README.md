@@ -23,7 +23,7 @@ Launch Galaxy sessions from the terminal.
 
 ```bash
 galaxy                    # Open Galaxy.app, create session in current directory
-galaxy version            # Show version
+galaxy version            # Show Galaxy's version: galaxy X.Y.Z
 galaxy update             # Update to latest version
 galaxy update preview     # Preview update without changes
 galaxy update force       # Reinstall latest version

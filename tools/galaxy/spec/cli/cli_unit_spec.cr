@@ -26,6 +26,10 @@ describe Galaxy::CLI do
     it "is the version in shard.yml" do
       Galaxy::VERSION.should eq(`shards version "#{File.join(__DIR__, "../..")}"`.strip)
     end
+
+    it "is the suite's version in the repository's VERSION" do
+      Galaxy::VERSION.should eq(File.read(File.join(__DIR__, "../../../../VERSION")).strip)
+    end
   end
 
   describe "GALAXY_DIR" do

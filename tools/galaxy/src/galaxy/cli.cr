@@ -73,7 +73,7 @@ module Galaxy
       end
 
       if show_version_flag
-        puts VERSION
+        puts "galaxy #{VERSION}"
         return
       end
 
@@ -100,7 +100,7 @@ module Galaxy
         puts parser
         return
       when "version"
-        puts VERSION
+        puts "galaxy #{VERSION}"
         return
       when "doctor"
         exit(Doctor.run)
