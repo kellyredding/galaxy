@@ -73,7 +73,7 @@ machine="$(uname -m)"
 macos="$(sw_vers -productVersion)"
 (( ${macos%%.*} >= MIN_MACOS )) || die "Galaxy needs macOS $MIN_MACOS or later; this Mac runs $macos."
 
-work="$(mktemp -d)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-install.XXXXXX")"
 installed_ok=false
 # shellcheck disable=SC2329 # run by the trap below
 gx_cleanup() {
