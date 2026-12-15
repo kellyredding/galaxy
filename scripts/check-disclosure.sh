@@ -136,10 +136,12 @@ scan "bearer or api token"      '\b(sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|xox
 
 # Where the signing key lives is the maintainer's own business. The match stops
 # at the vault; a placeholder vault is all capitals, <anything>, Example...,
-# or the start of a regular expression (the signing scripts' own checks).
+# the start of a regular expression (the signing scripts' own checks), or a
+# $variable that a script (vendored ReleaseKit's signing-identity) fills from
+# 1Password's own reply.
 scan_each "1Password reference to a vault that is not a placeholder" \
   'op://([^/\s"'"'"'`)\]},][^/"'"'"'`)\]},]*)?' \
-  'op://([A-Z]+|<[^>]*>|…|Example[^/]*|[\[(].*)?'
+  'op://([A-Z]+|<[^>]*>|…|Example[^/]*|[\[(].*|\$[A-Za-z_][A-Za-z0-9_]*)?'
 
 # A sign-in address names an account, even the common my.1password.com.
 scan_each "1Password account address that is not a placeholder" \
