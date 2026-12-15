@@ -23,6 +23,26 @@ private def day_cost(today = GalaxyLedger::LedgerTime.today_str)
   daily.empty? ? 0.0 : daily[0].cost
 end
 
+private def days_ago(n : Int32) : String
+  (GalaxyLedger::LedgerTime.now - n.days).to_s("%Y-%m-%d")
+end
+
+# A status-line record a process left on an earlier day.
+private def seed_process_day(lid, date, process_key, cost, tokens)
+  GalaxyLedger::Database.open do |db|
+    db.exec(
+      <<-SQL,
+        INSERT INTO ledger_session_daily_usages (
+          ledger_session_id, date, process_key,
+          baseline_cost_usd, current_cost_usd, cumulative_cost_usd,
+          baseline_tokens, current_tokens, cumulative_tokens
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      SQL
+      lid, date, process_key, cost, cost, cost, tokens, tokens, tokens,
+    )
+  end
+end
+
 describe "daily usage process partitioning" do
   it "an abandoned session reporting $0 does not disturb the working process" do
     # The failure that motivated this work: a session started in a
@@ -187,6 +207,27 @@ describe "daily usage process partitioning" do
     tick(lid, "realproc", 42.00, 520_000)
 
     day_cost(today).should be_close(2.00, 0.001)
+  end
+
+  it "a transcripts record alone today does not anchor a resumed process" do
+    lid = GalaxyLedger::Database.create_session("sess-partition-transcripts-today")
+    today = GalaxyLedger::LedgerTime.today_str
+    seed_process_day(lid, days_ago(1), "proc-a", 50.0, 90_000)
+    GalaxyLedger::Database.add_transcript_usage(lid, {today => GalaxyLedger::TranscriptUsage::Counts.new(10, 20, 30, 40)})
+
+    tick(lid, "proc-b", 52.00, 95_000)
+
+    day_cost(today).should be_close(2.00, 0.001)
+  end
+
+  it "a transcripts record yesterday does not shadow the session's real prior day" do
+    lid = GalaxyLedger::Database.create_session("sess-partition-transcripts-yesterday")
+    seed_process_day(lid, days_ago(2), "proc-a", 50.0, 90_000)
+    GalaxyLedger::Database.add_transcript_usage(lid, {days_ago(1) => GalaxyLedger::TranscriptUsage::Counts.new(10, 20, 30, 40)})
+
+    tick(lid, "proc-b", 52.00, 95_000)
+
+    day_cost.should be_close(2.00, 0.001)
   end
 
   it "keeps one-shot usage on its own partition" do

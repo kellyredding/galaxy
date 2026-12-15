@@ -693,16 +693,24 @@ module GalaxyLedger
           # trips the reset branch, and books the whole counter as new
           # spend. Within the chosen day a MAX is safe, because those
           # rows all belong to the same day's concurrent processes.
+          #
+          # 'transcripts' records hold tokens only, with 0 in every cost
+          # column: as a session's only record of a day they would anchor a
+          # resumed process on $0. Each condition is needed: in the outer
+          # filter alone, a subquery still picks their day and the MAX finds
+          # nothing. An 'a-plus-lead' record stays in: its current_cost_usd
+          # is the lead conversation's total, which a terminal resuming it
+          # inherits.
           reference = db.query_one?(
             <<-SQL,
               SELECT MAX(current_cost_usd), MAX(current_tokens)
               FROM ledger_session_daily_usages
-              WHERE ledger_session_id = ?
+              WHERE ledger_session_id = ? AND process_key <> 'transcripts'
                 AND date = COALESCE(
                   (SELECT date FROM ledger_session_daily_usages
-                    WHERE ledger_session_id = ? AND date = ? LIMIT 1),
+                    WHERE ledger_session_id = ? AND date = ? AND process_key <> 'transcripts' LIMIT 1),
                   (SELECT MAX(date) FROM ledger_session_daily_usages
-                    WHERE ledger_session_id = ? AND date < ?)
+                    WHERE ledger_session_id = ? AND date < ? AND process_key <> 'transcripts')
                 )
             SQL
             ledger_session_id, ledger_session_id, today, ledger_session_id, today,
@@ -912,6 +920,125 @@ module GalaxyLedger
       rescue
         0.0
       end
+    end
+
+    # ============================================================
+    # Transcript Usage
+    # ============================================================
+
+    # The record a transcript reader writes, which the status line never does.
+    TRANSCRIPTS_KEY = "transcripts"
+
+    # The first day Spend counts tokens from transcripts, or nil when none is
+    # set (every day keeps the old figure).
+    def self.transcript_floor : String?
+      open do |db|
+        db.query_one?("SELECT value FROM schema_info WHERE key = 'transcripts_since'", as: String)
+      end
+    rescue
+      nil
+    end
+
+    def self.set_transcript_floor(date : String)
+      open do |db|
+        db.exec("INSERT OR REPLACE INTO schema_info (key, value) VALUES ('transcripts_since', ?)", date)
+      end
+    end
+
+    # A transcript's read marker as stored, the exact text json_extract
+    # returns, or nil before its first read. book_transcript_usage compares
+    # against this same text, so no JSON is compared reformatted.
+    def self.transcript_marker(ledger_session_id : Int64, path : String) : String?
+      open do |db|
+        stored_marker(db, ledger_session_id, path)
+      end
+    rescue
+      nil
+    end
+
+    # Adds a read's counts to the session's 'transcripts' records, day by day,
+    # and moves the file's marker in the same write, only while the marker is
+    # still `expected`: two readers of one file never both book the same
+    # lines. False when another reader moved it first, or on any error.
+    def self.book_transcript_usage(
+      ledger_session_id : Int64,
+      path : String,
+      expected : String?,
+      marker : String,
+      by_day : Hash(String, TranscriptUsage::Counts),
+    ) : Bool
+      booked = open do |db|
+        write_transaction(db) do |cnn|
+          next false unless stored_marker(cnn, ledger_session_id, path) == expected
+          add_transcript_counts(cnn, ledger_session_id, by_day)
+          cnn.exec(
+            "UPDATE ledger_sessions SET context = json_set(context, ?, json(?)) WHERE id = ?",
+            marker_path(path), marker, ledger_session_id,
+          )
+          true
+        end
+      end
+      booked == true
+    rescue
+      false
+    end
+
+    # Adds counts with no marker: the backfill's days before the floor, which
+    # no live read books.
+    def self.add_transcript_usage(ledger_session_id : Int64, by_day : Hash(String, TranscriptUsage::Counts)) : Bool
+      open do |db|
+        write_transaction(db) { |cnn| add_transcript_counts(cnn, ledger_session_id, by_day) }
+      end
+      true
+    rescue
+      false
+    end
+
+    private def self.stored_marker(db : DB::Database | DB::Connection, ledger_session_id : Int64, path : String) : String?
+      db.query_one?(
+        "SELECT json_extract(context, ?) FROM ledger_sessions WHERE id = ?",
+        marker_path(path), ledger_session_id, as: String?)
+    end
+
+    private def self.add_transcript_counts(cnn : DB::Connection, ledger_session_id : Int64, by_day : Hash(String, TranscriptUsage::Counts))
+      by_day.each do |date, c|
+        next if c.zero?
+        cnn.exec(
+          <<-SQL,
+            INSERT INTO ledger_session_daily_usages (
+              ledger_session_id, date, process_key,
+              input_tokens, output_tokens, cache_write_tokens, cache_read_tokens
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (ledger_session_id, date, process_key) DO UPDATE SET
+              input_tokens = ledger_session_daily_usages.input_tokens + excluded.input_tokens,
+              output_tokens = ledger_session_daily_usages.output_tokens + excluded.output_tokens,
+              cache_write_tokens = ledger_session_daily_usages.cache_write_tokens + excluded.cache_write_tokens,
+              cache_read_tokens = ledger_session_daily_usages.cache_read_tokens + excluded.cache_read_tokens,
+              updated_at = datetime('now')
+          SQL
+          ledger_session_id, date, TRANSCRIPTS_KEY, c.input, c.output, c.cache_write, c.cache_read,
+        )
+      end
+    end
+
+    # Keyed by the file's full path: one conversation id can have files in
+    # two project folders. Quoted, since a path holds slashes and dots.
+    private def self.marker_path(path : String) : String
+      %($.transcript_reads."#{path}")
+    end
+
+    # Every Claude conversation id this ledger knows, with its session: the
+    # backfill reads only these, never another machine's synced files.
+    def self.session_identifier_map : Hash(String, Int64)
+      map = {} of String => Int64
+      open do |db|
+        db.query("SELECT session_identifier, ledger_session_id FROM ledger_session_identifiers") do |rs|
+          rs.each { map[rs.read(String)] = rs.read(Int64) }
+        end
+      end
+      map
+    rescue
+      {} of String => Int64
     end
 
     # Atomically stamp last_stop_cwd into the session's context JSON.

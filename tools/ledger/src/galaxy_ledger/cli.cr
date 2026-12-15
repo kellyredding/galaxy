@@ -111,6 +111,8 @@ module GalaxyLedger
         handle_list_files_command(rest)
       when "update-session-metrics"
         handle_update_session_metrics_command(rest)
+      when "read-usage"
+        handle_read_usage_command(rest)
       when "publish"
         handle_publish_command(rest)
       when "doctor"
@@ -183,6 +185,7 @@ module GalaxyLedger
 
       Session Metrics:
         update-session-metrics  Update session metrics from stdin JSON
+        read-usage              Count a transcript's new tokens (hooks)
 
       Event Publishing:
         publish                 Publish an event to Galaxy.app
@@ -2163,6 +2166,55 @@ module GalaxyLedger
             "usd": 0.15
           }
         }
+      HELP
+    end
+
+    private def self.handle_read_usage_command(args : Array(String))
+      if args.first? == "-h" || args.first? == "--help"
+        show_read_usage_help
+        return
+      end
+
+      lsid_str : String? = nil
+      path : String? = nil
+      i = 0
+      while i < args.size
+        value = args[i + 1]?
+        case args[i]
+        when "--ledger-session-id" then lsid_str = value
+        when "--transcript"        then path = value
+        else                            read_usage_error("unknown option '#{args[i]}'")
+        end
+        i += 2
+      end
+
+      ledger_session_id = lsid_str.try(&.to_i64?) || read_usage_error("--ledger-session-id must be a number")
+      transcript = path.presence || read_usage_error("--transcript is required")
+      TranscriptUsage.read(ledger_session_id, transcript)
+    end
+
+    private def self.read_usage_error(message : String) : NoReturn
+      STDERR.puts "Error: #{message}"
+      STDERR.puts "Run 'galaxy-ledger read-usage --help' for usage"
+      exit(1)
+    end
+
+    private def self.show_read_usage_help
+      puts <<-HELP
+      galaxy-ledger read-usage - Count a transcript's new tokens
+
+      USAGE:
+        galaxy-ledger read-usage --ledger-session-id N --transcript PATH
+
+      DESCRIPTION:
+        Reads the lines added to a Claude Code transcript since its last read
+        (and, for a conversation's main file, its subagents' files) and adds
+        each request's input, output, cache-write and cache-read tokens to the
+        session's 'transcripts' record for the local day of the request. Each
+        request counts once, by its id. The Stop, SubagentStop and SessionEnd
+        hooks start it detached.
+
+        Silent, and exits 0 whatever was read. Exits 1 on a bad argument.
       HELP
     end
 

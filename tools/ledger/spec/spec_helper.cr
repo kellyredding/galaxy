@@ -322,6 +322,71 @@ def with_queue_transcript(
   end
 end
 
+# One transcript line for an API request, as Claude Code writes an assistant
+# record: counts are input, output, cache write and cache read.
+def usage_record(
+  request_id : String,
+  at : Time,
+  counts : Array(Int32 | Int64),
+  session : String = "spec-conv",
+  model : String = "claude-spec-model",
+) : String
+  {
+    "type"      => "assistant",
+    "sessionId" => session,
+    "requestId" => request_id,
+    "timestamp" => at.to_utc.to_s("%Y-%m-%dT%H:%M:%S.%LZ"),
+    "message"   => {
+      "id"    => "msg_#{request_id}",
+      "model" => model,
+      "usage" => {
+        "input_tokens"                => counts[0],
+        "output_tokens"               => counts[1],
+        "cache_creation_input_tokens" => counts[2],
+        "cache_read_input_tokens"     => counts[3],
+      },
+    },
+  }.to_json
+end
+
+# A session's 'transcripts' token columns summed over its records (or one
+# day's): input, output, cache write, cache read.
+def transcript_tokens(ledger_session_id : Int64, date : String? = nil) : Array(Int64)
+  GalaxyLedger::Database.open do |db|
+    db.query_one(
+      <<-SQL,
+        SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+               COALESCE(SUM(cache_write_tokens), 0), COALESCE(SUM(cache_read_tokens), 0)
+        FROM ledger_session_daily_usages
+        WHERE ledger_session_id = ? AND process_key = 'transcripts' AND (? IS NULL OR date = ?)
+      SQL
+      ledger_session_id, date, date,
+      as: {Int64, Int64, Int64, Int64},
+    ).to_a
+  end
+end
+
+# The reader runs detached from a hook, so its counts land a moment later.
+def wait_for_transcript_tokens(ledger_session_id : Int64, timeout : Time::Span = 3.seconds) : Array(Int64)
+  deadline = Time.monotonic + timeout
+  loop do
+    counts = transcript_tokens(ledger_session_id)
+    return counts if counts.sum > 0 || Time.monotonic > deadline
+    sleep 50.milliseconds
+  end
+end
+
+# A folder for transcript fixtures, removed afterwards.
+def with_transcript_dir(&)
+  dir = Path.new(Dir.tempdir) / "galaxy-ledger-transcripts-#{Random.rand(1_000_000)}"
+  Dir.mkdir_p(dir)
+  begin
+    yield dir
+  ensure
+    FileUtils.rm_rf(dir.to_s)
+  end
+end
+
 # Swap the no-op timeline binary for one that logs what it was asked to
 # record, and yield the log path.
 #

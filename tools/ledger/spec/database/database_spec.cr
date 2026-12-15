@@ -1408,6 +1408,80 @@ describe GalaxyLedger::Database do
   # Spend Aggregation with Oneshot Data
   # ============================================================
 
+  describe "transcript usage records" do
+    counts = GalaxyLedger::TranscriptUsage::Counts
+
+    it "adds each day's counts to the 'transcripts' record" do
+      lid = GalaxyLedger::Database.create_session("sess-transcripts-add")
+      today = GalaxyLedger::LedgerTime.today_str
+      2.times { GalaxyLedger::Database.add_transcript_usage(lid, {today => counts.new(1, 2, 3, 4)}) }
+
+      GalaxyLedger::Database.open do |db|
+        rows = [] of {String, Float64, Int64, Float64, Int64}
+        db.query(
+          "SELECT process_key, cumulative_cost_usd, cumulative_tokens, oneshot_cost_usd, oneshot_tokens " \
+          "FROM ledger_session_daily_usages WHERE ledger_session_id = ?", lid,
+        ) do |rs|
+          rs.each { rows << {rs.read(String), rs.read(Float64), rs.read(Int64), rs.read(Float64), rs.read(Int64)} }
+        end
+        rows.should eq([{"transcripts", 0.0, 0_i64, 0.0, 0_i64}])
+      end
+      transcript_tokens(lid, today).should eq([2, 4, 6, 8])
+    end
+
+    it "moves the marker in the same write, and refuses a marker another reader moved" do
+      lid = GalaxyLedger::Database.create_session("sess-transcripts-marker")
+      today = GalaxyLedger::LedgerTime.today_str
+      path = "/spec/proj/conv-a.jsonl"
+
+      GalaxyLedger::Database.book_transcript_usage(lid, path, nil, %({"offset":10}), {today => counts.new(1, 1, 1, 1)}).should be_true
+      GalaxyLedger::Database.book_transcript_usage(lid, path, nil, %({"offset":20}), {today => counts.new(5, 5, 5, 5)}).should be_false
+      transcript_tokens(lid).should eq([1, 1, 1, 1])
+
+      stored = GalaxyLedger::Database.transcript_marker(lid, path)
+      GalaxyLedger::Database.book_transcript_usage(lid, path, stored, %({"offset":20}), {today => counts.new(5, 5, 5, 5)}).should be_true
+      transcript_tokens(lid).should eq([6, 6, 6, 6])
+      JSON.parse(GalaxyLedger::Database.transcript_marker(lid, path).not_nil!)["offset"].as_i.should eq(20)
+    end
+
+    it "keeps a marker per path beside the status line's keys" do
+      lid = GalaxyLedger::Database.create_session("sess-transcripts-paths")
+      GalaxyLedger::Database.merge_session_context(lid, "previous_cwd", "/spec/cwd")
+      today = GalaxyLedger::LedgerTime.today_str
+      one = "/spec/proj/conv-a.jsonl"
+      two = "/spec/proj/conv-a/subagents/agent-a1.jsonl"
+
+      GalaxyLedger::Database.book_transcript_usage(lid, one, nil, %({"offset":1}), {today => counts.new(1, 0, 0, 0)})
+      GalaxyLedger::Database.book_transcript_usage(lid, two, nil, %({"offset":2}), {today => counts.new(1, 0, 0, 0)})
+
+      context = JSON.parse(GalaxyLedger::Database.get_session_by_id(lid).not_nil!.context)
+      context["previous_cwd"].as_s.should eq("/spec/cwd")
+      context["transcript_reads"][one]["offset"].as_i.should eq(1)
+      context["transcript_reads"][two]["offset"].as_i.should eq(2)
+    end
+
+    it "skips a day whose counts are all zero" do
+      lid = GalaxyLedger::Database.create_session("sess-transcripts-zero")
+      GalaxyLedger::Database.add_transcript_usage(lid, {GalaxyLedger::LedgerTime.today_str => counts.new})
+
+      GalaxyLedger::Database.open do |db|
+        db.scalar("SELECT COUNT(*) FROM ledger_session_daily_usages WHERE ledger_session_id = ?", lid).as(Int64).should eq(0)
+      end
+    end
+  end
+
+  describe ".transcript_floor" do
+    it "is nil when none is set" do
+      GalaxyLedger::Database.open { |db| db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'") }
+      GalaxyLedger::Database.transcript_floor.should be_nil
+    end
+
+    it "is the stamped date once set" do
+      GalaxyLedger::Database.set_transcript_floor("2026-11-16")
+      GalaxyLedger::Database.transcript_floor.should eq("2026-11-16")
+    end
+  end
+
   describe "spend aggregation with oneshot data" do
     it "spend_summary includes oneshot costs in totals" do
       lid = GalaxyLedger::Database.create_session("sess-spend-oneshot-1")
