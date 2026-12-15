@@ -75,13 +75,15 @@ gx_signing_load_route() {
   # shellcheck source=/dev/null # A+'s, installed with A+
   source "$route_lib"
   if ! declare -F ap_rk_key_source >/dev/null || ! declare -F rk_key_done >/dev/null; then
-    echo "Signing at this machine: A+'s installed signing route predates ReleaseKit's key source; installing A+ again brings it" >&2
+    echo "Signing at this machine: A+'s installed signing route is older than Galaxy's signing; install A+ again to sign from the phone" >&2
     return 1
   fi
   # Defined after the route's own, so it replaces it.
   # shellcheck disable=SC2329 # ReleaseKit's hook, called by its signing-env.sh
   rk_key_source() {
-    echo "A+'s signing route for $2: $(ap_signing_route "$1")" >&2
+    local gx_route_where="this machine"
+    if [[ "$(ap_signing_route "$1")" == phone ]]; then gx_route_where="the phone"; fi
+    echo "A+'s signing route for $2: $gx_route_where" >&2
     ap_rk_key_source "$@"
   }
 }

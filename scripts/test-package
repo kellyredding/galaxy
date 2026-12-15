@@ -252,7 +252,7 @@ tp_signing=(GALAXY_SIGNING_ROUTE_LIB="$tmp/signing-route.sh"
 TP_SIGN=op tp_package "${tp_signing[@]}"
 tp_check "with the release identity: tells A+'s route the version and commit it signs" \
   grep -qxF "what Galaxy 1.2.3 ($tp_commit)" "$tmp/d/calls"
-tp_check "with the release identity: names the route" tp_says "A+'s signing route for Galaxy.app: phone"
+tp_check "with the release identity: names the route" tp_says "A+'s signing route for Galaxy.app: the phone"
 tp_check "with the release identity: the route's refusal passes through unchanged" \
   eval 'test "$status" = 3 && tp_says "Nothing was signed: the phone declined." && tp_says "bin/package: signing failed"'
 tp_check "with the release identity, refused: signs nothing, writes no archive" \

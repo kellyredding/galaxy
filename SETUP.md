@@ -245,15 +245,15 @@ shows you away, or when 1Password's approval at the Mac times out. That covers
 `galaxy update --local` and `bin/release` alike. The phone's card reads
 "Galaxy.app" and names the version and commit being signed, and hears how the
 signing ended. Whichever way the identity comes, it must be the pinned one,
-and the signing prints which route A+'s rule chose, `phone` or `mac`.
+and the signing prints which route A+'s rule chose, the phone or this machine.
 `GALAXY_SIGNING_ROUTE_LIB` points signing at another copy of the rule.
 
 The rule asks `a-plus` which way to go, and quietly picks the Mac when it
 can't run it. So signing looks for `a-plus` on `PATH`, then in
 `~/.local/bin`, where A+ links it; with the rule installed but `a-plus` in
 neither, it signs at the Mac and says why, as it does when the installed rule
-predates ReleaseKit's key source (installing A+ again brings it). Without the
-rule, signing is 1Password at the Mac alone.
+is older than Galaxy's signing (installing A+ again brings it up to date).
+Without the rule, signing is 1Password at the Mac alone.
 
 Galaxy joins A+'s signing bundle once, from the repository root, approving the
 1Password prompt at the Mac (A+'s `SETUP.md` has the rest):

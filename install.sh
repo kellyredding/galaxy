@@ -69,9 +69,9 @@ die() { printf '%sinstall.sh: %s%s\n' "$RED" "$*" "$NC" >&2; exit 1; }
 [[ "$(uname -s)" == "Darwin" ]] || die "Galaxy runs on macOS only."
 machine="$(uname -m)"
 [[ "$machine" == "arm64" || "$machine" == "x86_64" ]] \
-  || die "Galaxy runs on Apple Silicon (arm64) or Intel (x86_64) Macs; this one is $machine."
+  || die "Galaxy releases are built for Apple Silicon (arm64) or Intel (x86_64) only."
 macos="$(sw_vers -productVersion)"
-(( ${macos%%.*} >= MIN_MACOS )) || die "Galaxy needs macOS $MIN_MACOS or later; this Mac runs $macos."
+(( ${macos%%.*} >= MIN_MACOS )) || die "Galaxy needs macOS $MIN_MACOS or later; this machine runs $macos."
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-install.XXXXXX")"
 installed_ok=false
@@ -144,9 +144,9 @@ manifest_field() { sed -n "s/^  \"$1\": \"\{0,1\}\([^\",]*\)\"\{0,1\},\{0,1\}$/\
 runs_on="$(manifest_field archs "$pkg/manifest.json")"; runs_on="${runs_on:-arm64}"
 needs_macos="$(manifest_field min_macos "$pkg/manifest.json")"; needs_macos="${needs_macos:-26}"
 [[ " $runs_on " == *" $machine "* ]] \
-  || die "this archive runs on $runs_on only; this Mac is $machine. Nothing was installed."
+  || die "this archive runs on $runs_on only; this machine is $machine. Nothing was installed."
 (( ${macos%%.*} >= ${needs_macos%%.*} )) \
-  || die "this archive needs macOS $needs_macos or later; this Mac runs $macos. Nothing was installed."
+  || die "this archive needs macOS $needs_macos or later; this machine runs $macos. Nothing was installed."
 
 # macOS ties Galaxy's Full Disk Access and notification permission to the
 # app's signature, so an app signed any other way would silently lose them.

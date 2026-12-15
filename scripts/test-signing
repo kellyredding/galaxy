@@ -301,7 +301,7 @@ tsg_check "A+'s route not installed: signs at this machine without it" \
   eval 'test "$status" = 0 && tsg_never "^route " && tsg_never "^a-plus " && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
 tsg_check "A+'s route not installed: says nothing of A+" tsg_silent_on "A+"
 
-TSG_PREDATES="Signing at this machine: A+'s installed signing route predates ReleaseKit's key source; installing A+ again brings it"
+TSG_PREDATES="Signing at this machine: A+'s installed signing route is older than Galaxy's signing; install A+ again to sign from the phone"
 TSG_LIB=old tsg_sign "ok"
 tsg_check "an installed route that predates ReleaseKit's key source: signs at this machine" \
   eval 'test "$status" = 0 && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
@@ -312,12 +312,12 @@ tsg_check "an installed route that predates ReleaseKit's key source: never asks 
 TSG_LIB=installed tsg_sign "ok"
 tsg_check "A+'s route installed: follows it" \
   eval 'test "$status" = 0 && tsg_calls "^route galaxy-mac-release|" 1 && tsg_signed_with "$TSG_PIN"'
-tsg_check "A+'s route installed: names the route" tsg_says "$TSG_ROUTE_LINE mac"
+tsg_check "A+'s route installed: names the route" tsg_says "$TSG_ROUTE_LINE this machine"
 
 TSG_LIB=installed TSG_APLUS=home TSG_ENV=TSG_ROUTE=phone tsg_sign "ok"
 tsg_check "a-plus only in ~/.local/bin: A+'s route finds it and takes the phone's route" \
   eval 'test "$status" = 0 && tsg_calls "^a-plus signing route galaxy-mac-release$" 2 && tsg_never "^op " && tsg_signed_with "$TSG_PIN"'
-tsg_check "a-plus only in ~/.local/bin: names the route" tsg_says "$TSG_ROUTE_LINE phone"
+tsg_check "a-plus only in ~/.local/bin: names the route" tsg_says "$TSG_ROUTE_LINE the phone"
 tsg_check "a-plus only in ~/.local/bin: reports signed, once" \
   eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
 tsg_check "a-plus only in ~/.local/bin: no notice" tsg_silent_on "$TSG_NOTICE"
@@ -338,7 +338,7 @@ tsg_check "route at this machine: the route reads the file and the password, onc
 tsg_check "route at this machine: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
 tsg_check "route at this machine: never reports to a card" tsg_never '^a-plus signing done'
 tsg_check "route at this machine: no password in the output" tsg_quiet
-tsg_check "route at this machine: names the route" tsg_says "$TSG_ROUTE_LINE mac"
+tsg_check "route at this machine: names the route" tsg_says "$TSG_ROUTE_LINE this machine"
 
 TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign "ok"
 tsg_check "route at this machine, an identity that isn't the pinned one: refused" \
@@ -363,7 +363,7 @@ tsg_check "phone: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
 tsg_check "phone: reports signed, once" eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
 tsg_check "phone: the search list ends as it began" tsg_list_restored
 tsg_check "phone: no password in the output" tsg_quiet
-tsg_check "phone: names the route" tsg_says "$TSG_ROUTE_LINE phone"
+tsg_check "phone: names the route" tsg_says "$TSG_ROUTE_LINE the phone"
 
 TSG_ENV="TSG_ROUTE=phone TSG_KEY_IDENTITY=$TSG_OTHER" tsg_sign "ok"
 tsg_check "phone, an identity that isn't the pinned one: exits 1, saying so" \
