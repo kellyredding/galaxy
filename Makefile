@@ -142,11 +142,12 @@ galaxy-build:
 galaxy-dev:
 	$(MAKE) -C tools/galaxy dev
 
+# Its specs run the signing scripts, so inside the guard (see signing-test).
 galaxy-test:
-	$(MAKE) -C tools/galaxy test
+	./scripts/keychain-list-guard $(MAKE) -C tools/galaxy test
 
 galaxy-check:
-	$(MAKE) -C tools/galaxy check
+	./scripts/keychain-list-guard $(MAKE) -C tools/galaxy check
 
 galaxy-install:
 	$(MAKE) -C tools/galaxy install
@@ -207,18 +208,23 @@ hooks-test:
 install-guard-check:
 	./scripts/check-install-guard.sh
 
+# Every test that runs signing code sets HOME to a sandbox of its own and runs
+# inside scripts/keychain-list-guard, which fails it if the user's keychain
+# search list changed meanwhile.
+
 # bin/package and bin/release with stand-in builds and checks: what runs side
-# by side, and that a failure stops them before staging, signing or packaging.
+# by side, that a failure stops them before staging, signing or packaging, and
+# that an agent releases only on Kelly's word naming Galaxy.
 package-test:
-	./scripts/test-package
+	./scripts/keychain-list-guard ./scripts/test-package
 
 release-test:
-	./scripts/test-release
+	./scripts/keychain-list-guard ./scripts/test-release
 
 # bin/lib/sign-app.sh with and without A+'s signing route, and install.sh's
 # certificate check, against stand-ins: only the pinned identity signs.
 signing-test:
-	./scripts/test-signing
+	./scripts/keychain-list-guard ./scripts/test-signing
 
 # The vendored ReleaseKit is its tag's, file for file, and releasekit.conf
 # holds only choices it knows.
@@ -228,8 +234,8 @@ releasekit-check:
 # install.sh held to ReleaseKit's RULES.md on an archive signed ad hoc, which
 # the installer test's codesign shows signed with Galaxy's own certificate.
 install-test:
-	bin/package --local --sign adhoc --out dist/install-test
-	vendor/ReleaseKit/test/installer --install-sh install.sh \
+	./scripts/keychain-list-guard bin/package --local --sign adhoc --out dist/install-test
+	./scripts/keychain-list-guard vendor/ReleaseKit/test/installer --install-sh install.sh \
 	  --archive dist/install-test/galaxy-darwin.tar.gz --pass --no-register \
 	  --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
 	  --version-cmd .claude/galaxy/bin/galaxy \
@@ -248,4 +254,4 @@ TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 #
 # Deliberately not wired into `all`, which is a build target.
 check: audit scripts-check
-	scripts/checks $(TOOLS)
+	./scripts/keychain-list-guard scripts/checks $(TOOLS)
