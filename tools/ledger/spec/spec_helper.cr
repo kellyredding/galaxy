@@ -179,9 +179,17 @@ end
 Spec.before_each do
   db_path = SPEC_DATABASE_PATH.to_s
 
+  # A spec that deleted the database leaves the next one to create it, and a
+  # new database stamps today as the transcripts floor; make it here, so the
+  # delete below clears that floor too.
+  GalaxyLedger::Database.create_schema unless File.exists?(db_path)
+
   begin
     db = DB.open("sqlite3://#{db_path}")
     db.exec("PRAGMA busy_timeout=5000")
+    # With no floor, Spend keeps the old token figure on every day; a spec
+    # about transcript tokens sets its own.
+    db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'")
     db.exec("DELETE FROM ledger_artifacts")
     db.exec("DELETE FROM ledger_session_pids")
     db.exec("DELETE FROM ledger_session_identifiers")

@@ -93,6 +93,25 @@ describe GalaxyLedger::Database do
         indexes.should contain("idx_files_session")
       end
     end
+
+    it "creates the transcript token columns and the transcripts floor" do
+      db_path = GalaxyLedger::Database.database_path
+      File.delete(db_path) if File.exists?(db_path)
+      GalaxyLedger::Database.create_schema
+
+      GalaxyLedger::Database.open do |db|
+        columns = [] of String
+        db.query("SELECT name FROM pragma_table_info('ledger_session_daily_usages')") do |rs|
+          rs.each { columns << rs.read(String) }
+        end
+        columns.should contain("input_tokens")
+        columns.should contain("output_tokens")
+        columns.should contain("cache_write_tokens")
+        columns.should contain("cache_read_tokens")
+        db.query_one("SELECT value FROM schema_info WHERE key = 'transcripts_since'", as: String)
+          .should eq(GalaxyLedger::LedgerTime.today_str)
+      end
+    end
   end
 
   describe ".delete_session" do
@@ -1622,6 +1641,76 @@ describe GalaxyLedger::Database do
         row = row.not_nil!
         row[:cost].should eq(0.0)
         row[:tokens].should eq(0_i64)
+      end
+    end
+  end
+
+  # ============================================================
+  # Migration: 0.10.0
+  # ============================================================
+
+  describe "0.10.0 migration" do
+    after_each do
+      db_path = GalaxyLedger::Database.database_path
+      File.delete(db_path) if File.exists?(db_path)
+    end
+
+    it "adds the transcript token columns and stamps the floor, keeping every figure" do
+      db_path = GalaxyLedger::Database.database_path
+      File.delete(db_path) if File.exists?(db_path)
+
+      DB.open("sqlite3://#{db_path}") do |db|
+        db.exec("PRAGMA journal_mode=WAL")
+        db.exec("CREATE TABLE schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.exec("INSERT INTO schema_info (key, value) VALUES ('version', '0.9.0')")
+        db.exec("CREATE TABLE ledger_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, current_session_identifier TEXT, context TEXT NOT NULL DEFAULT '{}')")
+        db.exec(<<-SQL)
+          CREATE TABLE ledger_session_daily_usages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ledger_session_id INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            process_key TEXT NOT NULL DEFAULT 'legacy',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            baseline_cost_usd REAL NOT NULL DEFAULT 0.0,
+            current_cost_usd REAL NOT NULL DEFAULT 0.0,
+            cumulative_cost_usd REAL NOT NULL DEFAULT 0.0,
+            baseline_tokens INTEGER NOT NULL DEFAULT 0,
+            current_tokens INTEGER NOT NULL DEFAULT 0,
+            cumulative_tokens INTEGER NOT NULL DEFAULT 0,
+            oneshot_cost_usd REAL NOT NULL DEFAULT 0.0,
+            oneshot_tokens INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE,
+            UNIQUE(ledger_session_id, date, process_key)
+          )
+        SQL
+        db.exec("INSERT INTO ledger_sessions (current_session_identifier) VALUES ('migration-0-10-0')")
+        db.exec(
+          "INSERT INTO ledger_session_daily_usages (ledger_session_id, date, process_key, baseline_cost_usd, current_cost_usd, cumulative_cost_usd, baseline_tokens, current_tokens, cumulative_tokens, oneshot_cost_usd, oneshot_tokens) " \
+          "VALUES (1, '2026-12-14', 'conv-a', 30.0, 35.2, 35.2, 250000, 253524, 253524, 0.5, 1200)"
+        )
+      end
+
+      read_row = ->(db : DB::Database) {
+        db.query_one(
+          "SELECT baseline_cost_usd, current_cost_usd, cumulative_cost_usd, baseline_tokens, current_tokens, cumulative_tokens, " \
+          "oneshot_cost_usd, oneshot_tokens, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens " \
+          "FROM ledger_session_daily_usages WHERE ledger_session_id = 1",
+          as: {Float64, Float64, Float64, Int64, Int64, Int64, Float64, Int64, Int64, Int64, Int64, Int64},
+        )
+      }
+
+      GalaxyLedger::Database.open do |db|
+        GalaxyLedger::Migrations.get_database_version(db).should eq(GalaxyLedger::VERSION)
+        db.query_one("SELECT value FROM schema_info WHERE key = 'transcripts_since'", as: String)
+          .should eq(GalaxyLedger::LedgerTime.today_str)
+        read_row.call(db).should eq({30.0, 35.2, 35.2, 250000_i64, 253524_i64, 253524_i64, 0.5, 1200_i64, 0_i64, 0_i64, 0_i64, 0_i64})
+
+        GalaxyLedger::Database.write_transaction(db) do |cnn|
+          GalaxyLedger::Migrations.migrations["0.10.0"].call(cnn)
+        end
+        read_row.call(db).should eq({30.0, 35.2, 35.2, 250000_i64, 253524_i64, 253524_i64, 0.5, 1200_i64, 0_i64, 0_i64, 0_i64, 0_i64})
+        db.scalar("SELECT COUNT(*) FROM schema_info WHERE key = 'transcripts_since'").as(Int64).should eq(1)
       end
     end
   end

@@ -179,6 +179,10 @@ module GalaxyLedger
           cumulative_tokens INTEGER NOT NULL DEFAULT 0,
           oneshot_cost_usd REAL NOT NULL DEFAULT 0.0,
           oneshot_tokens INTEGER NOT NULL DEFAULT 0,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_read_tokens INTEGER NOT NULL DEFAULT 0,
           FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE,
           UNIQUE(ledger_session_id, date, process_key)
         )
@@ -222,6 +226,11 @@ module GalaxyLedger
 
       # Indexes for ledger_session_files
       db.exec("CREATE INDEX IF NOT EXISTS idx_files_session ON ledger_session_files(ledger_session_id)")
+
+      db.exec(
+        "INSERT OR IGNORE INTO schema_info (key, value) VALUES ('transcripts_since', ?)",
+        LedgerTime.today_str,
+      )
 
       # Stamp with current version (fresh installs get latest schema)
       Migrations.set_database_version(db, GalaxyLedger::VERSION)

@@ -798,6 +798,21 @@ module GalaxyLedger
         ).each { |i| db.exec("DROP INDEX IF EXISTS #{i}") }
         mark_vacuum_pending(db) if had_notes
       },
+      "0.10.0" => ->(db : DB::Connection) {
+        # Every token each request used, read from the session's transcripts
+        # onto a 'transcripts' record of its own. Columns are only added, each
+        # defaulting to 0, so every existing record keeps its figures.
+        %w(input_tokens output_tokens cache_write_tokens cache_read_tokens).each do |name|
+          next if column?(db, "ledger_session_daily_usages", name)
+          db.exec("ALTER TABLE ledger_session_daily_usages ADD COLUMN #{name} INTEGER NOT NULL DEFAULT 0")
+        end
+        # Spend counts transcript tokens from this day on and keeps the old
+        # figure before it; backfill-usage moves it back.
+        db.exec(
+          "INSERT OR IGNORE INTO schema_info (key, value) VALUES ('transcripts_since', ?)",
+          LedgerTime.today_str,
+        )
+      },
     } of String => Proc(DB::Connection, Nil)
 
     # Swappable so specs can run migrations of their own, and act between the
