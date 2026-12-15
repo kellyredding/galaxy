@@ -103,8 +103,10 @@ others fails there.
 
 ```bash
 make hooks                 # once per checkout: turn on the commit hooks
-make check                 # disclosure audit, then every tool's lint + specs
+make check                 # disclosure audit, the scripts' tests and the vendored
+                           # ReleaseKit's check, then every tool's lint + specs
 make app-check             # the app's Debug build and its smoke checks
+make install-test          # install.sh held to ReleaseKit's rules, on an ad hoc archive
 make -C tools/ledger dev   # one tool's development binary
 ```
 
@@ -144,9 +146,11 @@ audit.
 
 Releases are made from `main` after it catches up with `development`:
 
-1. On a branch off `development`, bump `VERSION` (the suite version) and the
-   `version:` in each changed tool's `shard.yml`, the only place a tool's
-   version is written; the binary reads it when it is built.
+1. On a branch off `development`, bump `VERSION` (the suite version), the
+   quoted `version:` in `tools/galaxy/shard.yml` to match it (`galaxy
+   --version` prints it, and `bin/release` refuses the two differing), and the
+   `version:` in each other changed tool's `shard.yml`, the only place a
+   tool's version is written; the binary reads it when it is built.
 2. In the same branch, add `release-notes/vX.Y.Z.md`: the changes since the
    last release, grouped by what a user notices. Each group is a `###` heading
    led by an emoji, with two or three bullets under it. Ask your agent to draft
@@ -166,11 +170,19 @@ Releases are made from `main` after it catches up with `development`:
    bin/release             # tag vX.Y.Z and publish the GitHub release
    ```
 
+A release is Kelly's: an agent runs `bin/release` only relayed, on his word
+to a project's lead, which the installed `a-plus` CLI's records must show
+(`bin/release --help`); any agent may run `--dry-run` and show him what it
+prints.
+
+`bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
+tag in `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
+Galaxy's choices, `bin/lib/app.sh` its names, and each script its hooks.
 `bin/release` refuses without the notes file. It runs every check, packages,
-verifies the archive (versions, commit, a clean tree, the signing authority,
-both architectures and the minimum macOS of every binary),
-then tags and publishes, with the notes under the install instructions as the
-release description. Users get it with `galaxy update`. It commits nothing,
+verifies the archive (versions, commit, a clean tree, every signature by the
+pinned certificate, both architectures and the minimum macOS of every
+binary), then tags and publishes, with the notes under the install
+instructions as the release description. Users get it with `galaxy update`. It commits nothing,
 only a tag, so `main` and `development` stay on the same commit; switch back to
 `development` afterwards.
 
@@ -190,7 +202,8 @@ harmless. A tag for this version on a different commit is refused: bump
 
 Releases are signed with a self-signed identity, whose certificate's common
 name is "Galaxy Release Signing", kept only in 1Password. Packaging fetches it
-into a throwaway keychain and deletes that afterwards.
+into a throwaway keychain, signs Galaxy.app and every tool with it, and deletes
+the keychain afterwards.
 
 Signing finds the identity through two variables, which you set in your own
 shell profile. The repository names no 1Password account, vault or item, and
@@ -202,9 +215,10 @@ export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'          # the identity's it
 ```
 
 Without either, or with an item that is not `op://VAULT/ITEM`, `bin/package`
-(and so `galaxy update --local`), `bin/release`, `bin/lib/sign-app.sh op` and
-`bin/signing-identity` refuse with exit 2 before doing any work. `bin/package
---local --sign adhoc` needs neither.
+(and so `galaxy update --local`), `bin/release` and `bin/lib/sign-app.sh op`
+refuse with exit 2 before doing any work. `bin/package --local --sign adhoc`
+needs neither, and `bin/signing-identity --help` says what it does without
+the item variable.
 
 ```bash
 bin/signing-identity show     # its SHA-1
@@ -215,9 +229,12 @@ Every release must be signed with the same identity: macOS keys privacy
 permissions to it, so a new one makes every user grant them again. Its
 certificate's SHA-1 is pinned as `GX_MAC_RELEASE_SHA1` in
 `bin/lib/signing-env.sh`, with a copy in `install.sh`, which runs on its own
-when downloaded (`make check` refuses the two differing). Signing refuses any
-other identity, and `install.sh` and `bin/release` any app another
-certificate signed, whatever its name.
+when downloaded (`make check` refuses the two differing). The certificate
+itself, public, is `certificates/galaxy-release.der`, which `make
+install-test` gives ReleaseKit's installer test so an archive signed ad hoc
+passes `install.sh`'s pin. Signing refuses any other identity, and
+`install.sh` and `bin/release` anything another certificate signed, whatever
+its name.
 
 ### Approving a signing on your phone
 
@@ -234,15 +251,16 @@ and the signing prints which route A+'s rule chose, `phone` or `mac`.
 The rule asks `a-plus` which way to go, and quietly picks the Mac when it
 can't run it. So signing looks for `a-plus` on `PATH`, then in
 `~/.local/bin`, where A+ links it; with the rule installed but `a-plus` in
-neither, it signs at the Mac and says why. Without the rule, signing is
-1Password at the Mac alone, as before.
+neither, it signs at the Mac and says why, as it does when the installed rule
+predates ReleaseKit's key source (installing A+ again brings it). Without the
+rule, signing is 1Password at the Mac alone.
 
 Galaxy joins A+'s signing bundle once, from the repository root, approving the
 1Password prompt at the Mac (A+'s `SETUP.md` has the rest):
 
 ```bash
 . bin/lib/signing-env.sh
-a-plus signing keys enroll "$GX_MAC_SIGNING" --item "$GALAXY_SIGNING_OP_ITEM" \
+a-plus signing keys enroll "$RK_SIGNING_NAME" --item "$GALAXY_SIGNING_OP_ITEM" \
   --kind mac-p12 --pin "sha1:$GX_MAC_RELEASE_SHA1" --title "Galaxy.app"
 ```
 

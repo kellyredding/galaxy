@@ -1,9 +1,10 @@
 # shellcheck shell=bash
-# Sourced by bin/lib/sign-app.sh, bin/package, bin/release and
-# bin/signing-identity: which release identity signs Galaxy.app, and where it
-# lives in 1Password. Two
-# variables name it, set in the maintainer's own shell profile, never in this
-# repository, and neither has a default:
+# Galaxy's signing settings for ReleaseKit's cores (vendor/ReleaseKit): where
+# the release identity lives in 1Password, the pin every signing checks
+# against, the advice only Galaxy can give when 1Password fails, and the one
+# seam onto A+'s installed signing-route.sh. Sourced by bin/lib/app.sh. Two
+# variables name the identity, set in the maintainer's own shell profile,
+# never in this repository, and neither has a default:
 #
 #   GALAXY_SIGNING_OP_ACCOUNT  the 1Password account holding the identity: its
 #                              sign-in address or account ID (op --account)
@@ -14,59 +15,73 @@
 # case without colons, as `security find-identity` prints it. It is public,
 # and Galaxy's Full Disk Access is tied to it: signing refuses any other
 # identity, and install.sh keeps a copy of it (scripts/test-signing checks the
-# two match).
-# shellcheck disable=SC2034 # read by bin/lib/sign-app.sh and bin/release
+# two match). Its certificate is committed as certificates/galaxy-release.der.
 GX_MAC_RELEASE_SHA1="71C7DBBBF17C1A4AE4D2973A4864334691DB172A"
 
-# The signing's name in A+'s signing bundle, which A+'s phone card and CLI pass
-# along as plain data.
-# shellcheck disable=SC2034 # read by bin/lib/sign-app.sh
-GX_MAC_SIGNING="galaxy-mac-release"
+# shellcheck disable=SC2034 # read by ReleaseKit's signing-env.sh and sign.sh
+{
+  RK_IDENTITY="Galaxy Release Signing"
+  RK_RELEASE_SHA1="$GX_MAC_RELEASE_SHA1"
+  RK_PIN_WHERE="GX_MAC_RELEASE_SHA1 in bin/lib/signing-env.sh"
+  RK_SIGNING_OP_ACCOUNT_VAR=GALAXY_SIGNING_OP_ACCOUNT
+  RK_SIGNING_OP_ITEM_VAR=GALAXY_SIGNING_OP_ITEM
+  # The signing's name in A+'s signing bundle (a-plus signing keys enroll).
+  RK_SIGNING_NAME="galaxy-mac-release"
+  # What the 1Password prompt and the phone's Sign card call it.
+  RK_SIGNING_LABEL="Galaxy.app"
+  RK_SIGNING_PROGRESS_LABEL="Galaxy.app and the tools"
+  # A key A+'s route brings from Kelly's phone, in signing's messages.
+  RK_KEY_SOURCE_NAME="A+"
+}
+
+# MEASURED: op run from a Galaxy whose bundle was just replaced fails at once
+# with "not currently signed in", and works once Galaxy is relaunched.
+# shellcheck disable=SC2329 # ReleaseKit's hook, called by its signing-env.sh
+rk_fetch_failed() {
+  [[ "$1" == *"not currently signed in"* ]] || return 0
+  echo "Run from Galaxy right after installing it, op fails this way until Galaxy is relaunched: relaunch Galaxy, then run again."
+}
 
 # Where every A+ install writes signing-route.sh, the shared rule for when
 # Kelly's phone approves a signing. GALAXY_SIGNING_ROUTE_LIB overrides it.
 GX_SIGNING_ROUTE_INSTALLED="${HOME:+$HOME/.a-plus/lib/signing-route.sh}"
 
 # Prints the path of A+'s signing-route.sh, or returns 1 when there is none, and
-# Galaxy.app then signs with 1Password at the Mac alone.
+# signing then asks 1Password at this machine alone.
 gx_signing_route_lib() {
   local lib="${GALAXY_SIGNING_ROUTE_LIB:-$GX_SIGNING_ROUTE_INSTALLED}"
   [[ -n "$lib" && -f "$lib" ]] || return 1
   printf '%s\n' "$lib"
 }
 
-# Prints the SHA-1 of the certificate that signed an app, upper case without
-# colons, or returns 1. Usage: gx_app_cert_sha1 <app> <an empty scratch folder>
-gx_app_cert_sha1() {
-  local sum
-  codesign -d --extract-certificates="$2/cert" "$1" >/dev/null 2>&1 && [[ -s "$2/cert0" ]] || return 1
-  sum="$(shasum -a 1 "$2/cert0")" || return 1
-  printf '%s\n' "${sum%% *}" | tr a-f A-F
-}
-
-# Exits 2 naming each variable that is unset, empty or malformed, never echoing
-# its value; otherwise sets GX_SIGNING_VAULT and GX_SIGNING_TITLE from the item.
-# Usage: gx_require_signing_env <the caller's name, for its messages>
-gx_require_signing_env() {
-  local who="$1" ok=1
-  if [[ -z "${GALAXY_SIGNING_OP_ACCOUNT:-}" ]]; then
-    echo "$who: GALAXY_SIGNING_OP_ACCOUNT is not set. Set it in your shell profile to the 1Password account that holds the signing identity, its sign-in address or account ID:" >&2
-    echo "  export GALAXY_SIGNING_OP_ACCOUNT='<account>.1password.com'" >&2
-    ok=0
+# The seam. Sources A+'s route when it is installed, a-plus can be reached and
+# the route answers ReleaseKit's key source hook, putting ~/.local/bin on PATH
+# when a-plus isn't, then defines rk_key_source over the route's, saying which
+# way the route goes. Returns 1, signing at this machine alone, when any is
+# missing. Never call it in a subshell: PATH and the hooks are for the caller.
+gx_signing_load_route() {
+  local route_lib
+  route_lib="$(gx_signing_route_lib)" || return 1
+  # A+'s rule calls a-plus from PATH and routes to the machine, silently, when it
+  # can't, so a PATH without it never reaches the phone.
+  if ! command -v a-plus >/dev/null; then
+    if [[ -n "${HOME:-}" && -x "$HOME/.local/bin/a-plus" ]]; then
+      PATH="$HOME/.local/bin:$PATH"
+    else
+      echo "Signing at this machine: A+'s signing route is installed but a-plus isn't on PATH or in ~/.local/bin" >&2
+      return 1
+    fi
   fi
-  if [[ -z "${GALAXY_SIGNING_OP_ITEM:-}" ]]; then
-    echo "$who: GALAXY_SIGNING_OP_ITEM is not set. Set it in your shell profile to the signing identity's 1Password item:" >&2
-    echo "  export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'" >&2
-    ok=0
-  elif [[ "$GALAXY_SIGNING_OP_ITEM" =~ ^op://([^/]*[^/[:space:]][^/]*)/([^/]*[^/[:space:]][^/]*)$ ]]; then
-    # shellcheck disable=SC2034 # read by bin/signing-identity
-    GX_SIGNING_VAULT="${BASH_REMATCH[1]}"
-    # shellcheck disable=SC2034 # read by bin/signing-identity
-    GX_SIGNING_TITLE="${BASH_REMATCH[2]}"
-  else
-    echo "$who: GALAXY_SIGNING_OP_ITEM must be the signing identity's 1Password item, op://VAULT/ITEM, with no field:" >&2
-    echo "  export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'" >&2
-    ok=0
+  # shellcheck source=/dev/null # A+'s, installed with A+
+  source "$route_lib"
+  if ! declare -F ap_rk_key_source >/dev/null || ! declare -F rk_key_done >/dev/null; then
+    echo "Signing at this machine: A+'s installed signing route predates ReleaseKit's key source; installing A+ again brings it" >&2
+    return 1
   fi
-  (( ok )) || exit 2
+  # Defined after the route's own, so it replaces it.
+  # shellcheck disable=SC2329 # ReleaseKit's hook, called by its signing-env.sh
+  rk_key_source() {
+    echo "A+'s signing route for $2: $(ap_signing_route "$1")" >&2
+    ap_rk_key_source "$@"
+  }
 }

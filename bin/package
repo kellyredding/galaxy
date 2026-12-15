@@ -1,258 +1,162 @@
 #!/usr/bin/env bash
-# Builds every CLI tool and a Release Galaxy.app from this tree, for Apple
-# Silicon and Intel, signs the app, and writes one archive for install.sh:
-#
-#   <out>/galaxy-darwin.tar.gz
-#   <out>/galaxy-darwin.tar.gz.sha256
-#
-# Usage: bin/package [--local] [--sign op|adhoc] [--out DIR]
-#
-#   --local   Allow uncommitted changes (for `galaxy update --local`).
-#   --sign    op (the default, always): the release identity from 1Password,
-#             found through GALAXY_SIGNING_OP_ACCOUNT and GALAXY_SIGNING_OP_ITEM
-#             (bin/lib/signing-env.sh); without them it exits 2 before building.
-#             With A+ installed, its paired phone can approve it (SETUP.md).
-#             adhoc, with --local only, checks that a build signs.
-#             install.sh refuses its archive: an ad-hoc Galaxy.app would lose
-#             its Full Disk Access and every other privacy permission.
-#   --out     Where to write the archive (default: dist/).
+# Packages Galaxy over ReleaseKit's package-core.sh (vendor/ReleaseKit), which
+# writes the one archive install.sh installs and says how it is run
+# (bin/package --help). Galaxy's own part: the sweep for the shapes Swift
+# miscompiles, then every tool, the smoke checks built Release with the
+# compiler canary, and Galaxy.app built Release, all side by side, for Apple
+# Silicon and Intel; and the manifest fields install.sh reads.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TOOLS=(galaxy statusline ledger artifacts timeline agents diff files)
-ASSET="galaxy-darwin.tar.gz"
-# The Mac that builds a release, not the ones it runs on (bin/lib/universal.sh).
-BUILD_MACOS=26
-# shellcheck source-path=SCRIPTDIR source=lib/universal.sh
-. "$ROOT/bin/lib/universal.sh"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=lib/app.sh
+. "$root/bin/lib/app.sh"
+RK_TOOLS="make xcodebuild xcodegen ast-grep crystal shards node vtool"
 
-local_build=false
-sign=op
-out="$ROOT/dist"
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --local) local_build=true ;;
-    --sign) sign="${2:?--sign needs op or adhoc}"; shift ;;
-    --out) out="${2:?--out needs a directory}"; shift ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "bin/package: unknown option '$1'" >&2; exit 2 ;;
-  esac
-  shift
-done
-
-say() { printf '==> %s\n' "$*"; }
-die() { printf 'bin/package: %s\n' "$*" >&2; exit 1; }
-
-# No fallback to ad hoc when op is missing: an ad-hoc install silently costs
-# Galaxy its Full Disk Access grant, which is easy to miss in the output.
-[[ "$sign" == "op" || "$sign" == "adhoc" ]] || die "--sign takes op or adhoc, not '$sign'."
-if [[ "$sign" == "adhoc" ]] && ! $local_build; then
-  die "a release must be signed with the release identity (--sign op)."
-fi
-# The same refusal sign-app.sh makes, made before the slow build.
-if [[ "$sign" == "op" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/signing-env.sh
-  . "$ROOT/bin/lib/signing-env.sh"
-  gx_require_signing_env bin/package
-fi
-
-# --- Preflight -------------------------------------------------------------
-
-[[ "$(uname -m)" == "arm64" ]] || die "Galaxy releases are built on Apple Silicon (arm64) only."
-macos="$(sw_vers -productVersion)"
-(( ${macos%%.*} >= BUILD_MACOS )) || die "building needs macOS $BUILD_MACOS or later (this Mac runs $macos)."
-
-for cmd in git xcodebuild xcodegen ast-grep crystal shards node tar shasum lipo vtool otool; do
-  command -v "$cmd" >/dev/null || die "'$cmd' is not installed. See SETUP.md."
-done
-if [[ "$sign" == "op" ]]; then
-  command -v op >/dev/null || die "the 1Password CLI (op) is not installed; it holds the signing identity."
-fi
-# Output is captured before matching throughout: under pipefail, `| grep -q`
-# exits on its match, the writer dies of SIGPIPE, and the pipeline fails.
-metal="$(xcodebuild -showComponent MetalToolchain 2>/dev/null || true)"
-[[ "$metal" == *"Status: installed"* ]] \
-  || die "Xcode's Metal toolchain is missing (SwiftTerm has a shader). Run: xcodebuild -downloadComponent MetalToolchain"
-
-cd "$ROOT"
-dirty=false
-[[ -n "$(git status --porcelain)" ]] && dirty=true
-if ! $local_build && $dirty; then
-  die "the working tree has changes. Commit them, or use --local."
-fi
-
-version="$(tr -d '[:space:]' < VERSION)"
-commit="$(git rev-parse --short=12 HEAD)"
-built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-built_from="$commit"
-$dirty && built_from+=", uncommitted changes"
-
-say "Packaging Galaxy $version ($built_from), signing: $sign"
-
-# Build tools are loud on stderr even when they succeed. Keep each step's
-# output in a log and show its tail only when the step fails. Logs survive a
-# failure, so the path in the error message still exists.
-logdir="$(mktemp -d)"
-work=""
-packaged=false
-# shellcheck disable=SC2329 # run by the trap below
-gx_cleanup() {
-  [[ -n "$work" ]] && rm -rf "${work:?}"
-  $packaged && rm -rf "${logdir:?}"
-  return 0
-}
-trap gx_cleanup EXIT
-
-run_logged() {
-  local name="$1"; shift
-  local log="$logdir/$name.log"
-  if ! "$@" > "$log" 2>&1; then
-    tail -40 "$log" >&2
-    die "$name failed; full log: $log"
-  fi
+rk_preflight() {
+  local metal
+  # Captured before matching: under pipefail, `| grep -q` exits on its match,
+  # the writer dies of SIGPIPE, and the pipeline fails.
+  metal="$(xcodebuild -showComponent MetalToolchain 2>/dev/null || true)"
+  [[ "$metal" != *"Status: installed"* ]] || return 0
+  echo "Run: xcodebuild -downloadComponent MetalToolchain"
+  echo "Xcode's Metal toolchain is missing (SwiftTerm has a shader)"
+  return 1
 }
 
-# --- Build -----------------------------------------------------------------
-
-# The smoke checks and the app build each generate the same project file, so it
-# is generated once here and neither regenerates it (make -o) while the other
-# builds from it.
-say "Generating the Xcode project"
-run_logged "generate" make -C GalaxyApp generate
-
-# Debug-built smoke checks can pass code the optimizer then breaks, so every
-# install runs them as the app ships. All of it runs side by side, each build in
-# folders of its own, and nothing is staged or signed unless every one passed.
-builds=()
-for t in "${TOOLS[@]}"; do builds+=("build-$t"); done
-builds+=(smoke-release build-app)
-
-pk_build() {
-  case "$1" in
-    build-app) make -C GalaxyApp -o generate release ;;
-    smoke-release) make -C GalaxyApp -o generate smoke-release ;;
-    build-*) make -C "tools/${1#build-}" build ;;
-  esac
+# The sweep refuses in a second what the smoke checks would find only after
+# minutes.
+rk_checks() {
+  rk_say "Sweeping the app for the shapes Swift miscompiles"
+  rk_run_logged sweep make -C GalaxyApp sweep
 }
 
 # One build, its output in its log and its time in seconds beside it.
-pk_run() {
+gx_build_one() {
   local name="$1" started=$SECONDS status=0
-  pk_build "$name" </dev/null >"$logdir/$name.log" 2>&1 || status=$?
-  echo "$((SECONDS - started))" >"$logdir/$name.seconds"
+  case "$name" in
+    build-app) make -C GalaxyApp -o generate release ;;
+    smoke-release) make -C GalaxyApp -o generate -o sweep smoke-release ;;
+    build-*) make -C "tools/${name#build-}" build ;;
+  esac </dev/null >"$RK_LOG_DIR/$name.log" 2>&1 || status=$?
+  echo "$((SECONDS - started))" >"$RK_LOG_DIR/$name.seconds"
   return "$status"
 }
 
-# Each build in a process group of its own (set -m), so an interrupted run
-# stops every build it started, and nothing else.
-pids=()
-# shellcheck disable=SC2329 # run by the trap below
-pk_stop() {
-  local pid
-  for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
-  exit 130
-}
-trap pk_stop INT TERM
+# Builds side by side and prints each artifact's path: every tool's binary and
+# a copy of Galaxy.app whose Info.plist says what it was built from.
+rk_build() {
+  local builds=() pids=() failed=() b i status seconds t version commit dirty
+  local stage="$RK_LOG_DIR/stage" plist tv tool_versions=() problem
 
-say "Building ${#TOOLS[@]} tools, the smoke checks (Release) and Galaxy.app (Release) side by side"
-set -m
-for b in "${builds[@]}"; do
-  pk_run "$b" &
-  pids+=("$!")
-done
-failed=()
-for i in "${!builds[@]}"; do
-  b="${builds[$i]}"
-  status=0
-  wait "${pids[$i]}" || status=$?
-  seconds="$(cat "$logdir/$b.seconds" 2>/dev/null || echo '?')"
-  if (( status == 0 )); then
-    printf '    %s passed in %s s\n' "$b" "$seconds"
-  else
-    failed+=("$b")
-    printf '    %s FAILED in %s s (exit %s)\n' "$b" "$seconds" "$status"
+  # The smoke checks and the app build each generate the same project file, so
+  # it is generated once here and neither regenerates it (make -o) while the
+  # other builds from it.
+  rk_say "Generating the Xcode project"
+  rk_run_logged generate make -C GalaxyApp generate
+
+  # Debug-built smoke checks can pass code the optimizer then breaks, so every
+  # package runs them as the app ships. Each build has folders of its own, and
+  # nothing is staged or signed unless every one passed.
+  for t in "${GX_TOOLS[@]}"; do builds+=("build-$t"); done
+  builds+=(smoke-release build-app)
+
+  # Each build in a process group of its own (set -m), so an interrupted run
+  # stops every build it started, and nothing else.
+  # shellcheck disable=SC2329 # run by the trap below
+  gx_stop_builds() {
+    local pid
+    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+    exit 130
+  }
+  trap gx_stop_builds INT TERM
+
+  rk_say "Building ${#GX_TOOLS[@]} tools, the smoke checks (Release) and Galaxy.app (Release) side by side"
+  set -m
+  for b in "${builds[@]}"; do
+    gx_build_one "$b" &
+    pids+=("$!")
+  done
+  for i in "${!builds[@]}"; do
+    b="${builds[$i]}"
+    status=0
+    wait "${pids[$i]}" || status=$?
+    seconds="$(cat "$RK_LOG_DIR/$b.seconds" 2>/dev/null || echo '?')"
+    if (( status == 0 )); then
+      printf '    %s passed in %s s\n' "$b" "$seconds" >&3
+    else
+      failed+=("$b")
+      printf '    %s FAILED in %s s (exit %s)\n' "$b" "$seconds" "$status" >&3
+    fi
+  done
+  set +m
+  trap - INT TERM
+
+  if (( ${#failed[@]} > 0 )); then
+    for b in "${failed[@]}"; do
+      printf '\n--- %s: the last 40 lines of %s\n' "$b" "$RK_LOG_DIR/$b.log" >&2
+      tail -40 "$RK_LOG_DIR/$b.log" >&2
+    done
+    rk_die "failed: ${failed[*]}; nothing was staged or signed. Logs: $RK_LOG_DIR"
   fi
-done
-set +m
-trap - INT TERM
+  # The canary only warns while this Swift is affected, so its lines show on a pass.
+  sed -n '/^canary:/,$p' "$RK_LOG_DIR/smoke-release.log" | sed 's/^/  /' >&3
 
-if (( ${#failed[@]} > 0 )); then
-  for b in "${failed[@]}"; do
-    printf '\n--- %s: the last 40 lines of %s\n' "$b" "$logdir/$b.log" >&2
-    tail -40 "$logdir/$b.log" >&2
+  local app_product="GalaxyApp/build/Build/Products/Release/Galaxy.app"
+  [[ -d "$app_product" ]] || rk_die "the app build produced nothing at $app_product"
+
+  mkdir -p "$stage/bin"
+  for t in "${GX_TOOLS[@]}"; do
+    b="$(gx_tool_binary "$t")"
+    cp "tools/$t/build/$b" "$stage/bin/$b"
+    tool_versions+=("$b=$(shards version "tools/$t")")
   done
-  die "failed: ${failed[*]}; nothing was staged or signed. Logs: $logdir"
-fi
-sed -n '/^canary:/,$p' "$logdir/smoke-release.log" | sed 's/^/  /' >&2
 
-app_product="GalaxyApp/build/Build/Products/Release/Galaxy.app"
-[[ -d "$app_product" ]] || die "the app build produced nothing at $app_product"
-
-# --- Stage -----------------------------------------------------------------
-
-work="$(mktemp -d)"
-stage="$work/galaxy"
-mkdir -p "$stage/bin"
-
-tool_versions=()
-for t in "${TOOLS[@]}"; do
-  bin_name="galaxy-$t"; [[ "$t" == "galaxy" ]] && bin_name="galaxy"
-  cp "tools/$t/build/$bin_name" "$stage/bin/$bin_name"
-  tool_versions+=("$bin_name=$(shards version "tools/$t")")
-done
-
-ditto "$app_product" "$stage/Galaxy.app"
-plist="$stage/Galaxy.app/Contents/Info.plist"
-pb() { /usr/libexec/PlistBuddy -c "$1" "$plist" >/dev/null; }
-pb "Set :CFBundleShortVersionString $version"
-pb "Add :GalaxySuiteVersion string $version"
-pb "Add :GalaxyBuildCommit string $commit"
-pb "Add :GalaxyBuildDirty bool $dirty"
-pb "Add :GalaxyBuiltAt string $built_at"
-pb "Add :GalaxyToolVersions dict"
-for tv in "${tool_versions[@]}"; do
-  pb "Add :GalaxyToolVersions:${tv%%=*} string ${tv#*=}"
-done
-
-say "Checking every binary runs on $GALAXY_ARCHS, macOS $GALAXY_MIN_MACOS or later"
-problem="$(gx_check_universal "$stage")" || die "$problem"
-
-say "Signing Galaxy.app ($sign)"
-# Not logged and not piped: op talks to the 1Password app on the user's
-# behalf, and signing may need to ask the user to approve it.
-# What the phone's Sign card names, when the signing goes to Kelly's phone.
-export GX_SIGNING_WHAT="Galaxy $version ($built_from)"
-"$ROOT/bin/lib/sign-app.sh" "$sign" "$stage/Galaxy.app" || die "signing failed"
-signature="$(codesign -dv --verbose=2 "$stage/Galaxy.app" 2>&1)"
-[[ "$signature" == *$'\nAuthority='* || "$sign" == "adhoc" ]] \
-  || die "signing with the release identity failed"
-codesign --verify --strict "$stage/Galaxy.app" || die "the signed app does not verify"
-
-printf '%s\n' "$version" > "$stage/VERSION"
-{
-  printf '{\n'
-  printf '  "version": "%s",\n' "$version"
-  printf '  "commit": "%s",\n' "$commit"
-  printf '  "dirty": %s,\n' "$dirty"
-  printf '  "built_at": "%s",\n' "$built_at"
-  printf '  "signing": "%s",\n' "$sign"
-  printf '  "archs": "%s",\n' "$GALAXY_ARCHS"
-  printf '  "min_macos": "%s",\n' "$GALAXY_MIN_MACOS"
-  printf '  "tools": {\n'
-  last=$(( ${#tool_versions[@]} - 1 ))
-  for i in "${!tool_versions[@]}"; do
-    tv="${tool_versions[$i]}"; sep=","; [[ $i -eq $last ]] && sep=""
-    printf '    "%s": "%s"%s\n' "${tv%%=*}" "${tv#*=}" "$sep"
+  # Stamped on a copy, so the build folder's app stays as Xcode made it.
+  version="$(tr -d '[:space:]' < VERSION)"
+  commit="$(git rev-parse --short=12 HEAD)"
+  dirty=false
+  [[ -z "$(git status --porcelain)" ]] || dirty=true
+  ditto "$app_product" "$stage/Galaxy.app"
+  plist="$stage/Galaxy.app/Contents/Info.plist"
+  gx_pb() { /usr/libexec/PlistBuddy -c "$1" "$plist" >/dev/null; }
+  gx_pb "Set :CFBundleShortVersionString $version"
+  gx_pb "Add :GalaxySuiteVersion string $version"
+  gx_pb "Add :GalaxyBuildCommit string $commit"
+  gx_pb "Add :GalaxyBuildDirty bool $dirty"
+  gx_pb "Add :GalaxyBuiltAt string $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  gx_pb "Add :GalaxyToolVersions dict"
+  for tv in "${tool_versions[@]}"; do
+    gx_pb "Add :GalaxyToolVersions:${tv%%=*} string ${tv#*=}"
   done
-  printf '  }\n}\n'
-} > "$stage/manifest.json"
 
-# --- Archive ---------------------------------------------------------------
+  rk_say "Checking every binary runs on $GALAXY_ARCHS, macOS $GALAXY_MIN_MACOS or later"
+  problem="$(gx_check_universal "$stage")" || rk_die "$problem"
 
-mkdir -p "$out"
-tar -czf "$out/$ASSET" -C "$work" galaxy
-(cd "$out" && shasum -a 256 "$ASSET" > "$ASSET.sha256")
+  for t in "${GX_TOOLS[@]}"; do echo "$stage/bin/$(gx_tool_binary "$t")"; done
+  echo "$stage/Galaxy.app"
+}
 
-packaged=true
-say "Wrote $out/$ASSET ($(du -h "$out/$ASSET" | cut -f1 | tr -d ' '))"
-echo "$out/$ASSET"
+# install.sh reads archs and min_macos to refuse a Mac the archive can't run
+# on; galaxy doctor reads tools.
+rk_manifest_fields() {
+  local t line="" sep=""
+  for t in "${GX_TOOLS[@]}"; do
+    line+="$sep\"$(gx_tool_binary "$t")\": \"$(shards version "tools/$t")\""
+    sep=", "
+  done
+  echo "\"archs\": \"$GALAXY_ARCHS\""
+  echo "\"min_macos\": \"$GALAXY_MIN_MACOS\""
+  echo "\"tools\": {$line}"
+}
+
+# A signing with the release identity takes its key through A+'s route when it
+# is installed: the route answers ReleaseKit's key source hook.
+gx_route=true
+for gx_arg in "$@"; do
+  case "$gx_arg" in --preflight|-h|--help) gx_route=false ;; esac
+done
+[[ " $* " != *" --sign adhoc "* ]] || gx_route=false
+if $gx_route; then gx_signing_load_route || true; fi
+
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/package-core.sh
+. "$root/vendor/ReleaseKit/scripts/package-core.sh" "$@"

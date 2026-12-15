@@ -1,261 +1,102 @@
 #!/usr/bin/env bash
-# Releases the version in VERSION: checks, packages a signed archive, verifies
-# it, then tags vX.Y.Z and publishes a GitHub release with the archive and the
-# notes in release-notes/vX.Y.Z.md, which must already be committed.
-#
-# Usage: bin/release [--dry-run] [--fresh]
-#
-#   --dry-run   Do everything up to the tag, and stop. Nothing is pushed or
-#               published; the verified archive is left in dist/.
-#   --fresh     Rerun the checks and rebuild, even when dist/ already holds an
-#               archive checked and verified for this commit.
-#
-# A release right after a dry run of the same commit reuses that run's archive
-# instead of rerunning every check and rebuilding; it is verified again first.
-#
-# Safe to run again. After a failure it finishes what the earlier run left
-# undone (the tag, its push, the GitHub release); once the release is
-# complete it says so and exits.
-#
-# Run it from a real terminal: signing reads the release identity from
-# 1Password (GALAXY_SIGNING_OP_ACCOUNT and GALAXY_SIGNING_OP_ITEM, see
-# bin/lib/signing-env.sh), whose approval does not reach a shell without one.
+# Releases Galaxy over ReleaseKit's release-core.sh (vendor/ReleaseKit), which
+# says how it is run (bin/release --help). Galaxy's own part: its checks, make
+# check beside make app-check; its approval, Kelly's word relayed by a
+# project's lead (bin/lib/relay.sh); and its own checks of the archive, every
+# tool's version and both architectures.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="kellyredding/galaxy"
-ASSET="galaxy-darwin.tar.gz"
-IDENTITY="Galaxy Release Signing"
-# shellcheck source-path=SCRIPTDIR source=lib/universal.sh
-. "$ROOT/bin/lib/universal.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/signing-env.sh
-. "$ROOT/bin/lib/signing-env.sh"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=lib/app.sh
+. "$root/bin/lib/app.sh"
+# galaxy --version prints this version, which must be VERSION's.
+RK_VERSION_CHECK="tools/galaxy/shard.yml"
+# The name Kelly's word must hold as a word of its own: galaxy, not galaxy-x.
+# shellcheck disable=SC2034 # read by ReleaseKit's approval.sh
+RK_APPROVAL_NAMES="galaxy"
+# shellcheck source-path=SCRIPTDIR source=lib/relay.sh
+. "$root/bin/lib/relay.sh"
 
-dry_run=false
-fresh=false
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) dry_run=true ;;
-    --fresh) fresh=true ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "bin/release: unknown option '$arg'" >&2; exit 2 ;;
-  esac
-done
+RK_HELP="An agent runs it only relayed, on Kelly's word to a project's lead, which the
+installed a-plus CLI's records must show before anything is tagged or
+published (--dry-run needs no word):
 
-say() { printf '==> %s\n' "$*"; }
-die() { printf 'bin/release: %s\n' "$*" >&2; exit 1; }
+  --relayed-by LEAD --message m-… --words \"…\"
+              His message in LEAD's chat, from the last 30 minutes, naming
+              Galaxy and holding the words (case, spacing and quote style
+              aside); the words name Galaxy too.
+  --relayed-by LEAD --decision d-…
+              His own answer, approve or edit, from the last 24 hours, to
+              the release-notes approval for this version in LEAD's project:
+              a decision tagged release, whose question asks to approve the
+              release notes for Galaxy and names the version.
 
-# Claude Code marks every shell it runs; Galaxy's and A+'s own panes drop it.
-if ! $dry_run && [[ -n "${CLAUDECODE:-}" ]]; then
-  die "a release is Kelly's: he tags and publishes it from his own terminal, and no agent does. Run bin/release --dry-run and show him what it prints."
-fi
+A relayed release says so at the end of its description and in its tag.
+Signing goes through A+'s installed signing-route.sh when A+ is installed
+(SETUP.md)."
 
-cd "$ROOT"
-version="$(tr -d '[:space:]' < VERSION)"
-tag="v$version"
-release_notes="release-notes/$tag.md"
-
-# --- Everything that can refuse a release, before the slow parts -----------
-
-# symbolic-ref names the branch even before its first commit, where
-# rev-parse --abbrev-ref fails.
-branch="$(git symbolic-ref --short -q HEAD || echo "a detached HEAD")"
-[[ "$branch" == "main" ]] || die "releases are made from main (currently on $branch). Merge, then release."
-[[ -z "$(git status --porcelain)" ]] || die "the working tree has changes."
-git fetch -q origin main --tags
-[[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] \
-  || die "main is not origin/main. Pull, or push what is unpushed, and release again."
-[[ -s "$release_notes" ]] \
-  || die "$release_notes is missing. Write the notes with the version bump, and release once they are merged."
-gh auth status >/dev/null 2>&1 || die "gh is not signed in. Run: gh auth login"
-
-# --- What an earlier run of this version already did ------------------------
-
-head="$(git rev-parse HEAD)"
-tag_commit="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
-if [[ -n "$tag_commit" && "$tag_commit" != "$head" ]]; then
-  die "$tag already exists at ${tag_commit:0:12}, not this commit (${head:0:12}). Bump VERSION first."
-fi
-tag_pushed=false
-if [[ -n "$tag_commit" ]] && git ls-remote --exit-code -q --tags origin "refs/tags/$tag" >/dev/null; then
-  tag_pushed=true
-fi
-
-# Complete means published with both files fully uploaded. Anything less, such
-# as the draft gh leaves when an upload fails, is finished rather than recreated.
-release_state=none
-if found="$(gh release view "$tag" --repo "$REPO" --json isDraft,assets \
-              --jq '"\(.isDraft) \([.assets[] | select(.state == "uploaded") | .name] | sort | join(" "))"' 2>&1)"; then
-  if [[ "$found" == "false $ASSET $ASSET.sha256" ]]; then
-    release_state=complete
-  else
-    release_state=partial
-  fi
-elif [[ "$found" != "release not found" ]]; then
-  die "could not look up the $tag release: $found"
-fi
-
-if [[ "$release_state" == complete && "$tag_commit" == "$head" ]]; then
-  say "Galaxy $version is already released from ${head:0:12}: https://github.com/$REPO/releases/tag/$tag"
-  exit 0
-fi
-gx_require_signing_env bin/release
-command -v op >/dev/null || die "the 1Password CLI (op) is not installed."
-
-say "Releasing Galaxy $version"
-if [[ -n "$tag_commit" ]]; then
-  if $tag_pushed; then left="tagged and pushed"; else left="tagged, not pushed"; fi
-  if [[ "$release_state" != none ]]; then left="$left, with an incomplete GitHub release"; fi
-  say "Finishing an earlier run that left $tag $left"
-elif [[ "$release_state" != none ]]; then
-  say "Finishing an earlier run that left an incomplete $tag GitHub release"
-fi
-
-# --- Check and package, unless a dry run already did for this commit -------
-
-# Written only after a run's checks pass and its archive verifies, holding the
-# commit it was for. A new commit, a changed archive or --fresh means a full run.
-checked_stamp="$ROOT/dist/.checked-commit"
-reuse=false
-if ! $fresh && [[ -f "$checked_stamp" && -f "$ROOT/dist/$ASSET" && -f "$ROOT/dist/$ASSET.sha256" ]] \
-   && [[ "$(cat "$checked_stamp")" == "$head" ]]; then
-  reuse=true
-fi
-
-if $reuse; then
-  say "Reusing the archive a dry run checked and built for ${head:0:12} (--fresh to redo)"
-else
-  say "Running every check side by side (make check, make app-check)"
-  # Passing checks print a great deal to stderr (expected spec errors, Xcode's
-  # simulator warnings), so each keeps a log shown only on failure. They share
-  # no folder: the tools' builds are under tools/, the app's in GalaxyApp/build.
-  check_logs="$(mktemp -d -t galaxy-release-checks)"
-  checks=(check app-check)
-  check_pids=()
+# Side by side: they share no folder, the tools' builds being under tools/ and
+# the app's in GalaxyApp/build. Passing checks print a great deal to stderr
+# (expected spec errors, Xcode's simulator warnings), so each keeps a log
+# shown only on failure.
+rk_release_checks() {
+  local checks=(check app-check) pids=() failed="" logs c i
+  logs="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-release-checks.XXXXXX")"
   # Each check in a process group of its own (set -m), so an interrupted run
   # stops both, and nothing else.
   # shellcheck disable=SC2329 # run by the trap below
-  rl_stop() {
+  gx_stop_checks() {
     local pid
-    for pid in ${check_pids[@]+"${check_pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
     exit 130
   }
-  trap rl_stop INT TERM
+  trap gx_stop_checks INT TERM
+  rk_say "Running make check and make app-check side by side"
   set -m
   for c in "${checks[@]}"; do
-    make "$c" </dev/null >"$check_logs/$c.log" 2>&1 &
-    check_pids+=("$!")
+    make "$c" </dev/null >"$logs/$c.log" 2>&1 &
+    pids+=("$!")
   done
-  failed=""
   for i in "${!checks[@]}"; do
     c="${checks[$i]}"
-    if wait "${check_pids[$i]}"; then
-      echo "    make $c passed"
+    if wait "${pids[$i]}"; then
+      printf '    make %s passed\n' "$c" >&3
     else
       failed="${failed:+$failed, }make $c"
-      printf '\n--- make %s failed; the last 40 lines of %s\n' "$c" "$check_logs/$c.log" >&2
-      tail -40 "$check_logs/$c.log" >&2
+      printf '\n--- make %s failed; the last 40 lines of %s\n' "$c" "$logs/$c.log" >&3
+      tail -40 "$logs/$c.log" >&3
     fi
   done
   set +m
   trap - INT TERM
-  [[ -z "$failed" ]] || die "failed: $failed; nothing was packaged. Logs: $check_logs"
-  rm -rf "${check_logs:?}"
-  # A check that writes into the tree would make packaging refuse it, so name
-  # the file here rather than leave that refusal to explain itself.
-  [[ -z "$(git status --porcelain)" ]] \
-    || die "the checks modified the working tree:"$'\n'"$(git status --short)"
+  if [[ -n "$failed" ]]; then
+    echo "failed: $failed. Logs: $logs"
+    return 1
+  fi
+  rm -rf "${logs:?}"
+}
 
-  say "Packaging"
-  rm -rf "$ROOT/dist"
-  "$ROOT/bin/package" --sign op --out "$ROOT/dist"
-fi
+# What ReleaseKit's verification leaves to Galaxy: each other tool's version,
+# as the manifest records it, and what install.sh trusts the manifest for.
+rk_verify() {
+  local pkg="$1" manifest tools t name want have problem
+  manifest="$(cat "$pkg/manifest.json")"
+  tools="$(sed -n 's/^  "tools": {\(.*\)},\{0,1\}$/\1/p' <<<"$manifest")"
+  [[ -n "$tools" ]] || { echo "the manifest records no tools"; return 1; }
+  for t in "${GX_TOOLS[@]}"; do
+    name="$(gx_tool_binary "$t")"
+    want=""
+    [[ "$tools" =~ \"$name\":\ \"([^\"]+)\" ]] && want="${BASH_REMATCH[1]}"
+    have="$("$pkg/bin/$name" --version </dev/null | awk '{print $NF}' || true)"
+    [[ -n "$want" && "$have" == "$want" ]] || { echo "$name reports $have, manifest says ${want:-nothing}"; return 1; }
+  done
+  [[ "$manifest" == *"\"archs\": \"$GALAXY_ARCHS\""* ]] \
+    || { echo "manifest does not say it runs on $GALAXY_ARCHS"; return 1; }
+  [[ "$manifest" == *"\"min_macos\": \"$GALAXY_MIN_MACOS\""* ]] \
+    || { echo "manifest does not say it needs macOS $GALAXY_MIN_MACOS"; return 1; }
+  problem="$(gx_check_universal "$pkg")" || { echo "$problem"; return 1; }
+  echo "    ${#GX_TOOLS[@]} tools at the manifest's versions, all for $GALAXY_ARCHS on macOS $GALAXY_MIN_MACOS or later"
+}
 
-# --- Verify, always: a reused archive is checked as hard as a new one -------
-
-say "Verifying the archive"
-verify="$(mktemp -d)"
-trap 'rm -rf "${verify:?}"' EXIT
-(cd "$ROOT/dist" && shasum -a 256 -c "$ASSET.sha256" >/dev/null) || die "checksum does not match"
-tar -xzf "$ROOT/dist/$ASSET" -C "$verify"
-pkg="$verify/galaxy"
-grep -q "\"version\": \"$version\"" "$pkg/manifest.json" || die "manifest is not version $version"
-grep -q '"dirty": false' "$pkg/manifest.json" || die "the archive was built from a dirty tree"
-grep -q "\"commit\": \"${head:0:12}\"" "$pkg/manifest.json" \
-  || die "the archive was not built from ${head:0:12}; run with --fresh"
-for bin in "$pkg"/bin/*; do
-  name="$(basename "$bin")"
-  want="$(sed -n "s/^    \"$name\": \"\(.*\)\",\{0,1\}$/\1/p" "$pkg/manifest.json")"
-  have="$("$bin" --version | awk '{print $NF}')"
-  [[ -n "$want" && "$have" == "$want" ]] || die "$name reports $have, manifest says $want"
-done
-# install.sh trusts these two fields to refuse a Mac the archive cannot run on.
-grep -q "\"archs\": \"$GALAXY_ARCHS\"" "$pkg/manifest.json" || die "manifest does not say it runs on $GALAXY_ARCHS"
-grep -q "\"min_macos\": \"$GALAXY_MIN_MACOS\"" "$pkg/manifest.json" \
-  || die "manifest does not say it needs macOS $GALAXY_MIN_MACOS"
-problem="$(gx_check_universal "$pkg")" || die "$problem"
-codesign --verify --strict "$pkg/Galaxy.app" || die "Galaxy.app does not verify"
-# Captured before matching: under pipefail, `| grep -q` exits on its match,
-# codesign dies of SIGPIPE writing the lines after it, and the check fails.
-signature="$(codesign -dv --verbose=2 "$pkg/Galaxy.app" 2>&1)"
-[[ "$signature" == *$'\n'"Authority=$IDENTITY"$'\n'* ]] \
-  || die "Galaxy.app is not signed by $IDENTITY"
-mkdir "$verify/certificate"
-cert_sha1="$(gx_app_cert_sha1 "$pkg/Galaxy.app" "$verify/certificate")" \
-  || die "could not read the certificate that signed Galaxy.app"
-[[ "$cert_sha1" == "$GX_MAC_RELEASE_SHA1" ]] \
-  || die "Galaxy.app is signed by a certificate whose SHA-1 is $cert_sha1, not $GX_MAC_RELEASE_SHA1 (GX_MAC_RELEASE_SHA1)"
-echo "    archive verified: $(find "$pkg/bin" -type f | wc -l | tr -d ' ') tools, app signed by $IDENTITY," \
-     "all for $GALAXY_ARCHS on macOS $GALAXY_MIN_MACOS or later"
-printf '%s\n' "$head" > "$checked_stamp"
-
-# --- Release description ---------------------------------------------------
-
-# The summary is written by hand (with an agent's draft) in the version-bump
-# PR, so it is reviewed before it is published; this only adds install steps.
-notes="$verify/notes.md"
-{
-  echo "Install or update:"
-  echo
-  echo '```bash'
-  echo "curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | bash"
-  echo '```'
-  echo
-  echo "macOS $GALAXY_MIN_MACOS or later, on Apple Silicon or Intel. Download with the script, not a browser:"
-  echo "the app is self-signed, and macOS blocks a browser download of it."
-  echo
-  echo "## What's new"
-  echo
-  cat "$release_notes"
-} > "$notes"
-
-if $dry_run; then
-  say "Dry run: stopping before the tag. Archive: $ROOT/dist/$ASSET"
-  say "The release description would be:"
-  echo
-  cat "$notes"
-  exit 0
-fi
-
-# --- Tag and publish -------------------------------------------------------
-
-if [[ -z "$tag_commit" ]]; then
-  say "Tagging $tag"
-  git tag -a "$tag" -m "Galaxy $version"
-fi
-if ! $tag_pushed; then
-  say "Pushing $tag"
-  git push -q origin "$tag"
-fi
-
-if [[ "$release_state" == none ]]; then
-  say "Publishing the GitHub release"
-  gh release create "$tag" --repo "$REPO" --title "Galaxy $version" --notes-file "$notes" \
-    "$ROOT/dist/$ASSET" "$ROOT/dist/$ASSET.sha256"
-else
-  say "Finishing the GitHub release"
-  gh release upload "$tag" --repo "$REPO" --clobber "$ROOT/dist/$ASSET" "$ROOT/dist/$ASSET.sha256"
-  gh release edit "$tag" --repo "$REPO" --title "Galaxy $version" --notes-file "$notes" --draft=false
-fi
-
-say "Released $tag: https://github.com/$REPO/releases/tag/$tag"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/release-core.sh
+. "$root/vendor/ReleaseKit/scripts/release-core.sh" "$@"
