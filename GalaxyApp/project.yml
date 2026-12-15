@@ -288,6 +288,7 @@ targets:
       - GalaxyApp/Models/Driven/DrivenSessionReport.swift
       - GalaxyApp/Models/Driven/DrivenReads.swift
       - GalaxyApp/Models/Driven/WatchLine.swift
+      - GalaxyApp/Models/Driven/WatchRelay.swift
       - GalaxyApp/Models/Sidebar/SidebarLayout.swift
       - GalaxyApp/Models/Sidebar/SidebarAuthority.swift
       - GalaxyApp/Models/Sidebar/SidebarPlanner.swift

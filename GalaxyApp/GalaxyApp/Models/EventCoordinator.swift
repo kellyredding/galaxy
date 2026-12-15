@@ -275,10 +275,13 @@ final class EventCoordinator {
         }
     }
 
-    /// Route a single event to the appropriate handler.
+    /// Route a single event to the appropriate handler, then to the
+    /// session's subscribers.
     private func routeEvent(_ envelope: EventEnvelope) {
         // Check if this event is for a session we know about
-        guard matchesAppSession(envelope) else {
+        guard matchesAppSession(envelope),
+            let appSessionId = ledgerSessionIdCache[envelope.ledgerSessionId]
+        else {
             // Galaxy's socket receives events for every claude session
             // on the machine (Assist Ant agents, Terminal sessions, …),
             // not just its own, so unmatched events are the expected
@@ -300,13 +303,21 @@ final class EventCoordinator {
         }
 
         // Every event for an app session reaches its subscribers, whatever
-        // the routing below does with it.
-        if let appSessionId = ledgerSessionIdCache[envelope.ledgerSessionId] {
-            watchListener.publish(
-                event: envelope.event, ref: envelope.ref, ts: envelope.ts,
-                sessionID: appSessionId)
-        }
+        // the routing does with it.
+        WatchRelay.relay(
+            to: appSessionId, snapshots: .shared,
+            apply: { applyEvent(envelope) },
+            inTurn: { sessionManager?.sessions.first(where: { $0.id == appSessionId })?.isInTurn },
+            copy: { SessionsSnapshotter.shared.rebuild() },
+            publish: {
+                watchListener.publish(
+                    event: envelope.event, ref: envelope.ref, ts: envelope.ts,
+                    sessionID: appSessionId)
+            })
+    }
 
+    /// Act on an event for an app session.
+    private func applyEvent(_ envelope: EventEnvelope) {
         // Turn-start event: enter turn immediately
         if envelope.event == Self.turnStartEvent {
             if let appSessionId =

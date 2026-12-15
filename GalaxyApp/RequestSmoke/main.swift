@@ -245,17 +245,20 @@ let filesReply = Data(#"{"ok":true,"file_sets":[]}"#.utf8)
 
 // MARK: - Wiring, as EventCoordinator wires the app
 
-let snapshots = SessionsSnapshotStore()
-snapshots.publish(
+func smokeSnapshot(inTurn: Bool) -> SessionsSnapshot {
     SessionsSnapshot(
         live: [
             LiveSessionFacts(
                 id: sessionID, name: "Smoke worker", driven: .issue(owner: "Smoke lead"),
                 directory: "/tmp", persona: nil, ledgerSessionId: 7, claudeSessionId: "smoke",
-                contextPercentage: nil, running: true, inTurn: false, runningAgents: 0,
+                contextPercentage: nil, running: true, inTurn: inTurn, runningAgents: 0,
                 waitingAgents: 0, waitingOn: [], inboxDepth: 0),
         ],
-        dismissed: [], sidebar: [.session(sessionID, name: "Smoke worker", owner: "Smoke lead")]))
+        dismissed: [], sidebar: [.session(sessionID, name: "Smoke worker", owner: "Smoke lead")])
+}
+
+let snapshots = SessionsSnapshotStore()
+snapshots.publish(smokeSnapshot(inTurn: false))
 
 func wire(_ listener: SocketListener) {
     AgentRequestRoutes.install(
@@ -493,6 +496,61 @@ check("a burst of 50 clients that hang up at once is read while four `yes` load 
     _ = waitFor(5) { reads.distinct("burst-") == 50 }
     print("      read \(reads.distinct("burst-"))/50 in \(StallPolicy.seconds(StallClock.now() - start))")
     return load.count == 4 && reads.distinct("burst-") == 50
+}
+
+// MARK: - A turn's events, as a driver reading status on each hears them
+
+/// The session's own turn state, which the relay's copy brings the snapshot
+/// up to.
+var liveInTurn = false
+
+/// What a status read over the socket says of the turn, or nil with no answer.
+func inTurnRead() -> Bool? {
+    guard let reply = exchange(socketPath, status, replies: 1).first,
+        let session = object(reply.text)?["session"] as? [String: Any]
+    else { return nil }
+    return session["in_turn"] as? Bool
+}
+
+/// Relays one event whose routing leaves the turn `running`, reading status
+/// at the moment it is published: what the read found, and how many times
+/// the relay copied the sessions.
+func relayReading(leavingTurn running: Bool) -> (inTurn: Bool?, copies: Int) {
+    var heard: Bool?
+    var copies = 0
+    WatchRelay.relay(
+        to: sessionID, snapshots: snapshots,
+        apply: { liveInTurn = running },
+        inTurn: { liveInTurn },
+        copy: {
+            copies += 1
+            snapshots.publish(smokeSnapshot(inTurn: liveInTurn))
+        },
+        publish: { heard = inTurnRead() })
+    return (heard, copies)
+}
+
+check("a status read on hearing a turn start finds the turn running") {
+    let heard = relayReading(leavingTurn: true)
+    return heard.inTurn == true && heard.copies == 1
+}
+
+check("a status read on hearing a turn end finds the turn over") {
+    let heard = relayReading(leavingTurn: false)
+    return heard.inTurn == false && heard.copies == 1
+}
+
+check("an event that leaves the turn as the copy has it copies nothing") {
+    let heard = relayReading(leavingTurn: false)
+    return heard.inTurn == false && heard.copies == 0
+}
+
+check("a turn started with no event, not yet copied, is copied before the next event goes out") {
+    // As sending a context reset starts its turn.
+    liveInTurn = true
+    let before = inTurnRead()
+    let heard = relayReading(leavingTurn: true)
+    return before == false && heard.inTurn == true && heard.copies == 1
 }
 
 listener.stop()

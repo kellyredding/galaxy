@@ -97,6 +97,14 @@ final class SessionsSnapshotStore: @unchecked Sendable {
         }
     }
 
+    /// Whether the copy shows a turn running, or nil when it doesn't list the
+    /// session open.
+    func inTurn(_ id: UUID) -> Bool? {
+        state.withLock { state in
+            state.snapshot.live.first { $0.id == id }?.inTurn
+        }
+    }
+
     func isDismissed(_ id: UUID) -> Bool {
         state.withLock { state in
             state.closing[id] != nil || state.snapshot.dismissed.contains { $0.id == id }
