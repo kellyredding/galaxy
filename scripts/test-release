@@ -171,13 +171,13 @@ tr_check "packages once both checks pass: exits with packaging's status" test "$
 tr_check "packages once both checks pass: after the preflight and both checks" \
   eval 'test "$(head -1 "$tmp/d/calls")" = preflight && test "$(grep -nx package "$tmp/d/calls" | cut -d: -f1)" = 4'
 tr_check "runs make check and make app-check side by side" test ! -e "$tmp/d/alone"
-tr_check "reports each check passed" eval 'tr_says "    make check passed" && tr_says "    make app-check passed"'
+tr_check "reports each check passed" eval 'tr_says "    check passed in" && tr_says "    app-check passed in"'
 tr_check "calls neither op nor gh to publish" test -z "$(grep -E '^(op|gh) ' "$tmp/d/calls" || true)"
 
 for tr_case in check app-check; do
   tr_release TR_FAIL="$tr_case"
   tr_check "stops when make $tr_case fails" test "$status" = 1
-  tr_check "stops when make $tr_case fails: names it" tr_says "failed: make $tr_case."
+  tr_check "stops when make $tr_case fails: names it" tr_says ": $tr_case. Logs: "
   tr_check "stops when make $tr_case fails: shows its log" tr_says "$tr_case: the stand-in fails on purpose"
   tr_check "stops when make $tr_case fails: says nothing was packaged" \
     tr_says "bin/release: a check failed; nothing was packaged."
@@ -185,7 +185,7 @@ for tr_case in check app-check; do
 done
 
 tr_release TR_FAIL="check app-check"
-tr_check "names both checks when both fail" tr_says "failed: make check, make app-check."
+tr_check "names both checks when both fail" tr_says ": check, app-check. Logs: "
 tr_check "names both checks when both fail: before packaging" tr_not_packaged
 
 tr_release TR_DIRTY=app-check

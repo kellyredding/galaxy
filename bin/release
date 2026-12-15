@@ -9,6 +9,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/app.sh
 . "$root/bin/lib/app.sh"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/side-by-side.sh
+. "$root/vendor/ReleaseKit/scripts/side-by-side.sh"
 # galaxy --version prints this version, which must be VERSION's.
 RK_VERSION_CHECK="tools/galaxy/shard.yml"
 # The name Kelly's word must hold as a word of its own: galaxy, not galaxy-x.
@@ -38,41 +40,14 @@ Signing goes through A+'s installed key source when A+ is installed
 # Side by side: they share no folder, the tools' builds being under tools/ and
 # the app's in GalaxyApp/build. Passing checks print a great deal to stderr
 # (expected spec errors, Xcode's simulator warnings), so each keeps a log
-# shown only on failure.
+# shown only on failure. Called bare, so a failed check ends the hook here,
+# its logs kept.
 rk_release_checks() {
-  local checks=(check app-check) pids=() failed="" logs c i
+  local logs
   logs="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-release-checks.XXXXXX")"
-  # Each check in a process group of its own (set -m), so an interrupted run
-  # stops both, and nothing else.
-  # shellcheck disable=SC2329 # run by the trap below
-  gx_stop_checks() {
-    local pid
-    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
-    exit 130
-  }
-  trap gx_stop_checks INT TERM
+  rk_job() { make "$1"; }
   rk_say "Running make check and make app-check side by side"
-  set -m
-  for c in "${checks[@]}"; do
-    make "$c" </dev/null >"$logs/$c.log" 2>&1 &
-    pids+=("$!")
-  done
-  for i in "${!checks[@]}"; do
-    c="${checks[$i]}"
-    if wait "${pids[$i]}"; then
-      printf '    make %s passed\n' "$c" >&3
-    else
-      failed="${failed:+$failed, }make $c"
-      printf '\n--- make %s failed; the last 40 lines of %s\n' "$c" "$logs/$c.log" >&3
-      tail -40 "$logs/$c.log" >&3
-    fi
-  done
-  set +m
-  trap - INT TERM
-  if [[ -n "$failed" ]]; then
-    echo "failed: $failed. Logs: $logs"
-    return 1
-  fi
+  rk_side_by_side "$logs" check app-check >&3
   rm -rf "${logs:?}"
 }
 

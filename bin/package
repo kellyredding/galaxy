@@ -10,6 +10,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/app.sh
 . "$root/bin/lib/app.sh"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/side-by-side.sh
+. "$root/vendor/ReleaseKit/scripts/side-by-side.sh"
 RK_TOOLS="make xcodebuild xcodegen ast-grep crystal shards node vtool"
 
 rk_preflight() {
@@ -30,22 +32,19 @@ rk_checks() {
   rk_run_logged sweep make -C GalaxyApp sweep
 }
 
-# One build, its output in its log and its time in seconds beside it.
-gx_build_one() {
-  local name="$1" started=$SECONDS status=0
-  case "$name" in
+# One build, run side by side with the rest by ReleaseKit's runner.
+rk_job() {
+  case "$1" in
     build-app) make -C GalaxyApp -o generate release ;;
     smoke-release) make -C GalaxyApp -o generate -o sweep smoke-release ;;
-    build-*) make -C "tools/${name#build-}" build ;;
-  esac </dev/null >"$RK_LOG_DIR/$name.log" 2>&1 || status=$?
-  echo "$((SECONDS - started))" >"$RK_LOG_DIR/$name.seconds"
-  return "$status"
+    build-*) make -C "tools/${1#build-}" build ;;
+  esac
 }
 
 # Builds side by side and prints each artifact's path: every tool's binary and
 # a copy of Galaxy.app whose Info.plist says what it was built from.
 rk_build() {
-  local builds=() pids=() failed=() b i status seconds t version commit dirty
+  local builds=() b t version commit dirty
   local stage="$RK_LOG_DIR/stage" plist tv tool_versions=() problem
 
   # The smoke checks and the app build each generate the same project file, so
@@ -60,44 +59,11 @@ rk_build() {
   for t in "${GX_TOOLS[@]}"; do builds+=("build-$t"); done
   builds+=(smoke-release build-app)
 
-  # Each build in a process group of its own (set -m), so an interrupted run
-  # stops every build it started, and nothing else.
-  # shellcheck disable=SC2329 # run by the trap below
-  gx_stop_builds() {
-    local pid
-    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
-    exit 130
-  }
-  trap gx_stop_builds INT TERM
-
+  # Called bare, so a failed build ends the package here, before anything is
+  # staged or signed. Its stdout is this hook's list of artifacts, so its lines
+  # go where rk_say's do.
   rk_say "Building ${#GX_TOOLS[@]} tools, the smoke checks (Release) and Galaxy.app (Release) side by side"
-  set -m
-  for b in "${builds[@]}"; do
-    gx_build_one "$b" &
-    pids+=("$!")
-  done
-  for i in "${!builds[@]}"; do
-    b="${builds[$i]}"
-    status=0
-    wait "${pids[$i]}" || status=$?
-    seconds="$(cat "$RK_LOG_DIR/$b.seconds" 2>/dev/null || echo '?')"
-    if (( status == 0 )); then
-      printf '    %s passed in %s s\n' "$b" "$seconds" >&3
-    else
-      failed+=("$b")
-      printf '    %s FAILED in %s s (exit %s)\n' "$b" "$seconds" "$status" >&3
-    fi
-  done
-  set +m
-  trap - INT TERM
-
-  if (( ${#failed[@]} > 0 )); then
-    for b in "${failed[@]}"; do
-      printf '\n--- %s: the last 40 lines of %s\n' "$b" "$RK_LOG_DIR/$b.log" >&2
-      tail -40 "$RK_LOG_DIR/$b.log" >&2
-    done
-    rk_die "failed: ${failed[*]}; nothing was staged or signed. Logs: $RK_LOG_DIR"
-  fi
+  rk_side_by_side "$RK_LOG_DIR" "${builds[@]}" >&3
   # The canary only warns while this Swift is affected, so its lines show on a pass.
   sed -n '/^canary:/,$p' "$RK_LOG_DIR/smoke-release.log" | sed 's/^/  /' >&3
 

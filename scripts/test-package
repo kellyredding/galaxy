@@ -274,19 +274,19 @@ for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the 
   step="${tp_case#*:}"
   tp_package TP_FAIL="$step"
   tp_check "stops when $label fails" test "$status" != 0
-  tp_check "stops when $label fails: names it" tp_says "failed: $step;"
+  tp_check "stops when $label fails: names it" tp_says ": $step. Logs: "
   tp_check "stops when $label fails: reports it failed, with its time" tp_reported "$step" FAILED
   tp_check "stops when $label fails: shows its log" tp_says "$step: the stand-in fails on purpose"
   tp_check "stops when $label fails: before staging or signing" tp_stopped_before_staging
 done
 
 tp_package TP_FAIL="build-diff build-app"
-tp_check "names every build that failed" tp_says "failed: build-diff build-app;"
+tp_check "names every build that failed" tp_says ": build-diff, build-app. Logs: "
 tp_check "names every build that failed: before staging or signing" tp_stopped_before_staging
 
 tp_package TP_KILL=build-timeline
 tp_check "stops when a build is killed by a signal" test "$status" != 0
-tp_check "stops when a build is killed by a signal: names it" tp_says "failed: build-timeline;"
+tp_check "stops when a build is killed by a signal: names it" tp_says ": build-timeline. Logs: "
 tp_check "stops when a build is killed by a signal: before staging or signing" tp_stopped_before_staging
 
 tp_package TP_FAIL=sweep

@@ -252,8 +252,9 @@ TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 
 # The pre-commit gate: the audit and the scripts' tests, then every tool's own
 # lint + build + specs, side by side, each tool's output whole in its own log
-# (scripts/checks). make 3.81, the one macOS ships, can't keep -j's output
-# apart by target, which is why a script runs them rather than -j.
+# (scripts/checks, through ReleaseKit's runner). make 3.81, the one macOS
+# ships, can't keep -j's output apart by target, which is why the runner runs
+# them rather than -j.
 #
 # Deliberately not wired into `all`, which is a build target.
 check: audit scripts-check
