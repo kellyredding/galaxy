@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# An app's vendored copy of ReleaseKit, in APP/vendor/ReleaseKit, and its
+# install.sh. Run through the wrappers bin/vendor writes there:
+#
+#   vendor/ReleaseKit/bin/check      fails unless every vendored file is the
+#                                    tag's (SHA256SUMS) and, for an assembled
+#                                    installer, install.sh is the assembly of
+#                                    install.app.sh and install-core.sh;
+#                                    names each file that isn't
+#   vendor/ReleaseKit/bin/assemble   writes install.sh again, after an edit to
+#                                    install.app.sh (an assembled installer
+#                                    only)
+#
+# The app's own releasekit.conf, when it has one, holds its choices
+# (settings.sh lists them). settings prints each, its value or its default.
+#
+# Usage: vendor-check.sh check|assemble|settings APP
+set -euo pipefail
+
+rkv_usage() { echo "usage: vendor-check.sh check|assemble|settings APP" >&2; exit 2; }
+[[ $# -eq 2 ]] || rkv_usage
+rkv_mode="$1"
+rkv_app="$2"
+rkv_vendor="$rkv_app/vendor/ReleaseKit"
+# shellcheck source=SCRIPTDIR/settings.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/settings.sh"
+
+rk_settings_check vendor-check "$rkv_app" || exit 2
+rkv_installer="$(rk_setting installer "$rkv_app")"
+
+if [[ "$rkv_mode" == settings ]]; then
+  while read -r rkv_key _; do
+    printf '%s=%s\n' "$rkv_key" "$(rk_setting "$rkv_key" "$rkv_app")"
+  done < <(rk_settings_known)
+  exit 0
+fi
+[[ -d "$rkv_vendor" ]] || { echo "vendor-check: no vendor/ReleaseKit in $rkv_app" >&2; exit 2; }
+
+# VERSION's first line is the tag, its second the tag's commit.
+rkv_tag() { head -1 "$rkv_vendor/VERSION" 2>/dev/null | tr -d '[:space:]'; }
+
+# The assembly: a header, then the app's fetch setting, install.app.sh and
+# install-core.sh, each less its shebang, inside one { … }.
+# Usage: rkv_assemble > FILE
+rkv_assemble() {
+  local tag
+  tag="$(rkv_tag)"
+  printf '%s\n' \
+    '#!/usr/bin/env bash' \
+    "# Assembled from install.app.sh and ReleaseKit $tag's install-core.sh" \
+    '# (vendor/ReleaseKit/scripts). Edit install.app.sh, then run' \
+    '# vendor/ReleaseKit/bin/assemble; vendor/ReleaseKit/bin/check refuses any' \
+    '# other edit.' \
+    '{' \
+    "rki_fetch=$(rk_setting fetch "$rkv_app")   # releasekit.conf's fetch"
+  sed '1{/^#!/d;}' "$rkv_app/install.app.sh"
+  sed '1{/^#!/d;}' "$rkv_vendor/scripts/install-core.sh"
+  printf '}\n'
+}
+
+rkv_need_app_half() {
+  [[ "$rkv_installer" == assembled ]] \
+    || { echo "vendor-check: releasekit.conf says installer=own: the app keeps its own install.sh, and nothing assembles it" >&2; exit 1; }
+  [[ -f "$rkv_app/install.app.sh" ]] || { echo "vendor-check: $rkv_app has no install.app.sh" >&2; exit 1; }
+}
+
+case "$rkv_mode" in
+  assemble)
+    rkv_need_app_half
+    rkv_assemble > "$rkv_app/install.sh.new"
+    chmod 755 "$rkv_app/install.sh.new"
+    mv -f "$rkv_app/install.sh.new" "$rkv_app/install.sh"
+    echo "vendor-check: wrote install.sh"
+    ;;
+  check)
+    rkv_failures=()
+    rkv_sums="$rkv_vendor/SHA256SUMS"
+    [[ -f "$rkv_sums" ]] || { echo "vendor-check: vendor/ReleaseKit/SHA256SUMS is missing; vendor again" >&2; exit 1; }
+    rkv_tag="$(rkv_tag || true)"
+    rkv_listed="$(mktemp "${TMPDIR:-/tmp}/releasekit-listed.XXXXXX")"
+    rkv_found="$(mktemp "${TMPDIR:-/tmp}/releasekit-found.XXXXXX")"
+    trap 'rm -f "${rkv_listed:?}" "${rkv_found:?}"' EXIT
+    while read -r rkv_sum rkv_file; do
+      printf '%s\n' "$rkv_file" >> "$rkv_listed"
+      if [[ ! -f "$rkv_vendor/$rkv_file" ]]; then
+        rkv_failures+=("vendor/ReleaseKit/$rkv_file is missing")
+      elif [[ "$(shasum -a 256 "$rkv_vendor/$rkv_file" | cut -d' ' -f1)" != "$rkv_sum" ]]; then
+        rkv_failures+=("vendor/ReleaseKit/$rkv_file differs from ReleaseKit ${rkv_tag:-?}'s")
+      fi
+    done < "$rkv_sums"
+    (cd "$rkv_vendor" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||') > "$rkv_found"
+    while IFS= read -r rkv_file; do
+      rkv_failures+=("vendor/ReleaseKit/$rkv_file is not ReleaseKit ${rkv_tag:-?}'s")
+    done < <(LC_ALL=C comm -13 <(LC_ALL=C sort "$rkv_listed") <(LC_ALL=C sort "$rkv_found"))
+    rkv_vendored_as="assembled"
+    [[ -f "$rkv_vendor/scripts/install-core.sh" ]] || rkv_vendored_as="own"
+    if [[ "$rkv_vendored_as" != "$rkv_installer" ]]; then
+      rkv_failures+=("vendor/ReleaseKit was vendored for installer=$rkv_vendored_as, but releasekit.conf says installer=$rkv_installer: vendor again")
+    elif [[ "$rkv_installer" == assembled ]]; then
+      if [[ ! -f "$rkv_app/install.app.sh" ]]; then
+        rkv_failures+=("install.app.sh is missing: an assembled install.sh is made from it")
+      elif [[ ! -f "$rkv_app/install.sh" ]] || ! cmp -s <(rkv_assemble) "$rkv_app/install.sh"; then
+        rkv_failures+=("install.sh differs from its assembly of install.app.sh and install-core.sh: edit install.app.sh, then run vendor/ReleaseKit/bin/assemble")
+      fi
+    fi
+    if (( ${#rkv_failures[@]} > 0 )); then
+      printf 'vendor-check: %s\n' "${rkv_failures[@]}" >&2
+      exit 1
+    fi
+    if [[ "$rkv_installer" == assembled ]]; then
+      echo "vendor-check: vendor/ReleaseKit is ReleaseKit $rkv_tag's, and install.sh is its assembly"
+    else
+      echo "vendor-check: vendor/ReleaseKit is ReleaseKit $rkv_tag's; install.sh is the app's own"
+    fi
+    ;;
+  *) rkv_usage ;;
+esac

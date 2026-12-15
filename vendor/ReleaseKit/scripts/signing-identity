@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2154 # the app's settings, set before this is sourced
+# Manages the self-signed identity that signs an app's releases. It lives only
+# in 1Password; nothing is kept in a keychain or on disk. Sourced, with the
+# script's own arguments, by the app's bin/signing-identity once it has set the
+# signing settings signing-env.sh lists; RK_IDENTITY is the certificate's
+# common name, and the 1Password item's title unless the item variable names
+# another.
+#
+#   . "$root/vendor/ReleaseKit/scripts/signing-identity" "$@"
+#
+# Usage: bin/signing-identity create|show
+#
+#   create  Make the identity and store it in 1Password. Refuses if it exists.
+#           Prints the item to set the item variable to, and the SHA-1 to pin.
+#   show    Print its SHA-1, read from 1Password.
+#
+# Run it from a real terminal: 1Password's approval does not reach a shell
+# without one, such as an agent's.
+
+rksi_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+set -euo pipefail
+
+for rksi_setting in RK_TOOL RK_IDENTITY RK_SIGNING_OP_ACCOUNT_VAR RK_SIGNING_OP_ITEM_VAR; do
+  [[ -n "${!rksi_setting:-}" ]] || { echo "bin/signing-identity: the app sets no $rksi_setting" >&2; exit 2; }
+done
+
+rksi_usage() {
+  cat <<USAGE
+Manages the self-signed identity that signs ${RK_DISPLAY_NAME:-$RK_TOOL}'s releases, "$RK_IDENTITY".
+It lives only in 1Password; nothing is kept in a keychain or on disk.
+
+Usage: bin/signing-identity create|show
+
+  create  Make the identity and store it in 1Password. Refuses if it exists.
+          Prints the item to set $RK_SIGNING_OP_ITEM_VAR to, and the SHA-1 to pin.
+  show    Print its SHA-1, read from 1Password.
+
+Two variables, set in your own shell profile, never in a repository:
+
+  $RK_SIGNING_OP_ACCOUNT_VAR  the 1Password account to use: its sign-in address
+      or account ID (op --account). Needed.
+  $RK_SIGNING_OP_ITEM_VAR  the identity's item, op://VAULT/ITEM. Unset, create
+      makes "$RK_IDENTITY" in the account's built-in vault, and show looks for
+      that title in every vault.
+
+Run it from a real terminal: 1Password's approval does not reach a shell
+without one, such as an agent's.
+USAGE
+}
+
+case "${1:-}" in
+  create|show) ;;
+  -h|--help) rksi_usage; exit 0 ;;
+  *) rksi_usage; exit 2 ;;
+esac
+
+rksi_die() { printf 'bin/signing-identity: %s\n' "$*" >&2; exit 1; }
+
+# shellcheck source=SCRIPTDIR/signing-env.sh
+. "$rksi_dir/signing-env.sh"
+rk_require_signing_account bin/signing-identity || exit 2
+rksi_account="$(rk_signing_account)"
+rksi_title="$RK_IDENTITY"
+rksi_in_vault=()
+if [[ -n "${!RK_SIGNING_OP_ITEM_VAR:-}" ]]; then
+  rk_split_item bin/signing-identity "$RK_SIGNING_OP_ITEM_VAR" || exit 2
+  rksi_title="$RK_ITEM_TITLE"
+  rksi_in_vault=(--vault "$RK_ITEM_VAULT")
+fi
+command -v op >/dev/null || rksi_die "the 1Password CLI (op) is not installed."
+
+case "$1" in
+  create)
+    command -v jq >/dev/null || rksi_die "jq is not installed: brew install jq"
+    rk_wait_for_op bin/signing-identity || exit 1
+    if op item get "$rksi_title" --account "$rksi_account" ${rksi_in_vault[@]+"${rksi_in_vault[@]}"} >/dev/null 2>&1; then
+      rksi_die "\"$rksi_title\" already exists. A new identity would have macOS treat every release as a new program, announcing its background items again."
+    fi
+
+    rksi_work="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-identity.XXXXXX")"
+    trap 'rm -rf "${rksi_work:?}"' EXIT
+
+    /usr/bin/openssl req -x509 -newkey rsa:3072 -nodes \
+      -keyout "$rksi_work/key.pem" -out "$rksi_work/cert.pem" -days 3650 \
+      -subj "/CN=$RK_IDENTITY" \
+      -addext "keyUsage=critical,digitalSignature" \
+      -addext "extendedKeyUsage=critical,codeSigning" \
+      -addext "basicConstraints=critical,CA:false" 2>/dev/null
+    rksi_p12pass="$(/usr/bin/openssl rand -hex 24)"
+    /usr/bin/openssl pkcs12 -export -inkey "$rksi_work/key.pem" -in "$rksi_work/cert.pem" \
+      -out "$rksi_work/signing.p12" -passout "pass:$rksi_p12pass" -name "$RK_IDENTITY"
+    rksi_sha1="$(/usr/bin/openssl x509 -in "$rksi_work/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
+
+    # In op's assignment syntax a dot separates section from field, so
+    # `signing.p12[file]` is field `p12` in section `signing`, read back as
+    # ITEM/signing/p12 by sign.sh. With no --vault, op uses the account's
+    # built-in Personal or Private vault.
+    rksi_created="$(op item create --account "$rksi_account" ${rksi_in_vault[@]+"${rksi_in_vault[@]}"} --category Password \
+      --title "$rksi_title" --format json \
+      "password=$rksi_p12pass" \
+      "sha1[text]=$rksi_sha1" \
+      "common name[text]=$RK_IDENTITY" \
+      "notes[text]=Self-signed code-signing identity for ${RK_DISPLAY_NAME:-$RK_TOOL} releases (bin/release). Losing it means a new certificate, and every release after it treated by macOS as a new program." \
+      "signing.p12[file]=$rksi_work/signing.p12")"
+    rksi_p12pass=""
+    rksi_vault="$(jq -r '.vault.name // empty' <<<"$rksi_created")"
+    rksi_vault_id="$(jq -r '.vault.id // empty' <<<"$rksi_created")"
+    [[ -n "$rksi_vault" && -n "$rksi_vault_id" ]] || rksi_die "op created \"$rksi_title\" but did not say in which vault."
+
+    rksi_stored="$(op item get "$rksi_title" --account "$rksi_account" --vault "$rksi_vault_id" --fields label=sha1)"
+    [[ "$rksi_stored" == "$rksi_sha1" ]] || rksi_die "stored SHA-1 ($rksi_stored) does not match the new identity ($rksi_sha1)."
+    echo "Stored \"$rksi_title\" in the vault $rksi_vault. SHA-1: $rksi_sha1"
+    echo
+    echo "Next:"
+    echo "  1. In your shell profile: export $RK_SIGNING_OP_ITEM_VAR='op://$rksi_vault/$rksi_title'"
+    echo "  2. Pin it as $RK_PIN_WHERE, in a commit: $rksi_sha1"
+    ;;
+  show)
+    rk_wait_for_op bin/signing-identity || exit 1
+    op item get "$rksi_title" --account "$rksi_account" ${rksi_in_vault[@]+"${rksi_in_vault[@]}"} --fields label=sha1
+    ;;
+esac
+exit 0
