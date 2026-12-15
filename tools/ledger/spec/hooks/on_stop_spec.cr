@@ -959,6 +959,32 @@ describe "OnStop turn state consumption" do
   end
 end
 
+describe "OnStop usage reading" do
+  it "counts the turn's tokens from transcript_path" do
+    with_transcript_dir do |dir|
+      sid = "stop-usage-#{Random.rand(100000)}"
+      lid = GalaxyLedger::Database.create_session(sid)
+      flush_wal
+      path = (dir / "#{sid}.jsonl").to_s
+      File.write(path, usage_record("req-1", Time.local - 1.minute, [1, 2, 3, 4], session: sid) + "\n")
+
+      result = run_binary(["on-stop"], stdin: {"session_id" => sid, "transcript_path" => path}.to_json)
+
+      result[:status].should eq(0)
+      wait_for_transcript_tokens(lid).should eq([1, 2, 3, 4])
+    end
+  end
+
+  it "counts nothing when transcript_path is absent" do
+    sid = "stop-usage-none-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+
+    run_binary(["on-stop"], stdin: {"session_id" => sid}.to_json)[:status].should eq(0)
+    wait_for_transcript_tokens(lid, 300.milliseconds).should eq([0, 0, 0, 0])
+  end
+end
+
 describe "OnStop CLI help" do
   it "shows help with -h flag" do
     result = run_binary(["on-stop", "-h"])

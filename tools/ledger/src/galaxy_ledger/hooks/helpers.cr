@@ -26,6 +26,21 @@ module GalaxyLedger
         STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
       end
 
+      # Counts what a turn added to a session's transcripts, in a child of its
+      # own: the Stop hook holds the turn's end until it returns.
+      def read_usage_async(ledger_session_id : Int64, transcript_path : String?)
+        return if transcript_path.nil? || transcript_path.empty?
+        Process.new(
+          Process.executable_path || "galaxy-ledger",
+          args: ["read-usage", "--ledger-session-id", ledger_session_id.to_s, "--transcript", transcript_path],
+          input: Process::Redirect::Close,
+          output: Process::Redirect::Close,
+          error: Process::Redirect::Close,
+        )
+      rescue
+        # The next turn's read catches up.
+      end
+
       # What an agent is told at the start of a session about recalling
       # earlier content.
       def recall_lines(claude_pid : Int64) : Array(String)

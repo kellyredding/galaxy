@@ -22,11 +22,15 @@ module GalaxyLedger
       @stdin_session_identifier : String?
       @stdin_cwd : String?
       @stdin_reason : String?
+      @stdin_transcript_path : String?
 
       def run
         return if ENV["GALAXY_SKIP_HOOKS"]? == "1"
 
         parse_hook_input
+
+        # Before the reset check: a /clear ends this file's conversation too.
+        read_usage_at_end
 
         # Skip timeline event for context resets — the
         # session continues, only the context was cleared.
@@ -117,6 +121,17 @@ module GalaxyLedger
         end
       end
 
+      # The conversation's last lines, which its final Stop may have read
+      # before they were written. Resolved by the conversation's id alone: a
+      # /clear returns before the full resolution, which registers mappings.
+      private def read_usage_at_end
+        sid = @stdin_session_identifier
+        return if sid.nil? || sid.empty?
+        if ledger_session_id = Database.resolve_session_identifier(sid)
+          Hooks::Helpers.read_usage_async(ledger_session_id, @stdin_transcript_path)
+        end
+      end
+
       private def context_reset? : Bool
         return false unless reason = @stdin_reason
         CONTEXT_RESET_REASONS.includes?(reason)
@@ -132,6 +147,7 @@ module GalaxyLedger
             .try(&.as_s?)
           @stdin_cwd = json["cwd"]?.try(&.as_s?)
           @stdin_reason = json["reason"]?.try(&.as_s?)
+          @stdin_transcript_path = json["transcript_path"]?.try(&.as_s?)
         rescue
           # Silently ignore parse errors
         end

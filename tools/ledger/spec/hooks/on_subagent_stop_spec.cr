@@ -285,6 +285,29 @@ describe "OnSubagentStop graceful input handling" do
   end
 end
 
+describe "OnSubagentStop usage reading" do
+  it "counts the agent's transcript onto its parent session" do
+    with_transcript_dir do |dir|
+      sid = "subagent-usage-#{Random.rand(100000)}"
+      lid = GalaxyLedger::Database.create_session(sid)
+      flush_wal
+      Dir.mkdir_p(dir / sid / "subagents")
+      path = (dir / sid / "subagents" / "agent-a1.jsonl").to_s
+      File.write(path, usage_record("req-1", Time.local - 1.minute, [5, 6, 7, 8], session: sid) + "\n")
+
+      hook_input = {
+        "session_id"            => sid,
+        "agent_id"              => "a1",
+        "agent_type"            => "general-purpose",
+        "agent_transcript_path" => path,
+      }.to_json
+      run_binary(["on-subagent-stop"], stdin: hook_input)[:status].should eq(0)
+
+      wait_for_transcript_tokens(lid).should eq([5, 6, 7, 8])
+    end
+  end
+end
+
 describe "OnSubagentStop help" do
   it "shows help with --help flag" do
     result = run_binary(

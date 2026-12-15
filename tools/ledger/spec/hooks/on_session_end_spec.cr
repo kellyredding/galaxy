@@ -296,6 +296,38 @@ describe "OnSessionEnd orphan turn cleanup" do
   end
 end
 
+describe "OnSessionEnd usage reading" do
+  it "reads the transcript at exit" do
+    with_transcript_dir do |dir|
+      sid = "end-usage-#{Random.rand(100000)}"
+      lid = GalaxyLedger::Database.create_session(sid)
+      flush_wal
+      path = (dir / "#{sid}.jsonl").to_s
+      File.write(path, usage_record("req-1", Time.local - 1.minute, [1, 1, 2, 2], session: sid) + "\n")
+
+      hook_input = {"session_id" => sid, "transcript_path" => path, "reason" => "exit"}.to_json
+      run_binary(["on-session-end"], stdin: hook_input)[:status].should eq(0)
+
+      wait_for_transcript_tokens(lid).should eq([1, 1, 2, 2])
+    end
+  end
+
+  it "still reads it when the reason is clear" do
+    with_transcript_dir do |dir|
+      sid = "end-usage-clear-#{Random.rand(100000)}"
+      lid = GalaxyLedger::Database.create_session(sid)
+      flush_wal
+      path = (dir / "#{sid}.jsonl").to_s
+      File.write(path, usage_record("req-1", Time.local - 1.minute, [3, 3, 4, 4], session: sid) + "\n")
+
+      hook_input = {"session_id" => sid, "transcript_path" => path, "reason" => "clear"}.to_json
+      run_binary(["on-session-end"], stdin: hook_input)[:status].should eq(0)
+
+      wait_for_transcript_tokens(lid).should eq([3, 3, 4, 4])
+    end
+  end
+end
+
 describe "OnSessionEnd help" do
   it "shows help with --help flag" do
     result = run_binary(["on-session-end", "--help"])

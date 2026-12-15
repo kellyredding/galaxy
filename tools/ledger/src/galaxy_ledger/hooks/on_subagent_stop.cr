@@ -44,6 +44,8 @@ module GalaxyLedger
         )
         return unless ledger_session_id
 
+        Helpers.read_usage_async(ledger_session_id, @stdin_agent_transcript_path)
+
         # Build args
         args = [
           "stop",

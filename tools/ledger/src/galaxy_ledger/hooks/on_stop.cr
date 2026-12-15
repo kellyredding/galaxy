@@ -45,6 +45,8 @@ module GalaxyLedger
         )
         return unless ledger_session_id
 
+        Helpers.read_usage_async(ledger_session_id, @transcript_path)
+
         # Stamp the current working directory from the hook input.
         # This captures Claude Code's CWD at end-of-turn — before any
         # /clear or auto-compact can reset it.  The handoff prefers this
