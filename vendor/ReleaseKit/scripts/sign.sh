@@ -157,28 +157,25 @@ rk_sign() (
     done
     $on || return 0
     if (( ${#kept[@]} == 0 )); then
-      echo "The keychain search list wasn't put back: no keychain on it but the signing's own exists." >&4
+      rks_tell "The keychain search list wasn't put back: no keychain on it but the signing's own exists."
       return 0
     fi
     if (( ${#gone[@]} == 1 )); then
-      echo "The keychain search list was put back without ${gone[0]}, which doesn't exist." >&4
+      rks_tell "The keychain search list was put back without ${gone[0]}, which doesn't exist."
     elif (( ${#gone[@]} > 1 )); then
       printf -v joined '%s, ' "${gone[@]}"
-      echo "The keychain search list was put back without ${joined%, }, which don't exist." >&4
+      rks_tell "The keychain search list was put back without ${joined%, }, which don't exist."
     fi
     "$rks_security" list-keychains -d user -s "${kept[@]}" 2>/dev/null || true
   }
 
-  # A signing whose key came from the hook tells it how it ended, once,
-  # however the signing ends.
-  rks_reported=false
-  rks_report() {
-    [[ "${RK_KEY_VIA:-}" == remote && "$rks_reported" == false ]] || return 0
-    rks_reported=true
-    rk_signing_done "$RK_SIGNING_NAME" "$@"
-  }
+  # A signing whose key came from the hook tells it how it ended, once, however
+  # the signing ends, last of all in the cleanup, once its keychain is gone:
+  # this is what it will say, a failure no one foresaw unless something says
+  # otherwise.
+  rks_outcome=(failed "signing $rks_label failed at this machine")
   rks_fail() {
-    rks_report failed "$1"
+    rks_outcome=(failed "$1")
     echo "Nothing was signed: $2" >&2
     exit 1
   }
@@ -200,18 +197,31 @@ rk_sign() (
   # The trap writes to stderr as the signing began with it: a Ctrl-C during an
   # ask of op's runs the trap while stderr is op's error file.
   exec 4>&2
+  # Writes one line there for the cleanup, from a subshell: a write that fails
+  # (a closed terminal, or a tee Ctrl-C has killed) then leaves this shell's own
+  # output untouched. MEASURED (bash 3.2 and 5.3): after one failed in this
+  # shell, its unwritten bytes came out of a later subshell, which SIGPIPE then
+  # ended, the key source's report among them.
+  # shellcheck disable=SC2329 # run by the trap below
+  rks_tell() { (printf '%s\n' "$1" >&4) 2>/dev/null; }
   # shellcheck disable=SC2329 # run by the trap below
   rks_cleanup() {
-    # Nothing stops the cleanup once it begins: a second Ctrl-C anywhere in it,
-    # the key source's report included, could leave the unlocked keychain that
-    # holds the release identity on disk and on the list, or cut the list's
-    # write short. The report's hook can't be stopped by one either.
-    trap '' INT TERM HUP
-    if $rks_obtaining; then echo "To build without it: bin/package --local --sign adhoc" >&4; fi
-    rks_report failed "signing $rks_label failed at this machine"
+    # Nothing stops the cleanup until the keychain is gone: a second Ctrl-C
+    # could leave the unlocked keychain that holds the release identity on disk
+    # and on the list, or cut the list's write short. The key source's report
+    # comes after, with Ctrl-C back, so a hook that hangs can still be stopped
+    # and nothing it does can keep the keychain alive. No failing command ends
+    # it either (under set -e, one ends an EXIT trap on both bashes), nor a
+    # line it can't write: a closed terminal, or a tee Ctrl-C has killed, would
+    # otherwise end it at its first line to fd 4, before the list is put back.
+    set +e
+    trap '' INT TERM HUP PIPE
+    if $rks_obtaining; then rks_tell "To build without it: bin/package --local --sign adhoc"; fi
     rks_restore
     "$rks_security" delete-keychain "$rks_kc" 2>/dev/null || true
     rm -rf "${rks_work:?}"
+    trap - INT TERM HUP PIPE
+    [[ "${RK_KEY_VIA:-}" != remote ]] || rk_signing_done "$RK_SIGNING_NAME" "${rks_outcome[@]}"
   }
   trap rks_cleanup EXIT
 
@@ -221,6 +231,9 @@ rk_sign() (
     op read --account "$rks_account" --out-file "$rks_work/signing.p12" --force "$rks_item/signing/p12" || return
     rks_p12pass="$(op read --account "$rks_account" "$rks_item/password")" || return
   }
+  # No key has come from anywhere yet: a RK_KEY_VIA the caller left set must not
+  # make a refusal now report to a key source that was never asked.
+  RK_KEY_VIA=""
   rks_check_list
   # Called bare, so set -e holds inside the key source hook, and a status it
   # returns ends the signing unchanged: an app's own codes reach whoever runs
@@ -271,7 +284,7 @@ rk_sign() (
   "$rks_security" list-keychains -d user -s "${rks_list[@]}" "$rks_kc"
 
   rks_sign_all "$rks_identity" --keychain "$rks_kc"
-  rks_report signed
+  rks_outcome=(signed)
 )
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
