@@ -15,16 +15,22 @@ struct DrivenState: Codable, Equatable {
 
     let owner: String
     let token: String
+    /// The `--settings` JSON `galaxy session new` was given, as written; every
+    /// launch of the session merges it into Galaxy's own.
+    let settings: String?
     var locked: Bool
     var lastLockedAt: Date?
     var lastReleasedAt: Date?
     var lastReleasedBy: Releaser?
 
     /// A new owner's state: locked from the moment it exists.
-    static func issue(owner: String, at now: Date = Date()) -> DrivenState {
+    static func issue(
+        owner: String, settings: String? = nil, at now: Date = Date()
+    ) -> DrivenState {
         DrivenState(
             owner: owner,
             token: DrivenToken.generate(),
+            settings: settings,
             locked: true,
             lastLockedAt: now,
             lastReleasedAt: nil,

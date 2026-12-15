@@ -25,10 +25,17 @@ final class DrivenSessionService {
         persona: String?,
         name: String?,
         owner: String,
-        placement rawPlacement: Any? = nil
+        placement rawPlacement: Any? = nil,
+        settings rawSettings: Any? = nil
     ) async -> DrivenReply {
         let owner = owner.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !owner.isEmpty else { return .failure(.init(message: "an owner is required")) }
+
+        let settings: String?
+        switch DrivenLaunch.callerSettings(from: rawSettings) {
+        case .success(let value): settings = value
+        case .failure(let failure): return .failure(failure)
+        }
 
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
@@ -68,7 +75,7 @@ final class DrivenSessionService {
         case .failure(let failure): return .failure(failure)
         }
 
-        let driven = DrivenState.issue(owner: owner)
+        let driven = DrivenState.issue(owner: owner, settings: settings)
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let session = manager.createSession(
             workingDirectory: directory,
@@ -376,7 +383,8 @@ final class DrivenSessionService {
                 persona: detail["persona"] as? String,
                 name: detail["name"] as? String,
                 owner: owner,
-                placement: detail["placement"])
+                placement: detail["placement"],
+                settings: detail["settings"])
         case "session.lock": return lock(id: id, token: token)
         case "session.release": return release(id: id, token: token)
         case "session.send": return await send(id: id, token: token, input: detail["input"])

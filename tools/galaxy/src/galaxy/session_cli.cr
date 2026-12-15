@@ -15,8 +15,10 @@ module Galaxy
   # The envelope also carries "ack":true, "accept_by_ms" and "request_id":
   # Galaxy answers {"ack":true} first when it reads the request by then, and
   # otherwise refuses it unrun with error_type "expired" (socket_client.cr).
-  #   session.create  {directory, persona?, name?, owner, placement?}
+  #   session.create  {directory, persona?, name?, owner, placement?, settings?}
   #                   -> {ok, id, token, name, owner, marker_id?}
+  #       settings is a JSON object as a string, kept as written: Galaxy
+  #       merges it into the session's Claude Code settings on every launch.
   #       placement {"under": "<marker id>"} files it there (sidebar_cli.cr
   #       holds the sidebar's own requests: layout, move and markers).
   #   session.lock    {id, token}               -> {ok, id, locked:true}
@@ -162,12 +164,14 @@ module Galaxy
       wait = true
       timeout : Time::Span? = nil
       under : String? = nil
+      settings : String? = nil
       parse(args, "new") do |p|
         p.on("--dir=DIR", "Working directory (default: current)") { |v| dir = v }
         p.on("--persona=NAME", "claude-persona persona") { |v| persona = v }
         p.on("--name=NAME", "Session name shown in Galaxy") { |v| name = v }
         p.on("--as=OWNER", "Owner name (required)") { |v| owner = v }
         p.on("--under=MARKER", "File it at the end of this marker's section") { |v| under = v }
+        p.on("--settings=JSON", "Claude Code settings, a JSON object, merged into the session's own") { |v| settings = v }
         p.on("--no-wait", "Answer at once, without waiting for the session to take input") { wait = false }
         p.on("--timeout=SECONDS", "Stop waiting after this long (exit #{EXIT_TIMEOUT})") { |v| timeout = seconds(v) }
       end
@@ -180,8 +184,11 @@ module Galaxy
         fail("no persona named '#{p}'") unless CLI.persona_file_exists?(p)
       end
 
+      settings.try { |v| fail("--settings needs a JSON object") unless json_object?(v) }
+
       detail = {"directory" => JSON::Any.new(directory), "owner" => JSON::Any.new(owner_name)}
       persona.try { |v| detail["persona"] = JSON::Any.new(v) }
+      settings.try { |v| detail["settings"] = JSON::Any.new(v) }
       name.try { |v| detail["name"] = JSON::Any.new(v) }
       if marker = under
         marker_id = SidebarCLI::Resolver.new.id(marker, "marker", "--under")
@@ -191,6 +198,12 @@ module Galaxy
       return print_reply(reply) unless wait
       # A new session has no earlier rows, so everything it records counts.
       finish_waiting(reply, reply["id"].as_s, 0_i64, timeout)
+    end
+
+    private def self.json_object?(text : String) : Bool
+      !JSON.parse(text).as_h?.nil?
+    rescue JSON::ParseException
+      false
     end
 
     private def self.cmd_token_op(op : String, args : Array(String))
@@ -602,8 +615,9 @@ module Galaxy
 
       USAGE:
         galaxy session new --as OWNER [--dir DIR] [--persona NAME] [--name NAME]
-                               [--under MARKER] [--no-wait] [--timeout SECONDS]
-        galaxy session send    <id> --token T <file.json>
+                               [--under MARKER] [--settings JSON] [--no-wait]
+                               [--timeout SECONDS]
+        galaxy session send   <id> --token T <file.json>
         galaxy session discard <id> --token T --input INPUT_ID
         galaxy session lock    <id> --token T
         galaxy session release <id> --token T
@@ -641,6 +655,15 @@ module Galaxy
       <id> is the full id `new` printed, or a unique head or tail of it of
       at least #{MIN_SHORT_ID} characters, such as the 8 A+ shows; one that matches
       several sessions is refused.
+
+      SETTINGS:
+        new --settings JSON gives the session's Claude Code extra settings,
+        for example --settings '{"permissions":{"deny":["Artifact"]}}'. The
+        value must be a JSON object; anything else exits 1 before Galaxy is
+        asked. Galaxy merges it with its own driven settings into the one
+        --settings Claude Code gets, on every launch (resume, clear and a
+        restart of Galaxy included). Lists such as permissions.deny are
+        joined; where both set the same other key, Galaxy's value wins.
 
       STARTING UP:
         new and resume wait until the session can take its first prompt,

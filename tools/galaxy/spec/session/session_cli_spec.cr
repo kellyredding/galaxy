@@ -174,6 +174,48 @@ describe "galaxy session" do
       fake.try(&.close)
     end
 
+    it "passes --settings as the JSON text it was given" do
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t"}) }
+      settings = %({"enableArtifact": false, "permissions": {"deny": ["Artifact"]}})
+      code, _, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--settings", settings, "--no-wait"],
+        {"GALAXY_SOCKET_PATH" => fake.path})
+      err.should eq("")
+      code.should eq(0)
+      detail_of(fake)["settings"].as_s.should eq(settings)
+    ensure
+      fake.try(&.close)
+    end
+
+    it "sends no settings when --settings is not given" do
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t"}) }
+      galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--no-wait"], {"GALAXY_SOCKET_PATH" => fake.path})
+      detail_of(fake)["settings"]?.should be_nil
+    ensure
+      fake.try(&.close)
+    end
+
+    it "refuses --settings that is not a JSON object, exiting 1 before asking Galaxy" do
+      fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t"}) }
+      ["not json", "", "[1]", %("text"), "42", "null", %({"a":)].each do |bad|
+        code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--settings", bad, "--no-wait"],
+          {"GALAXY_SOCKET_PATH" => fake.path})
+        code.should eq(1)
+        stdout.should eq("")
+        err.should eq("Error: --settings needs a JSON object\n")
+      end
+      fake.requests.should be_empty
+    ensure
+      fake.try(&.close)
+    end
+
+    it "documents --settings in its help" do
+      _, stdout, _ = galaxy(["session", "help"])
+      stdout.should contain("[--settings JSON]")
+      stdout.should contain("SETTINGS:")
+      _, new_help, _ = galaxy(["session", "new", "--help"])
+      new_help.should contain("--settings=JSON")
+    end
+
     it "reports Galaxy refusing a folder Claude Code has not trusted" do
       fake = FakeGalaxy.new do |_e|
         %({"ok":false,"error":"Claude Code has not trusted /tmp: trust it first (open claude there once and accept the dialog) or use a folder it already trusts"})

@@ -201,6 +201,105 @@ check("the inline settings turn off the four hidden skills") {
         && overrides?.count == 4
 }
 
+// MARK: - The owner's settings
+
+let artifactOff = #"{"enableArtifact": false, "permissions": {"deny": ["Artifact"]}}"#
+
+func mergedObject(_ caller: String?) throws -> [String: Any] {
+    let json = DrivenLaunch.mergedSettingsJSON(callerSettings: caller)
+    return try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] ?? [:]
+}
+
+check("with no owner settings the merged settings are Galaxy's own") {
+    DrivenLaunch.mergedSettingsJSON(callerSettings: nil) == DrivenLaunch.settingsJSON
+}
+
+check("the owner's keys and deny list reach the one --settings") {
+    let object = try mergedObject(artifactOff)
+    let deny = (object["permissions"] as? [String: Any])?["deny"] as? [String]
+    return object["enableArtifact"] as? Bool == false && deny == ["Artifact"]
+}
+
+check("the merge keeps Galaxy's skill overrides, env and permission hook") {
+    let object = try mergedObject(artifactOff)
+    let overrides = object["skillOverrides"] as? [String: Any]
+    let env = object["env"] as? [String: Any]
+    let hooks = (object["hooks"] as? [String: Any])?["PermissionRequest"] as? [[String: Any]]
+    return overrides?.count == 4 && overrides?["galaxy:diff"] as? String == "off"
+        && env?["GALAXY_DRIVEN"] as? String == "1"
+        && hooks?.count == 1
+}
+
+check("a list both sides set is joined, the owner's entries first, without repeats") {
+    let object = try mergedObject(
+        #"{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"mine"}]}]}}"#)
+    let groups = (object["hooks"] as? [String: Any])?["PermissionRequest"] as? [[String: Any]]
+    let first = (groups?.first?["hooks"] as? [[String: Any]])?.first?["command"] as? String
+    let again = try mergedObject(DrivenLaunch.settingsJSON)
+    let twice = ((again["hooks"] as? [String: Any])?["PermissionRequest"] as? [Any])?.count
+    return groups?.count == 2 && first == "mine" && twice == 1
+}
+
+check("where both set a value, Galaxy's wins, and the owner's other entries stay") {
+    let object = try mergedObject(
+        #"{"env":{"GALAXY_DRIVEN":"0","MINE":"1"},"skillOverrides":{"galaxy:diff":"on","x:y":"off"}}"#)
+    let env = object["env"] as? [String: Any]
+    let overrides = object["skillOverrides"] as? [String: Any]
+    return env?["GALAXY_DRIVEN"] as? String == "1" && env?["MINE"] as? String == "1"
+        && overrides?["galaxy:diff"] as? String == "off" && overrides?["x:y"] as? String == "off"
+}
+
+check("both launch shapes end with the merged settings, as one --settings") {
+    [true, false].allSatisfy { persona in
+        let args = DrivenLaunch.arguments(persona: persona, callerSettings: artifactOff)
+        return args.filter { $0 == "--settings" }.count == 1 && args.count >= 2
+            && args[args.count - 2] == "--settings"
+            && args.last == DrivenLaunch.mergedSettingsJSON(callerSettings: artifactOff)
+            && args.last != DrivenLaunch.settingsJSON
+    }
+}
+
+check("settings that cannot be read leave Galaxy's own, as a stored value gone bad would") {
+    DrivenLaunch.mergedSettingsJSON(callerSettings: "not json") == DrivenLaunch.settingsJSON
+        && DrivenLaunch.mergedSettingsJSON(callerSettings: "[1]") == DrivenLaunch.settingsJSON
+}
+
+check("a request's settings must be a JSON object, and are kept as written") {
+    let refused = DrivenFailure(message: "settings must be a JSON object")
+    func parsed(_ raw: Any?) -> Result<String?, DrivenFailure> { DrivenLaunch.callerSettings(from: raw) }
+    let bad: [Any] = ["not json", "", "[1]", "\"x\"", "null", "{\"a\":", 7]
+    return parsed(artifactOff) == .success(artifactOff)
+        && parsed(nil) == .success(nil) && parsed(NSNull()) == .success(nil)
+        && bad.allSatisfy { parsed($0) == .failure(refused) }
+}
+
+// MARK: - The owner's settings, stored
+
+check("the owner's settings are kept on the state and survive a round trip") {
+    let state = DrivenState.issue(owner: "Atlas lead", settings: artifactOff, at: fixedTime)
+    let data = try JSONEncoder().encode(PersistedFragment(id: "x", driven: state))
+    let back = try JSONDecoder().decode(PersistedFragment.self, from: data)
+    return back.driven == state && back.driven?.settings == artifactOff
+}
+
+check("a state written before settings existed decodes with none") {
+    let old = DrivenState.issue(owner: "Atlas lead", at: fixedTime)
+    var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any] ?? [:]
+    json["settings"] = nil
+    let data = try JSONSerialization.data(withJSONObject: json)
+    let back = try JSONDecoder().decode(DrivenState.self, from: data)
+    return back.settings == nil && back.owner == "Atlas lead"
+}
+
+check("a relaunch from the stored state carries the same settings as the first launch") {
+    let state = DrivenState.issue(owner: "Atlas lead", settings: artifactOff, at: fixedTime)
+    let first = DrivenLaunch.arguments(persona: true, callerSettings: state.settings)
+    let data = try JSONEncoder().encode(PersistedFragment(id: "x", driven: state))
+    let restored = try JSONDecoder().decode(PersistedFragment.self, from: data).driven
+    let relaunch = DrivenLaunch.arguments(persona: true, callerSettings: restored?.settings)
+    return relaunch == first && first.last?.contains("\"Artifact\"") == true
+}
+
 // MARK: - Alerts
 
 check("a driven session may raise no banner or sound, whatever the settings") {

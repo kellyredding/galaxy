@@ -24,6 +24,10 @@ links. This page is what a driver needs to know beyond it.
   skills are turned off for it alone. The hooks skip artifact and snapshot work
   when they see the variable. Other sessions keep all four skills. A running
   driven session picks this up on its next launch or resume.
+- **`new --settings JSON` adds Claude Code settings,** a JSON object such as
+  `'{"permissions":{"deny":["Artifact"]}}'`. Galaxy stores it with the session
+  and merges it with its own into the one `--settings` of every launch:
+  objects merge, lists join, and Galaxy's value wins a clash.
 - **Galaxy stays quiet about it,** whatever the user's settings say: no
   notification, no sound, no bell flash and no unread dot or dock badge, since
   A Plus is the channel for it (`SessionAlerts`). The settings govern the user's

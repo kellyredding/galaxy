@@ -1847,7 +1847,8 @@ class Session: Identifiable, ObservableObject {
             }
         }
         if isDriven {
-            let extra = DrivenLaunch.arguments(persona: personaName != nil)
+            let extra = DrivenLaunch.arguments(
+                persona: personaName != nil, callerSettings: driven?.settings)
             cmd += " " + extra.map(Self.shellQuoted).joined(separator: " ")
         }
         return cmd
@@ -2047,7 +2048,9 @@ class Session: Identifiable, ObservableObject {
         }
 
         if isDriven {
-            args.append(contentsOf: DrivenLaunch.arguments(persona: personaName != nil))
+            args.append(
+                contentsOf: DrivenLaunch.arguments(
+                    persona: personaName != nil, callerSettings: driven?.settings))
         }
 
         // Vanilla Claude sessions need CLAUDE_CLI_SESSION_ID in the env;
