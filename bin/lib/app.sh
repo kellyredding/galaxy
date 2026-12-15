@@ -23,11 +23,6 @@ RK_UPDATE_INSTALLS=$'Updates the CLI tools and ~/Applications/Galaxy.app. A runn
 # other's galaxy-<name>.
 GX_TOOLS=(galaxy statusline ledger artifacts timeline agents diff files)
 
-# Galaxy's own advice, printed after the ReleaseKit refusal each names
-# (ReleaseKit's README, "Tips").
-RK_TIP_NOT_ON_MAIN="Merge, then release."
-RK_TIP_MISSING_TOOL="See SETUP.md."
-
 gx_lib="$(dirname "${BASH_SOURCE[0]}")"
 # shellcheck source-path=SCRIPTDIR source=universal.sh
 . "$gx_lib/universal.sh"

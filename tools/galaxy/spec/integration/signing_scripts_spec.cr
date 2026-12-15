@@ -151,7 +151,7 @@ describe "the signing scripts" do
     code, stdout, stderr = run_script("bin/package", ["--local", "--out", "/nonexistent/dist"], account.merge(item))
     code.should eq(1)
     stderr.should eq("bin/package: local_sign=op signs a local build with the release identity, and the 1Password " \
-                     "CLI (op) is not installed.\nTo build without it: bin/package --local --sign adhoc\nSee SETUP.md.\n")
+                     "CLI (op) is not installed.\nTo build without it: bin/package --local --sign adhoc\n")
     stdout.should be_empty
   end
 

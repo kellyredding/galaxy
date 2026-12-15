@@ -203,8 +203,8 @@ git -C "$r" reset --quiet --hard HEAD~1
 
 git -C "$r" switch --quiet -c development
 tr_release
-tr_check "refuses a branch other than main, with Galaxy's advice" \
-  eval 'test "$status" = 1 && tr_says "bin/release: releases are made from main (currently on development)." && tr_says "Merge, then release." && tr_nothing_ran'
+tr_check "refuses a branch other than main" \
+  eval 'test "$status" = 1 && tr_says "bin/release: releases are made from main (currently on development)." && tr_nothing_ran'
 git -C "$r" switch --quiet main
 
 # --- Kelly's word --------------------------------------------------------------
