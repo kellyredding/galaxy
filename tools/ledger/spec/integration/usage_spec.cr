@@ -122,3 +122,52 @@ describe "CLI Integration - set-lead-cost" do
     run_binary(["spend", "#{today}..#{today}"])[:output].should contain("Total Cost:       $7.50")
   end
 end
+
+# A known conversation with one request on 2026-12-05, before a floor of
+# 2026-12-10, in a projects folder under `dir`.
+private def seed_backfill_fixture(dir : Path) : Int64
+  lid = GalaxyLedger::Database.create_session("backfill-conv")
+  GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+  flush_wal
+  Dir.mkdir_p(dir / "proj")
+  at = Time.local(2026, 12, 5, 10, 0, 0)
+  line = usage_record("req-1", at, [40_232, 12_035_787, 68_966_747, 3_927_295_662_i64], session: "backfill-conv")
+  File.write(dir / "proj" / "backfill-conv.jsonl", line + "\n")
+  lid
+end
+
+describe "CLI Integration - backfill-usage" do
+  it "prints each day's counts on a dry run and writes nothing" do
+    with_transcript_dir do |dir|
+      lid = seed_backfill_fixture(dir)
+
+      result = run_binary(["backfill-usage", "--since", "2026-12-01", "--dry-run", "--projects-dir", dir.to_s])
+
+      result[:status].should eq(0)
+      result[:output].should contain("(dry run: nothing written)")
+      result[:output].should match(/^  2026-12-05\s+1 requests   in 40,232 · out 12,035,787 · writes 68,966,747 · reads 3,927,295,662 = 4,008,338,428$/m)
+      result[:output].should contain("Spend would count transcript tokens from 2026-12-01 (now 2026-12-10)")
+      transcript_tokens(lid).should eq([0, 0, 0, 0])
+      GalaxyLedger::Database.transcript_floor.should eq("2026-12-10")
+    end
+  end
+
+  it "books the counts, moves the floor, and spend prints them" do
+    with_transcript_dir do |dir|
+      seed_backfill_fixture(dir)
+
+      result = run_binary(["backfill-usage", "--since", "2026-12-01", "--projects-dir", dir.to_s])
+
+      result[:status].should eq(0)
+      result[:output].should contain("1 files in 1 sessions")
+      result[:output].should contain("Spend counts transcript tokens from 2026-12-01 (was 2026-12-10)")
+      run_binary(["spend", "2026-12-05..2026-12-05"])[:output].should contain("Total Tokens:     4,008,338,428")
+    end
+  end
+
+  it "exits 1 for a bad --since" do
+    result = run_binary(["backfill-usage", "--since", "Dec 1"])
+    result[:status].should eq(1)
+    result[:error].should contain("Error:")
+  end
+end

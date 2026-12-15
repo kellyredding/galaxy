@@ -12,6 +12,15 @@ private def day_of(t : Time) : String
   t.to_s("%Y-%m-%d")
 end
 
+# A conversation's main file in a project folder under `dir`, as Claude Code
+# lays them out.
+private def write_transcript(dir : Path, conversation_id : String, lines : Array(String), project = "proj") : String
+  Dir.mkdir_p(dir / project)
+  path = (dir / project / "#{conversation_id}.jsonl").to_s
+  File.write(path, lines.join("\n") + "\n")
+  path
+end
+
 describe GalaxyLedger::TranscriptUsage do
   describe ".scan" do
     it "counts a request written as three lines once" do
@@ -146,6 +155,124 @@ describe GalaxyLedger::TranscriptUsage do
         GalaxyLedger::TranscriptUsage.read(lid, path)
         GalaxyLedger::TranscriptUsage.read(lid, path)
         transcript_tokens(lid).should eq([1, 2, 3, 4])
+      end
+    end
+  end
+
+  describe ".backfill" do
+    older = Time.local(2026, 12, 5, 10, 0, 0)
+    newer = Time.local(2026, 12, 12, 10, 0, 0)
+
+    it "books days before the floor and moves the floor to since" do
+      with_transcript_dir do |dir|
+        lid = GalaxyLedger::Database.create_session("conv-a")
+        write_transcript(dir, "conv-a", [usage_record("req-1", older, [1, 2, 3, 4], session: "conv-a")])
+        GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+
+        result = GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+
+        transcript_tokens(lid, "2026-12-05").should eq([1, 2, 3, 4])
+        result.by_day.should eq({"2026-12-05" => Counts.new(1, 2, 3, 4)})
+        result.requests_by_day.should eq({"2026-12-05" => 1})
+        result.floor_before.should eq("2026-12-10")
+        GalaxyLedger::Database.transcript_floor.should eq("2026-12-01")
+      end
+    end
+
+    it "books an unmarked file's days from the floor on and marks it" do
+      with_transcript_dir do |dir|
+        lid = GalaxyLedger::Database.create_session("conv-a")
+        path = write_transcript(dir, "conv-a", [usage_record("req-1", newer, [1, 2, 3, 4], session: "conv-a")])
+        GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+
+        GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+
+        transcript_tokens(lid, "2026-12-12").should eq([1, 2, 3, 4])
+        marker = Marker.from_json(GalaxyLedger::Database.transcript_marker(lid, path).not_nil!)
+        marker.offset.should eq(File.size(path))
+        marker.last_id.should eq("req-1")
+      end
+    end
+
+    it "leaves a marked file's days from the floor to the live reader" do
+      with_transcript_dir do |dir|
+        lid = GalaxyLedger::Database.create_session("conv-a")
+        path = write_transcript(dir, "conv-a", [
+          usage_record("req-1", older, [1, 1, 1, 1], session: "conv-a"),
+          usage_record("req-2", newer, [2, 2, 2, 2], session: "conv-a"),
+        ])
+        GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+        GalaxyLedger::TranscriptUsage.read(lid, path)
+
+        result = GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+
+        transcript_tokens(lid, "2026-12-05").should eq([1, 1, 1, 1])
+        transcript_tokens(lid, "2026-12-12").should eq([2, 2, 2, 2])
+        result.by_day.keys.should eq(["2026-12-05"])
+      end
+    end
+
+    it "reads no file of a conversation the ledger doesn't know" do
+      with_transcript_dir do |dir|
+        write_transcript(dir, "conv-x", [usage_record("req-1", older, [1, 2, 3, 4], session: "conv-x")])
+
+        result = GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+
+        result.files.should eq(0)
+        result.by_day.should be_empty
+      end
+    end
+
+    it "counts a request once when two project folders hold the conversation" do
+      with_transcript_dir do |dir|
+        lid = GalaxyLedger::Database.create_session("conv-a")
+        line = usage_record("req-1", older, [1, 2, 3, 4], session: "conv-a")
+        write_transcript(dir, "conv-a", [line], project: "proj-1")
+        write_transcript(dir, "conv-a", [line], project: "proj-2")
+        GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+
+        result = GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+
+        transcript_tokens(lid).should eq([1, 2, 3, 4])
+        result.files.should eq(2)
+        result.repeats.should eq(1)
+      end
+    end
+
+    it "writes nothing on a dry run" do
+      with_transcript_dir do |dir|
+        lid = GalaxyLedger::Database.create_session("conv-a")
+        path = write_transcript(dir, "conv-a", [
+          usage_record("req-1", older, [1, 1, 1, 1], session: "conv-a"),
+          usage_record("req-2", newer, [2, 2, 2, 2], session: "conv-a"),
+        ])
+        GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+
+        result = GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: true)
+
+        result.by_day.keys.sort.should eq(["2026-12-05", "2026-12-12"])
+        result.floor_after.should eq("2026-12-01")
+        transcript_tokens(lid).should eq([0, 0, 0, 0])
+        GalaxyLedger::Database.transcript_marker(lid, path).should be_nil
+        GalaxyLedger::Database.transcript_floor.should eq("2026-12-10")
+      end
+    end
+
+    it "changes nothing on a second run" do
+      with_transcript_dir do |dir|
+        lid = GalaxyLedger::Database.create_session("conv-a")
+        write_transcript(dir, "conv-a", [
+          usage_record("req-1", older, [1, 1, 1, 1], session: "conv-a"),
+          usage_record("req-2", newer, [2, 2, 2, 2], session: "conv-a"),
+        ])
+        GalaxyLedger::Database.set_transcript_floor("2026-12-10")
+
+        GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+        result = GalaxyLedger::TranscriptUsage.backfill("2026-12-01", dir, dry_run: false)
+
+        result.by_day.should be_empty
+        transcript_tokens(lid).should eq([3, 3, 3, 3])
+        GalaxyLedger::Database.transcript_floor.should eq("2026-12-01")
       end
     end
   end

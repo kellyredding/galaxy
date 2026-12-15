@@ -115,6 +115,8 @@ module GalaxyLedger
         handle_read_usage_command(rest)
       when "set-lead-cost"
         handle_set_lead_cost_command(rest)
+      when "backfill-usage"
+        handle_backfill_usage_command(rest)
       when "publish"
         handle_publish_command(rest)
       when "doctor"
@@ -189,6 +191,7 @@ module GalaxyLedger
         update-session-metrics  Update session metrics from stdin JSON
         read-usage              Count a transcript's new tokens (hooks)
         set-lead-cost           Set an A+ lead conversation's cost for a day
+        backfill-usage          Count tokens from the transcripts on disk
 
       Event Publishing:
         publish                 Publish an event to Galaxy.app
@@ -2328,6 +2331,89 @@ module GalaxyLedger
         1   A bad or missing argument
         2   No ledger session for that conversation
         3   The ledger write failed
+      HELP
+    end
+
+    private def self.handle_backfill_usage_command(args : Array(String))
+      if args.first? == "-h" || args.first? == "--help"
+        show_backfill_usage_help
+        return
+      end
+
+      today = LedgerTime.today_str
+      since = (LedgerTime.now - 29.days).to_s("%Y-%m-%d")
+      projects_dir = CLAUDE_CONFIG_DIR / "projects"
+      dry_run = false
+      i = 0
+      while i < args.size
+        case args[i]
+        when "--dry-run"
+          dry_run = true
+          i += 1
+          next
+        when "--since"
+          since = args[i + 1]? || backfill_usage_error("--since needs a date")
+          backfill_usage_error("--since must be YYYY-MM-DD") unless valid_day?(since)
+        when "--projects-dir"
+          projects_dir = Path.new(args[i + 1]? || backfill_usage_error("--projects-dir needs a folder"))
+        else
+          backfill_usage_error("unknown option '#{args[i]}'")
+        end
+        i += 2
+      end
+      backfill_usage_error("--since can't be after today") if since > today
+
+      result = TranscriptUsage.backfill(since, projects_dir, dry_run)
+
+      puts "Backfill from transcripts, #{since} to #{today}#{" (dry run: nothing written)" if dry_run}"
+      result.by_day.keys.sort.each do |day|
+        c = result.by_day[day]
+        requests = format_number((result.requests_by_day[day]? || 0).to_i64).rjust(7)
+        puts "  #{day}  #{requests} requests   in #{format_number(c.input)} · out #{format_number(c.output)} · " \
+             "writes #{format_number(c.cache_write)} · reads #{format_number(c.cache_read)} = #{format_number(c.total)}"
+      end
+      puts "  #{format_number(result.files.to_i64)} files in #{format_number(result.sessions.to_i64)} sessions; " \
+           "skipped #{format_number((result.copies + result.repeats).to_i64)} copies " \
+           "(by session id #{format_number(result.copies.to_i64)}, by request id #{format_number(result.repeats.to_i64)}), " \
+           "#{format_number(result.synthetic.to_i64)} synthetic; #{format_number(result.unreadable.to_i64)} unreadable"
+      if result.floor_after == result.floor_before
+        puts "  Spend counts transcript tokens from #{result.floor_after} (unchanged)"
+      elsif dry_run
+        puts "  Spend would count transcript tokens from #{result.floor_after} (now #{result.floor_before})"
+      else
+        puts "  Spend counts transcript tokens from #{result.floor_after} (was #{result.floor_before})"
+      end
+    end
+
+    private def self.backfill_usage_error(message : String) : NoReturn
+      STDERR.puts "Error: #{message}"
+      STDERR.puts "Run 'galaxy-ledger backfill-usage --help' for usage"
+      exit(1)
+    end
+
+    private def self.show_backfill_usage_help
+      puts <<-HELP
+      galaxy-ledger backfill-usage - Count tokens from the transcripts on disk
+
+      USAGE:
+        galaxy-ledger backfill-usage [--since YYYY-MM-DD] [--dry-run] [--projects-dir DIR]
+
+      OPTIONS:
+        --since YYYY-MM-DD   The first day to count (default: 29 days ago, since
+                             Claude Code deletes transcripts after 30 days)
+        --dry-run            Count and print; write nothing
+        --projects-dir DIR   Where the transcripts are (default: ~/.claude/projects)
+
+      DESCRIPTION:
+        Reads every transcript, and its subagents' files, of a conversation
+        this ledger knows, and adds each request's tokens to the session's
+        'transcripts' record for the request's local day. Days before the
+        point Spend counts transcript tokens from are always added; a file no
+        turn's read has reached yet also adds its later days and is marked
+        read. Then Spend counts transcript tokens from --since on.
+
+        Running it again changes nothing; an earlier --since adds only the
+        new days. Prints one line per day, then the totals.
       HELP
     end
 

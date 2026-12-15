@@ -170,6 +170,87 @@ module GalaxyLedger
       Scan.new(by_day.reject { |_, c| c.zero? }, marker, requests_by_day, copies, repeats, synthetic)
     end
 
+    # What a backfill booked (or, on a dry run, would book), for its report.
+    record Backfill,
+      since : String,
+      floor_before : String,
+      floor_after : String,
+      by_day : Hash(String, Counts),
+      requests_by_day : Hash(String, Int32),
+      files : Int32,
+      sessions : Int32,
+      copies : Int32,
+      repeats : Int32,
+      synthetic : Int32,
+      unreadable : Int32
+
+    # Counts every transcript on disk of a conversation this ledger knows,
+    # from `since` on. Days before the floor are booked with no marker, since
+    # no live read books them. A file no live read has marked also books its
+    # days from the floor on and is marked through its end in the same write;
+    # a marked file leaves those days to the live reader. Then the floor moves
+    # back to `since`.
+    def backfill(since : String, projects_dir : Path, dry_run : Bool) : Backfill
+      floor = Database.transcript_floor || LedgerTime.today_str
+      by_day = Hash(String, Counts).new(Counts.new)
+      requests_by_day = Hash(String, Int32).new(0)
+      seen = Set(String).new
+      files = sessions = copies = repeats = synthetic = unreadable = 0
+
+      mains = Hash(String, Array(String)).new
+      Dir.glob((projects_dir / "*" / "*.jsonl").to_s).sort.each do |path|
+        (mains[File.basename(path, ".jsonl")] ||= [] of String) << path
+      end
+
+      Database.session_identifier_map.each do |conversation_id, ledger_session_id|
+        paths = mains[conversation_id]?
+        next unless paths
+        sessions += 1
+        paths.flat_map { |p| [p] + subagent_files(p) }.each do |path|
+          files += 1
+          result = scan_whole(path, seen)
+          unless result
+            unreadable += 1
+            next
+          end
+          copies += result.copies
+          repeats += result.repeats
+          synthetic += result.synthetic
+
+          in_range = result.by_day.select { |day, _| day >= since }
+          older = in_range.select { |day, _| day < floor }
+          unmarked = Database.transcript_marker(ledger_session_id, path).nil?
+          booked = unmarked ? in_range : older
+          unless dry_run
+            if !unmarked || !Database.book_transcript_usage(ledger_session_id, path, nil, result.marker.to_json, in_range)
+              booked = older
+              Database.add_transcript_usage(ledger_session_id, older) unless older.empty?
+            end
+          end
+
+          booked.each { |day, c| by_day[day] += c }
+          result.requests_by_day.each { |day, n| requests_by_day[day] += n if booked.has_key?(day) }
+        end
+      end
+
+      floor_after = since < floor ? since : floor
+      Database.set_transcript_floor(since) if !dry_run && since < floor
+      Backfill.new(since, floor, floor_after, by_day, requests_by_day,
+        files, sessions, copies, repeats, synthetic, unreadable)
+    end
+
+    # The whole file up to its last complete line, with no floor, its marker
+    # at that line's end; nil when it can't be read.
+    private def scan_whole(path : String, seen : Set(String)) : Scan?
+      size = File.size(path).to_i64
+      chunk = read_bytes(path, 0_i64, size)
+      complete = (chunk.rindex(10_u8) || -1) + 1
+      scan(String.new(chunk[0, complete]), Marker.new.with_head(head_of(path)), own_session_id(path), nil,
+        complete.to_i64, seen: seen)
+    rescue File::Error | IO::Error
+      nil
+    end
+
     private def read_file(ledger_session_id : Int64, path : String, floor : String?) : Bool
       return false unless File.file?(path)
       3.times do
