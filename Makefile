@@ -221,7 +221,7 @@ package-test:
 release-test:
 	./scripts/keychain-list-guard ./scripts/test-release
 
-# bin/lib/sign-app.sh with and without A+'s signing route, and install.sh's
+# bin/lib/sign-app.sh with and without A+'s key source, and install.sh's
 # certificate check, against stand-ins: only the pinned identity signs.
 signing-test:
 	./scripts/keychain-list-guard ./scripts/test-signing

@@ -32,7 +32,7 @@ published (--dry-run needs no word):
               release notes for Galaxy and names the version.
 
 A relayed release says so at the end of its description and in its tag.
-Signing goes through A+'s installed signing-route.sh when A+ is installed
+Signing goes through A+'s installed key source when A+ is installed
 (SETUP.md)."
 
 # Side by side: they share no folder, the tools' builds being under tools/ and

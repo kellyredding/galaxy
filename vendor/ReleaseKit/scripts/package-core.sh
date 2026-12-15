@@ -40,6 +40,19 @@
 #   RK_ENTITLEMENTS      IDENTIFIER=PLIST words: the code signed as IDENTIFIER
 #                        carries PLIST's entitlements, with the hardened
 #                        runtime, PLIST under the app's root (optional)
+#   RK_HELPERS           binaries in bin/ that only the app's own commands run,
+#                        never RK_TOOL (optional). releasekit-update among them
+#                        is ReleaseKit's update helper, built here from
+#                        vendor/ReleaseKit with swift for RK_ARCHS (default
+#                        arm64) and RK_MIN_MACOS, its settings written
+#                        into the manifest as "update" from RK_REPO, RK_ASSET,
+#                        RK_DISPLAY_NAME, fetch and:
+#     RK_UPDATE_INSTALLS        what an install replaces, for its help; a
+#                               newline starts another line (required)
+#     RK_UPDATE_COMMAND         what the user types (default "RK_TOOL update")
+#     RK_UPDATE_MARKERS         files that make a checkout the app's (default
+#                               "bin/package install.sh")
+#                        Any other helper is a binary the app's rk_build makes.
 #
 # and defines:
 #
@@ -87,8 +100,8 @@ rk_die() { printf 'bin/package: %s\n' "$*" >&2; exit 1; }
 rk_die_tip() { local tip="$1"; shift; printf 'bin/package: %s\n' "$*" >&2; rk_tip "$tip"; exit 1; }
 
 rkp_usage() {
-  local signs="Signs with the release identity when op is installed, ad-hoc
-               otherwise."
+  local signs="Signs with the release identity when op is installed or a
+               key source could take the signing, ad-hoc otherwise."
   [[ "$rkp_local_sign" != op ]] || signs="Signs with the release identity or fails, never falling back
                to ad hoc (local_sign=op)."
   cat <<USAGE
@@ -157,6 +170,43 @@ for rkp_word in ${RK_STAGED_PATHS:-}; do
   rkp_staged_paths+=("$rkp_word")
 done
 rk_entitlements_check bin/package || exit 2
+rkp_helpers=()
+rkp_update_helper=false
+for rkp_word in ${RK_HELPERS:-}; do
+  [[ "$rkp_word" =~ ^[A-Za-z0-9._+-]+$ && "$rkp_word" != "$RK_TOOL" ]] \
+    || { echo "bin/package: RK_HELPERS takes the names of binaries in bin/ other than $RK_TOOL, not '$rkp_word'" >&2; exit 2; }
+  rkp_helpers+=("$rkp_word")
+  [[ "$rkp_word" != releasekit-update ]] || rkp_update_helper=true
+done
+if $rkp_update_helper; then
+  rkp_update_command="${RK_UPDATE_COMMAND:-$RK_TOOL update}"
+  rkp_update_markers="${RK_UPDATE_MARKERS:-bin/package install.sh}"
+  [[ -n "${RK_REPO:-}" ]] || { echo "bin/package: releasekit-update installs from RK_REPO's releases: set it where bin/package sees it" >&2; exit 2; }
+  [[ -n "${RK_UPDATE_INSTALLS:-}" ]] \
+    || { echo "bin/package: releasekit-update's help says what an install replaces: set RK_UPDATE_INSTALLS" >&2; exit 2; }
+  # Usage: rkp_one_line NAME VALUE
+  rkp_one_line() {
+    [[ "$2" != *[[:cntrl:]]* ]] \
+      || { echo "bin/package: $1 holds a control character: releasekit-update's settings are one line each" >&2; exit 2; }
+  }
+  rkp_one_line RK_UPDATE_COMMAND "$rkp_update_command"
+  rkp_one_line RK_REPO "$RK_REPO"
+  rkp_one_line RK_DISPLAY_NAME "$RK_DISPLAY_NAME"
+  rkp_one_line RK_UPDATE_MARKERS "$rkp_update_markers"
+  [[ "${RK_UPDATE_INSTALLS//$'\n'/}" != *[[:cntrl:]]* ]] \
+    || { echo "bin/package: RK_UPDATE_INSTALLS holds a control character other than a newline" >&2; exit 2; }
+  [[ "$RK_MIN_MACOS" =~ ^[0-9]+$ ]] \
+    || { echo "bin/package: RK_MIN_MACOS is a major version of macOS, such as 15, not '$RK_MIN_MACOS'" >&2; exit 2; }
+  (( 10#$RK_MIN_MACOS >= 14 )) \
+    || { echo "bin/package: releasekit-update runs on macOS 14 or later, but RK_MIN_MACOS is $RK_MIN_MACOS" >&2; exit 2; }
+  # Built for each architecture the app runs on, once each.
+  rkp_update_archs=()
+  for rkp_word in ${RK_ARCHS:-arm64}; do
+    [[ "$rkp_word" == arm64 || "$rkp_word" == x86_64 ]] \
+      || { echo "bin/package: RK_ARCHS takes arm64 and x86_64, not $rkp_word" >&2; exit 2; }
+    [[ " ${rkp_update_archs[*]-} " == *" $rkp_word "* ]] || rkp_update_archs+=("$rkp_word")
+  done
+fi
 
 # --- Preflight ---------------------------------------------------------------
 
@@ -164,8 +214,10 @@ rk_entitlements_check bin/package || exit 2
 rkp_macos="$(sw_vers -productVersion)"
 rkp_build_macos="${RK_BUILD_MIN_MACOS:-$RK_MIN_MACOS}"
 (( ${rkp_macos%%.*} >= rkp_build_macos )) || rk_die_tip CANT_BUILD "macOS $rkp_build_macos or later is required (this machine runs $rkp_macos)."
+rkp_more_tools=""
+! $rkp_update_helper || rkp_more_tools=swift
 # shellcheck disable=SC2086 # RK_TOOLS is a list of words
-for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto ${RK_TOOLS:-}; do
+for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
   command -v "$rkp_cmd" >/dev/null || rk_die_tip MISSING_TOOL "'$rkp_cmd' is not installed."
 done
 # Called bare in a subshell, so set -e holds inside the hook. The last line it
@@ -196,12 +248,24 @@ fi
 # fail rather than fall back: an ad-hoc build makes macOS announce a launch
 # agent that runs it as new, which is easy to miss in the output. With
 # local_sign=op a local build without op is refused instead of signed ad hoc.
+# Without op, auto still signs through a key source that could take this
+# signing now: one only loaded may still need op, and auto never fails for it.
 if [[ -z "$rkp_sign" ]]; then
   if ! $rkp_local || [[ "$rkp_local_sign" == op ]] || command -v op >/dev/null; then
     rkp_sign=op
   else
-    rkp_sign=adhoc
+    # shellcheck source=SCRIPTDIR/signing-env.sh
+    . "$rkp_dir/signing-env.sh"
+    if rk_key_source_can_take "$RK_SIGNING_NAME"; then rkp_sign=op; else rkp_sign=adhoc; fi
   fi
+fi
+# An installed key source is loaded now, before the checks and the build, so
+# a line about it comes before minutes of building, and the refusal below sees
+# what it loaded; signing then finds it loaded.
+if [[ "$rkp_sign" == "op" ]]; then
+  # shellcheck source=SCRIPTDIR/signing-env.sh
+  . "$rkp_dir/signing-env.sh"
+  rk_key_source_load || true
 fi
 if $rkp_local && [[ "$rkp_local_sign" == op && "$rkp_sign" == op ]] \
    && ! command -v op >/dev/null && ! declare -F rk_key_source >/dev/null; then
@@ -216,8 +280,6 @@ fi
 # Checked before the build, so a missing variable or pin costs seconds, not
 # minutes. Each check exits, so each runs in a subshell and both are reported.
 if [[ "$rkp_sign" == "op" ]]; then
-  # shellcheck source=SCRIPTDIR/signing-env.sh
-  . "$rkp_dir/signing-env.sh"
   rkp_ready=true
   (rk_require_signing_env bin/package) || rkp_ready=false
   (rk_require_pin bin/package) || rkp_ready=false
@@ -271,6 +333,98 @@ while IFS= read -r rkp_line; do
 done < "$rkp_built"
 (( ${#rkp_binaries[@]} + ${#rkp_bundles[@]} > 0 )) || rk_die "the app's build named no binary or .app bundle."$'\n'"$rkp_build_prints"
 
+# ReleaseKit's update helper, from the vendored source beside these scripts:
+# the same in every app, built here so no app keeps a copy of its own, for the
+# app's architectures and RK_MIN_MACOS. MEASURED (Swift 6.4.4): SwiftPM builds
+# for the package's own floor unless a triple names another, and a triple
+# holds one architecture, so each is built alone and the slices joined.
+# Usage: rkp_update_slice_ok FILE ARCH: FILE is the helper for ARCH alone, and
+# for RK_MIN_MACOS.
+rkp_update_slice_ok() {
+  [[ -f "$1" && -x "$1" && "$(lipo -archs "$1" 2>/dev/null)" == "$2" ]] || return 1
+  [[ "$(otool -l "$1" 2>/dev/null | awk '$1 == "minos" && !seen { print $2; seen = 1 }')" == "$RK_MIN_MACOS.0" ]]
+}
+# The build folder is kept under TMPDIR from one packaging to the next, so only
+# the first build after a change is cold. Its name is a checksum of all the
+# build depends on, so nothing else ever builds there.
+# Usage: rkp_update_key PACKAGE
+rkp_update_key() {
+  {
+    printf '%s\n' "$1" "${rkp_update_archs[*]}" "$RK_MIN_MACOS"
+    swift --version 2>&1
+    xcrun --show-sdk-path 2>&1
+    xcrun --show-sdk-build-version 2>&1
+    (cd "$1" && find Package.swift Sources -type f -exec shasum -a 256 {} + | LC_ALL=C sort -k 2)
+    if [[ -f "$1/VERSION" ]]; then cat "$1/VERSION"; fi
+  } | shasum -a 256 | cut -c 1-16
+}
+# Usage: rkp_update_private FOLDER: FOLDER is this user's alone, not a link.
+rkp_update_private() {
+  [[ -d "$1" && ! -L "$1" && -O "$1" && "$(stat -f %Lp "$1")" == 700 ]]
+}
+# Builds and checks each slice under FOLDER, into rkp_update_slices; 1 at the
+# first that fails, saying why in rkp_update_why (empty when swift's build
+# failed, its output in rkp_update_log). Usage: rkp_update_build FOLDER
+rkp_update_build() {
+  local arch slice swift
+  rkp_update_slices=()
+  rkp_update_why=""
+  for arch in "${rkp_update_archs[@]}"; do
+    swift=(swift build -c release --product releasekit-update --package-path "$rkp_update_pkg"
+      --scratch-path "$1/$arch" --triple "$arch-apple-macosx$RK_MIN_MACOS.0")
+    "${swift[@]}" >"$rkp_update_log" 2>&1 || return 1
+    slice="$("${swift[@]}" --show-bin-path 2>/dev/null)" \
+      || { rkp_update_why="swift couldn't say where it built releasekit-update for $arch"; return 1; }
+    slice+=/releasekit-update
+    rkp_update_slice_ok "$slice" "$arch" \
+      || { rkp_update_why="swift built no releasekit-update for $arch and macOS $RK_MIN_MACOS at $slice"; return 1; }
+    rkp_update_slices+=("$slice")
+  done
+}
+# Usage: rkp_update_folder FOLDER: FOLDER, made if need be, when it is private;
+# otherwise the run's own, where the build starts cold.
+rkp_update_folder() {
+  mkdir -m 700 "$1" 2>/dev/null || true
+  if rkp_update_private "$1"; then echo "$1"; else echo "$RK_LOG_DIR/releasekit-update"; fi
+}
+if $rkp_update_helper; then
+  for rkp_binary in ${rkp_binaries[@]+"${rkp_binaries[@]}"}; do
+    [[ "$(basename "$rkp_binary")" != releasekit-update ]] \
+      || rk_die "the app's build made a releasekit-update, which bin/package builds itself from ReleaseKit's source"
+  done
+  rk_say "Building ReleaseKit's releasekit-update"
+  rkp_update_pkg="$(cd "$rkp_dir/.." && pwd)"
+  rkp_update_log="$RK_LOG_DIR/releasekit-update.log"
+  rkp_update_sum="$(rkp_update_key "$rkp_update_pkg")" \
+    || rk_die "couldn't read what releasekit-update's build depends on in $rkp_update_pkg"
+  rkp_update_dir="$(rkp_update_folder "${TMPDIR:-/tmp}/releasekit-update-build.$rkp_update_sum")"
+  rkp_update_built=true
+  rkp_update_build "$rkp_update_dir" || rkp_update_built=false
+  # Anything in a kept folder may be what failed, so it goes, and the build
+  # starts again cold.
+  if ! $rkp_update_built && [[ "$rkp_update_dir" != "$RK_LOG_DIR/releasekit-update" ]]; then
+    rm -rf "${rkp_update_dir:?}"
+    rkp_update_dir="$(rkp_update_folder "$rkp_update_dir")"
+    rkp_update_built=true
+    rkp_update_build "$rkp_update_dir" || rkp_update_built=false
+  fi
+  if ! $rkp_update_built; then
+    [[ -z "$rkp_update_why" ]] || rk_die "$rkp_update_why"
+    tail -40 "$rkp_update_log" >&2
+    rk_die_tip CHECK_FAILED "releasekit-update failed; nothing was packaged or signed. Full log: $rkp_update_log"
+  fi
+  rkp_update_bin="$RK_LOG_DIR/helper/releasekit-update"
+  mkdir -p "$RK_LOG_DIR/helper"
+  # One slice as it is: lipo would wrap it in a universal header.
+  if (( ${#rkp_update_slices[@]} == 1 )); then
+    cp "${rkp_update_slices[0]}" "$rkp_update_bin"
+  else
+    lipo -create -output "$rkp_update_bin" "${rkp_update_slices[@]}" \
+      || rk_die "lipo couldn't join releasekit-update's slices into one binary"
+  fi
+  rkp_binaries+=("$rkp_update_bin")
+fi
+
 # A bundle's name, version and identifier, refused before anything is staged.
 for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
   rkp_name="$(basename "$rkp_bundle")"
@@ -320,6 +474,10 @@ for rkp_copy in ${rkp_copies[@]+"${rkp_copies[@]}"}; do
     || rk_die "RK_BINARY_COPIES copies ${rkp_copy#*=}, which the app's build made no binary of"
   [[ ! -e "$rkp_stage/bin/${rkp_copy%%=*}" ]] \
     || rk_die "RK_BINARY_COPIES makes ${rkp_copy%%=*}, which the app's build already made"
+done
+for rkp_helper in ${rkp_helpers[@]+"${rkp_helpers[@]}"}; do
+  [[ -f "$rkp_stage/bin/$rkp_helper" || " ${rkp_copies[*]-} " == *" $rkp_helper="* ]] \
+    || rk_die "RK_HELPERS names $rkp_helper, which the app's build made no binary of"
 done
 for rkp_path in ${rkp_staged_paths[@]+"${rkp_staged_paths[@]}"}; do
   rkp_src="${rkp_path%%=*}"
@@ -393,7 +551,7 @@ if declare -F rk_manifest_fields >/dev/null; then
     [[ "$rkp_line" =~ ^\"([A-Za-z0-9_.-]+)\":\ .+$ ]] \
       || rk_die "the app's manifest fields hold '$rkp_line', not \"key\": <one line of JSON>"
     case "${BASH_REMATCH[1]}" in
-      version|commit|dirty|built_at|signing|binary_sha256|binaries_sha256|bundles)
+      version|commit|dirty|built_at|signing|binary_sha256|binaries_sha256|bundles|update)
         rk_die "the app's manifest fields hold \"${BASH_REMATCH[1]}\", which is the manifest's own field" ;;
     esac
     rkp_fields+=("${rkp_line%,}")
@@ -415,6 +573,35 @@ if (( ${#rkp_sums[@]} == 1 )); then
   rkp_manifest_lines+=("\"binary_sha256\": \"${rkp_sums[0]#*:}\"")
 elif (( ${#rkp_sums[@]} > 1 )); then
   rkp_manifest_lines+=("\"binaries_sha256\": \"${rkp_sums[*]}\"")
+fi
+# releasekit-update's settings, read back from the install record, which is
+# this manifest's copy; checked as one line above, but for installs' newlines.
+if $rkp_update_helper; then
+  # Usage: rkp_json TEXT, as a JSON string
+  # A character at a time: MEASURED, bash 3.2 keeps the quotes of a quoted
+  # ${s//…/…} replacement where bash 5.3 drops them.
+  rkp_json() {
+    local s="$1" out="" c i
+    for (( i = 0; i < ${#s}; i++ )); do
+      c="${s:i:1}"
+      case "$c" in
+        \\) out+="\\\\" ;;
+        \") out+='\"' ;;
+        $'\n') out+='\n' ;;
+        *) out+="$c" ;;
+      esac
+    done
+    printf '"%s"' "$out"
+  }
+  # Usage: rkp_json_list [WORD]..., as a JSON list of strings
+  rkp_json_list() {
+    local w sep=""
+    printf '['
+    for w in "$@"; do printf '%s%s' "$sep" "$(rkp_json "$w")"; sep=", "; done
+    printf ']'
+  }
+  # shellcheck disable=SC2086 # the markers are a list of words
+  rkp_manifest_lines+=("\"update\": {\"command\": $(rkp_json "$rkp_update_command"), \"repository\": $(rkp_json "$RK_REPO"), \"asset\": $(rkp_json "$RK_ASSET"), \"checkout_markers\": $(rkp_json_list $rkp_update_markers), \"installs\": $(rkp_json "$RK_UPDATE_INSTALLS"), \"fetch\": $(rkp_json "$(rk_setting fetch "$RK_ROOT")"), \"display_name\": $(rkp_json "$RK_DISPLAY_NAME")}")
 fi
 rkp_manifest_lines+=(${rkp_fields[@]+"${rkp_fields[@]}"})
 {

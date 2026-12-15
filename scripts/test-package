@@ -7,7 +7,8 @@
 # the project is generated once, every build runs side by side and is reported
 # with its time, a failed tool build, smoke check or app build stops the run,
 # naming it, before anything is staged or signed, and a signing with the
-# release identity tells A+'s route what is signed, its refusal passing through.
+# release identity tells A+'s key source what is signed, its refusal passing
+# through.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -22,7 +23,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-package.XXXXXX")"
 trap 'rm -rf "${tmp:?}"; gx_exit_guard' EXIT
 gx_sandbox_home "$tmp/sandbox-home"
-unset MAKEFLAGS MFLAGS MAKELEVEL GALAXY_SIGNING_ROUTE_LIB GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM
+unset MAKEFLAGS MFLAGS MAKELEVEL RK_KEY_SOURCE_PATH GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=package-test GIT_AUTHOR_EMAIL=package-test@example.com \
@@ -131,7 +132,7 @@ tp_command lipo 'echo "lipo $*" >>"$TP_DIR/calls"'
 tp_command vtool 'echo "    minos 15.0"'
 tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"; exec /usr/bin/codesign "$@"'
 # security for a signing with the release identity: lists the sandbox's real
-# login keychain, and refuses anything else, since the route below refuses
+# login keychain, and refuses anything else, since the key source below refuses
 # before a keychain is made.
 tp_command security '
 echo "security $*" >>"$TP_DIR/calls"
@@ -139,12 +140,13 @@ echo "security $*" >>"$TP_DIR/calls"
 exit 1'
 tp_command op 'echo "op $*" >>"$TP_DIR/calls"; exit 1'
 tp_command a-plus 'echo "a-plus $*" >>"$TP_DIR/calls"; exit 1'
-# A stand-in for A+'s signing route: the phone's, which records what it is
-# asked to sign and declines it.
-cat >"$tmp/signing-route.sh" <<'EOF'
+# A stand-in for A+'s key source, as ReleaseKit loads one: the phone's, which
+# records what it is asked to sign and declines it.
+cat >"$tmp/key-source.sh" <<'EOF'
 # shellcheck shell=bash
-ap_signing_route() { echo phone; }
-ap_rk_key_source() { echo "what $3" >>"$TP_DIR/calls"; echo "Nothing was signed: the phone declined." >&2; return 3; }
+rk_key_source_possible() { :; }
+rk_key_source_way() { echo "A+'s key source for $2: the phone"; }
+rk_key_source() { echo "what $3" >>"$TP_DIR/calls"; echo "Nothing was signed: the phone declined." >&2; return 3; }
 rk_key_done() { :; }
 EOF
 
@@ -245,21 +247,21 @@ tp_package TP_FAIL=sweep
 tp_check "stops when the sweep fails, before any build" \
   eval 'test "$status" != 0 && tp_says "sweep failed; nothing was packaged or signed" && tp_not_called generate'
 
-# With the release identity: A+'s route is told the version and commit it
+# With the release identity: A+'s key source is told the version and commit it
 # signs, and its refusal's status passes through bin/package unchanged.
-tp_signing=(GALAXY_SIGNING_ROUTE_LIB="$tmp/signing-route.sh"
+tp_signing=(RK_KEY_SOURCE_PATH="$tmp/key-source.sh"
   GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM)
 TP_SIGN=op tp_package "${tp_signing[@]}"
-tp_check "with the release identity: tells A+'s route the version and commit it signs" \
+tp_check "with the release identity: tells A+'s key source the version and commit it signs" \
   grep -qxF "what Galaxy 1.2.3 ($tp_commit)" "$tmp/d/calls"
-tp_check "with the release identity: names the route" tp_says "A+'s signing route for Galaxy.app: the phone"
-tp_check "with the release identity: the route's refusal passes through unchanged" \
+tp_check "with the release identity: the key source names its way" tp_says "A+'s key source for Galaxy.app: the phone"
+tp_check "with the release identity: the key source's refusal passes through unchanged" \
   eval 'test "$status" = 3 && tp_says "Nothing was signed: the phone declined." && tp_says "bin/package: signing failed"'
 tp_check "with the release identity, refused: signs nothing, writes no archive" \
   eval 'tp_not_called "codesign --force" && tp_no_archive'
 
 tp_uncommitted=1 TP_SIGN=op tp_package "${tp_signing[@]}"
-tp_check "with the release identity: tells A+'s route when it signs uncommitted changes" \
+tp_check "with the release identity: tells A+'s key source when it signs uncommitted changes" \
   grep -qxF "what Galaxy 1.2.3 ($tp_commit, uncommitted changes)" "$tmp/d/calls"
 
 echo "package: $passed passed, $failed failed"

@@ -8,18 +8,24 @@
 # caller's redirects the install.
 #
 #   test/installer --install-sh FILE --archive FILE [--pass ARG]... \
-#       [--expect PATH]... [--keep PATH]... [--version-cmd PATH] \
-#       [--env NAME=VALUE]... [--wrapped true|false] [--fetch gh|curl] \
-#       [--certificate FILE] [--authority NAME]
+#       [--expect PATH]... [--absent PATH]... [--keep PATH]... [--version-cmd PATH] \
+#       [--helper PATH]... [--env NAME=VALUE]... [--wrapped true|false] \
+#       [--fetch gh|curl] [--certificate FILE] [--authority NAME]
 #
 #   --install-sh FILE   the installer under test, fed to `bash -s --` on stdin
 #   --archive FILE      a .tar.gz the app's package script wrote, holding a
 #                       manifest.json at its top or one folder down
 #   --pass ARG          passed to every run (the installer's sandbox flag)
 #   --expect PATH       must exist after an install
+#   --absent PATH       must not exist, nor be a link, after an install (a
+#                       helper's name in .local/bin, say)
 #   --keep PATH         seeded before the first install; must survive untouched
 #   --version-cmd PATH  the installed command; must answer --version, and is
 #                       the binary whose inode --force must change
+#   --helper PATH       a helper, held to RULES.md's rule 12: an executable
+#                       file, renamed into place, beside --version-cmd's
+#                       binary, with the install record in the folder above,
+#                       and no link to it under HOME (.local/bin/NAME absent)
 #   --env NAME=VALUE    set for every run, in the otherwise empty environment
 #   --wrapped BOOL      whether check 6 holds the installer to rule 1's { … }
 #                       (default true; vendored into an app, the app's
@@ -42,7 +48,7 @@
 set -euo pipefail
 
 it_usage() {
-  echo "usage: test/installer --install-sh FILE --archive FILE [--pass ARG]... [--expect PATH]... [--keep PATH]... [--version-cmd PATH] [--env NAME=VALUE]... [--wrapped true|false] [--fetch gh|curl] [--certificate FILE] [--authority NAME]" >&2
+  echo "usage: test/installer --install-sh FILE --archive FILE [--pass ARG]... [--expect PATH]... [--absent PATH]... [--keep PATH]... [--version-cmd PATH] [--helper PATH]... [--env NAME=VALUE]... [--wrapped true|false] [--fetch gh|curl] [--certificate FILE] [--authority NAME]" >&2
   exit 2
 }
 
@@ -51,6 +57,8 @@ archive=""
 version_cmd=""
 passes=()
 expects=()
+absents=()
+helpers=()
 keeps=()
 envs=()
 wrapped=""
@@ -71,6 +79,8 @@ while [ $# -gt 0 ]; do
     --archive) archive="${2:?--archive needs a file}"; shift ;;
     --pass) passes+=("${2:?--pass needs an argument}"); shift ;;
     --expect) expects+=("${2:?--expect needs a path}"); shift ;;
+    --absent) absents+=("${2:?--absent needs a path}"); shift ;;
+    --helper) helpers+=("${2:?--helper needs a path}"); shift ;;
     --keep) keeps+=("${2:?--keep needs a path}"); shift ;;
     --version-cmd) version_cmd="${2:?--version-cmd needs a path}"; shift ;;
     -h|--help) it_usage ;;
@@ -291,6 +301,37 @@ it_expected_stamps() {
   done
 }
 
+# Fails CHECK naming the first --absent path an install left. Usage: it_absent CHECK
+it_absent() {
+  local a
+  for a in ${absents[@]+"${absents[@]}"}; do
+    if [ -e "$home/$a" ] || [ -L "$home/$a" ]; then it_fail "$1 installed $a, which must not be there"; fi
+  done
+}
+
+# Fails CHECK at the first --helper not where RULES.md's rule 12 puts it.
+# Usage: it_helpers CHECK
+it_helpers() {
+  local h dir l
+  for h in ${helpers[@]+"${helpers[@]}"}; do
+    if [ -L "$home/$h" ] || [ ! -f "$home/$h" ] || [ ! -x "$home/$h" ]; then
+      it_fail "$1 installed no executable file at $h, where the helper belongs"
+    fi
+    dir="$(dirname "$h")"
+    if [ -n "$version_cmd" ] && [ ! "$home/$version_cmd" -ef "$home/$dir/$(basename "$version_cmd")" ]; then
+      it_fail "$1 installed $h outside the bin folder holding the binary $version_cmd runs"
+    fi
+    if [ -e "$home/.local/bin/$(basename "$h")" ] || [ -L "$home/.local/bin/$(basename "$h")" ]; then
+      it_fail "$1 put .local/bin/$(basename "$h") on PATH: a helper is never linked"
+    fi
+    while IFS= read -r l; do
+      [ ! "$l" -ef "$home/$h" ] || it_fail "$1 linked $h: ${l#"$home/"} reaches it, and a helper is never linked"
+    done < <(find "$home" -type l)
+    cmp -s "$home/$(dirname "$dir")/installed-manifest.json" "$archive_manifest" \
+      || it_fail "$1 wrote no install record equal to the archive's manifest in $(dirname "$dir"), the folder above $h's"
+  done
+}
+
 it_home_stamps() {
   (cd "$home" && find . -exec stat -f '%N %i %Fm' {} +) | LC_ALL=C sort
 }
@@ -311,6 +352,8 @@ it_run "$home" "$sandbox/out/from.log" --from "$copy"
 for e in ${expects[@]+"${expects[@]}"}; do
   [ -e "$home/$e" ] || [ -L "$home/$e" ] || it_fail "2 --from installed no $e"
 done
+it_absent 2
+it_helpers 2
 installed_manifest="$(find "$home" -name installed-manifest.json -type f | head -1)"
 [ -n "$installed_manifest" ] || it_fail "2 --from wrote no installed-manifest.json"
 cmp -s "$installed_manifest" "$archive_manifest" \
@@ -319,7 +362,7 @@ if [ -n "$version_cmd" ]; then
   (cd "$sandbox/tmp" && it_env "$home" "$home/$version_cmd" --version) \
     >"$sandbox/out/version.log" 2>&1 || it_fail "2 $version_cmd --version fails: $sandbox/out/version.log"
 fi
-it_ok "2 --from installs: ${#expects[@]} expected path(s), the archive's manifest${version_cmd:+, $version_cmd --version}"
+it_ok "2 --from installs: ${#expects[@]} expected path(s)${absents[0]+, none of ${#absents[@]} absent one(s)}${helpers[0]+, ${#helpers[@]} helper(s) unlinked beside the binary and below the record}, the archive's manifest${version_cmd:+, $version_cmd --version}"
 
 before="$(it_expected_stamps)"
 it_run "$home" "$sandbox/out/up-to-date.log"
@@ -339,12 +382,26 @@ it_ok "3 the same release through $fetch is up to date, and nothing moved"
 if [ -n "$version_cmd" ]; then
   inode_before="$(stat -L -f %i "$home/$version_cmd")"
 fi
+helper_inodes=()
+for h in ${helpers[@]+"${helpers[@]}"}; do helper_inodes+=("$(stat -f %i "$home/$h")"); done
 it_run "$home" "$sandbox/out/force.log" --force
 [ "$it_status" = 0 ] || it_fail "4 --force exits $it_status: $sandbox/out/force.log"
+it_absent 4
+it_helpers 4
+renamed="$version_cmd"
 if [ -n "$version_cmd" ]; then
   [ "$(stat -L -f %i "$home/$version_cmd")" != "$inode_before" ] \
     || it_fail "4 --force left $version_cmd's inode as it was: it was copied over, not renamed into place"
-  it_ok "4 --force reinstalls, renaming $version_cmd into place"
+fi
+i=0
+for h in ${helpers[@]+"${helpers[@]}"}; do
+  [ "$(stat -f %i "$home/$h")" != "${helper_inodes[$i]}" ] \
+    || it_fail "4 --force left $h's inode as it was: it was copied over, not renamed into place"
+  i=$((i + 1))
+done
+[ "${#helpers[@]}" = 0 ] || renamed="${renamed:+$renamed and }${#helpers[@]} helper(s)"
+if [ -n "$renamed" ]; then
+  it_ok "4 --force reinstalls, renaming $renamed into place"
 else
   it_ok "4 --force reinstalls (no --version-cmd, so the rename is not checked)"
 fi

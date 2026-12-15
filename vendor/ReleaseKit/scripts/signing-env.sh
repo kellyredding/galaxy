@@ -19,14 +19,17 @@
 #                              (default: RK_TOOL)
 #   RK_PIN_WHERE               where the app keeps its pin, for messages
 #                              (default: RK_RELEASE_SHA1 in the app's settings)
+#   RK_KEY_SOURCE_PATH         where an installed key source lives, whose file
+#                              defines the hook below (key-source-load.sh)
 #   RK_KEY_SOURCE_NAME         what the key source hook is called in messages
-#                              about a remote key (default: the key source)
+#                              about a remote key (default: the key source); an
+#                              installed key source's file sets it itself
 #
 # The two variables the *_VAR settings name are set in the maintainer's own
 # shell profile, never in a repository, and neither has a default.
 #
-# The key source hook. With neither function defined, the key comes from
-# 1Password at this machine (rk_signing_at_machine).
+# The key source hook, the app's own or an installed key source's. With
+# neither, the key comes from 1Password at this machine (rk_signing_at_machine).
 #
 #   rk_key_source SIGNING LABEL WHAT FETCH FILE
 #       Gets the identity into FILE. Returns 0 having set RK_KEY_VIA to one of
@@ -48,7 +51,8 @@
 #       it.
 #   rk_fetch_failed ERROR
 #       Called once when 1Password at this machine gives up for good (once
-#       its wait is up, or at once when op isn't signed in), with op's last error,
+#       its wait is up, or at once when op isn't signed in or isn't installed),
+#       with op's last error,
 #       after ReleaseKit's own lines (rk_signing_at_machine),
 #       everything it prints going to stderr: advice only the app knows. Its
 #       status is ignored. A key source hook that fetches some other way calls
@@ -57,109 +61,38 @@
 RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
 [[ -n "${RK_PIN_WHERE:-}" ]] || RK_PIN_WHERE="RK_RELEASE_SHA1 in the app's settings"
 
-# Succeeds when op's ERROR says its CLI isn't signed in, which no approval
-# changes. op exits 1 for every failure, so its words are all there is to tell:
-# op 2.34.0's are "You are not currently signed in", "You are not currently
-# signed in this account" and "account is not signed in". MEASURED by an
-# adopting app: op run from that app, just replaced, fails so until it relaunches.
-# Usage: rk_op_signed_out ERROR
-rk_op_signed_out() {
-  [[ "$1" == *"not currently signed in"* || "$1" == *"account is not signed in"* ]]
-}
+# The 1Password wait itself (rk_op_ask and its helpers), which reads only its
+# own RK_OP_ names: each caller below maps the app's settings onto them in
+# locals, an unset RK_SIGNING_WAIT as the default itself. Not a bare local:
+# MEASURED, bash 3.2 reads one as set and empty when no global has its name.
+# shellcheck source=SCRIPTDIR/op-ask.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/op-ask.sh"
+# An installed key source (rk_key_source_load), after the wait it builds on.
+# shellcheck source=SCRIPTDIR/key-source-load.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/key-source-load.sh"
 
-# How long 1Password at this machine is waited for, in seconds: RK_SIGNING_WAIT
-# (default 120), from the first ask. It is checked only between op's calls,
-# never cutting one short, since its prompt may be being approved, so the
-# longest wait is the bound plus one call. Set to anything but a whole number
-# above 0, it says so in one line and the default holds. Usage: rk_op_wait;
-# prints it.
-rk_op_wait() {
-  local bound="${RK_SIGNING_WAIT-}"
-  if [[ -z "${RK_SIGNING_WAIT+set}" ]]; then
-    printf '%s' 120
-  elif [[ "$bound" =~ ^[0-9]+$ ]] && (( 10#$bound > 0 )); then
-    printf '%s' "$(( 10#$bound ))"
-  else
-    echo "The signing wait \"$bound\" isn't a number of seconds; waiting the default 2 minutes." >&2
-    printf '%s' 120
-  fi
-}
-
-# Says, once op has failed and will be asked again, how long it is waited for,
-# in words: "2 minutes", "90 seconds". Usage: rk_op_say_waiting BOUND
-rk_op_say_waiting() {
-  local count="$1" unit=second
-  if (( count >= 60 && count % 60 == 0 )); then count=$(( count / 60 )) unit=minute; fi
-  if (( count != 1 )); then unit+=s; fi
-  echo "Waiting up to $count $unit for it; Ctrl-C stops." >&2
-}
-
-# Succeeds when op is to be asked again after failing ATTEMPT times: the wait,
-# begun at START (SECONDS), isn't up, and TRIES, when given, aren't all made.
-# Usage: rk_op_again START BOUND ATTEMPT [TRIES]
-rk_op_again() {
-  [[ -z "${4:-}" ]] || (( $3 < $4 )) || return 1
-  (( SECONDS - $1 < $2 ))
-}
-
-# Sleeps RK_SIGNING_PAUSE (seconds, default 3), or what is left of the wait
-# when that is less. Usage: rk_op_pause START BOUND
-rk_op_pause() {
-  local pause="${RK_SIGNING_PAUSE:-3}" left=$(( $2 - (SECONDS - $1) )) whole
-  whole="${pause%%.*}"
-  (( left > 0 )) || left=0
-  if [[ "${whole:-0}" =~ ^[0-9]+$ ]] && (( 10#${whole:-0} >= left )); then pause="$left"; fi
-  sleep "$pause"
-}
-
-# 1Password at this machine alone: FETCH until it succeeds or the wait
-# (rk_op_wait) is up, or at once when op's CLI isn't signed in. RK_SIGNING_TRIES,
-# when set, also caps the tries. The retries give a prompt still on screen time
-# to be approved. Usage: rk_signing_at_machine LABEL FETCH
+# 1Password at this machine alone: FETCH until it succeeds or RK_SIGNING_WAIT
+# (default 120 seconds) is up, or at once when op's CLI isn't signed in or
+# isn't installed, then
+# ReleaseKit's last lines and the app's rk_fetch_failed. RK_SIGNING_TRIES,
+# a whole number above 0, also caps the asks, and RK_SIGNING_PAUSE sets the
+# seconds between them (default 3). The retries give a prompt still on screen
+# time to be approved. Usage: rk_signing_at_machine LABEL FETCH
 rk_signing_at_machine() {
-  local label="$1" fetch="$2" tries="${RK_SIGNING_TRIES:-}" bound start
-  local errors attempt=0 last_error=""
-  bound="$(rk_op_wait)"
-  errors="$(mktemp "${TMPDIR:-/tmp}/releasekit-op.XXXXXX")"
-  start=$SECONDS
-  while :; do
-    attempt=$(( attempt + 1 ))
-    if "$fetch" >/dev/null 2>"$errors"; then
-      rm -f "${errors:?}"
-      return 0
-    fi
-    last_error="$(tail -n 1 "$errors")"
-    if rk_op_signed_out "$last_error"; then
-      rm -f "${errors:?}"
-      echo "Nothing was signed: 1Password's CLI isn't signed in at this machine, so no approval can provide what $label needs. op said: $last_error" >&2
-      echo "Check that the 1Password app is running and unlocked, with its command-line integration on, then run it again." >&2
-      rk_signing_fetch_failed "$last_error"
-      return 1
-    fi
-    if (( attempt == 1 )); then echo "Approve the 1Password prompt to sign $label (op said: $last_error)" >&2; fi
-    rk_op_again "$start" "$bound" "$attempt" "$tries" || break
-    if (( attempt == 1 )); then rk_op_say_waiting "$bound"; fi
-    rk_op_pause "$start" "$bound"
-  done
-  rm -f "${errors:?}"
-  echo "1Password never provided what $label needs. Last error from op: $last_error" >&2
-  rk_signing_fetch_failed "$last_error"
+  local RK_OP_TRIES="${RK_SIGNING_TRIES-}" RK_OP_PAUSE="${RK_SIGNING_PAUSE-}" RK_OP_WAIT="${RK_SIGNING_WAIT-120}"
+  if rk_op_ask "$1" "$2"; then return 0; fi
+  rk_op_say_ended "$1"
+  rk_op_hook rk_fetch_failed "$RK_OP_ERROR"
   return 1
 }
 
 # 1Password at this machine gave up for good: the app's rk_fetch_failed ERROR,
-# when it defines one, with op's last error, all its output on stderr, for
-# advice only the app knows. In a subshell under set -e, never in a ||; its
-# status is ignored, and the caller's own set -e is as it was.
+# as rk_op_hook runs a hook. Kept by name for key sources built before 0.4.0;
+# it is not on the list a key source may use (key-source-api.sh), so a newer
+# one runs rk_op_hook rk_fetch_failed ERROR itself.
 # Usage: rk_signing_fetch_failed ERROR
 rk_signing_fetch_failed() {
-  declare -F rk_fetch_failed >/dev/null || return 0
-  local errexit=false
-  [[ $- != *e* ]] || errexit=true
-  set +e
-  (set -e; rk_fetch_failed "$1") >&2
-  if $errexit; then set -e; fi
-  return 0
+  rk_op_hook rk_fetch_failed "$1"
 }
 
 # The account the app's setting names, or empty.
@@ -170,19 +103,37 @@ rk_signing_account() {
 
 # Waits until op reaches the account through the 1Password app, whose approval
 # prompt the first call raises. Not `op whoami`: it reports "not signed in"
-# without ever prompting. op gives up on the app within a few seconds, often
-# while its prompt is still on screen, hence the retries, for as long as
-# signing waits (rk_op_wait), and no more than RK_OP_WAIT_TRIES when set.
+# without ever prompting. MEASURED (op 2.34.0): an unanswered prompt keeps op
+# waiting about a minute, then it fails with "authorization timeout".
+# It asks again for as long as signing waits (RK_SIGNING_WAIT, RK_SIGNING_PAUSE
+# apart), and no more than RK_OP_WAIT_TRIES, a whole number above 0, when set.
+# Refuses at once, with rk_require_signing_account's lines, when there is no
+# account to ask for, and with rk_op_say_ended's line for a missing op when op
+# isn't on PATH (status 127), as rk_op_ask does.
 # Usage: rk_wait_for_op <the caller's name>
 rk_wait_for_op() {
-  local who="$1" tries="${RK_OP_WAIT_TRIES:-}" bound start attempt=0
-  bound="$(rk_op_wait)"
-  start=$SECONDS
+  local who="$1" tries="" bound start attempt=0 status
+  local RK_OP_PAUSE="${RK_SIGNING_PAUSE-}" RK_OP_WAIT="${RK_SIGNING_WAIT-120}" RK_OP_ENDED=""
+  rk_require_signing_account "$who" || return 1
+  if [[ "${RK_OP_WAIT_TRIES:-}" =~ ^[0-9]+$ ]] && (( 10#$RK_OP_WAIT_TRIES > 0 )); then
+    tries=$(( 10#$RK_OP_WAIT_TRIES ))
+  fi
+  bound="$(rk_op_bound)" || rk_op_say_bad_wait "$RK_OP_WAIT"
+  start="$(rk_op_now)" || start=""
   while :; do
     attempt=$(( attempt + 1 ))
-    op vault list --account "$(rk_signing_account)" >/dev/null 2>&1 && return 0
+    status=0
+    op vault list --account "$(rk_signing_account)" >/dev/null 2>&1 || status=$?
+    (( status != 0 )) || return 0
+    if (( status == 127 )); then
+      RK_OP_ENDED=missing
+      rk_op_say_ended "$who"
+      return 1
+    fi
     if (( attempt == 1 )); then echo "Approve the 1Password prompt to continue..." >&2; fi
-    rk_op_again "$start" "$bound" "$attempt" "$tries" || break
+    if [[ -n "$tries" ]] && (( attempt >= tries )) || (( $(rk_op_left "$start" "$bound") <= 0 )); then
+      break
+    fi
     if (( attempt == 1 )); then rk_op_say_waiting "$bound"; fi
     rk_op_pause "$start" "$bound"
   done
@@ -190,15 +141,23 @@ rk_wait_for_op() {
   return 1
 }
 
-# Gets the identity into FILE through the app's key source hook, or 1Password
-# at this machine without one. Sets RK_KEY_VIA (local or remote) and, for
-# remote, RK_KEY_PASSWORD. Called bare, under set -e: a hook's non-zero status
-# ends the caller with that status. Usage: rk_signing_obtain SIGNING LABEL WHAT FETCH FILE
+# Gets the identity into FILE through the key source hook, the app's own or
+# the installed key source's (loaded here when nothing loaded it before), or
+# 1Password at this machine without one. Sets RK_KEY_VIA (local or remote)
+# and, for remote, RK_KEY_PASSWORD. Called bare, under set -e: a hook's
+# non-zero status ends the caller with that status. Each call is bare, so
+# set -e holds in the hooks, and its status is taken on the next line, so
+# without set -e (or below a caller's ||) it is still returned as it is.
+# Usage: rk_signing_obtain SIGNING LABEL WHAT FETCH FILE
 rk_signing_obtain() {
+  local rkso_status
   # shellcheck disable=SC2034 # read by sign.sh
   RK_KEY_VIA="" RK_KEY_PASSWORD=""
+  rk_key_source_load || true
   if declare -F rk_key_source >/dev/null; then
-    rk_key_source "$@"
+    rk_key_source_say_way "$1" "$2"
+    rk_key_source "$@"; rkso_status=$?
+    (( rkso_status == 0 )) || return "$rkso_status"
     case "$RK_KEY_VIA" in
       local|remote) return 0 ;;
     esac
@@ -207,7 +166,8 @@ rk_signing_obtain() {
     return 1
   fi
   # Bare, so set -e holds in the app's rk_fetch_failed, which it may call.
-  rk_signing_at_machine "$2" "$4"
+  rk_signing_at_machine "$2" "$4"; rkso_status=$?
+  (( rkso_status == 0 )) || return "$rkso_status"
   RK_KEY_VIA=local
 }
 
@@ -215,11 +175,15 @@ rk_signing_obtain() {
 # rk_key_done. Usage: rk_signing_done SIGNING signed|failed [MESSAGE]
 rk_signing_done() {
   declare -F rk_key_done >/dev/null || return 0
+  local rkso_errexit=false
+  [[ $- != *e* ]] || rkso_errexit=true
   # In a subshell under set -e, never in a ||, so a failing command in the hook
-  # ends it there; its status is then ignored.
+  # ends it there; its status is then ignored, and the caller's set -e is
+  # given back as it was.
   set +e
   (set -e; rk_key_done "$@")
-  set -e
+  if $rkso_errexit; then set -e; fi
+  return 0
 }
 
 # Returns 1 naming the account variable when it is unset or empty, never
@@ -237,11 +201,14 @@ rk_require_signing_account() {
 }
 
 # Splits an op://VAULT/ITEM reference into RK_ITEM_VAULT and RK_ITEM_TITLE, or
-# names the variable and returns 1. Usage: rk_split_item <who> <variable name>
+# names the variable and returns 1. MAKER says what makes the item, for the
+# line when it is unset (default: bin/signing-identity create, which makes
+# the release identity's).
+# Usage: rk_split_item <who> <variable name> [MAKER]
 rk_split_item() {
-  local who="$1" name="$2" value="${!2:-}"
+  local who="$1" name="$2" value="${!2:-}" maker="${3:-bin/signing-identity create}"
   if [[ -z "$value" ]]; then
-    echo "$who: $name is not set. Set it in your shell profile to the 1Password item (bin/signing-identity create prints it):" >&2
+    echo "$who: $name is not set. Set it in your shell profile to the 1Password item ($maker prints it):" >&2
     echo "  export $name='op://<vault>/<item>'" >&2
     return 1
   fi

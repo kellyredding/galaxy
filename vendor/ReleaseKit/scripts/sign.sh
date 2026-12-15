@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # the app's settings, set before this is sourced
 # Signs an app's artifacts. Sourced by package-core.sh, which calls rk_sign; or
-# run directly, with the app's settings in the environment and no key source
-# hook.
+# run directly, with the app's settings in the environment, a key source only
+# through RK_KEY_SOURCE_PATH.
 #
 # Usage: rk_sign op|adhoc <artifact>...     (sign.sh op|adhoc <artifact>...)
 #
@@ -29,7 +29,8 @@
 # What is signed is named, to whoever approves it, by RK_SIGNING_LABEL
 # (default RK_DISPLAY_NAME, default RK_TOOL) and RK_SIGNING_WHAT. A key from
 # the key source hook's remote answer is named in messages by
-# RK_KEY_SOURCE_NAME (default "the key source").
+# RK_KEY_SOURCE_NAME (default "the key source"), which an installed key
+# source's file sets itself.
 
 rks_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/settings.sh
@@ -220,9 +221,18 @@ rk_sign() (
     rks_restore
     "$rks_security" delete-keychain "$rks_kc" 2>/dev/null || true
     rm -rf "${rks_work:?}"
+    # A key source that failed while getting the key ends the signing with
+    # TMPDIR still the folder just removed.
+    rks_tmpdir_back
     trap - INT TERM HUP PIPE
     [[ "${RK_KEY_VIA:-}" != remote ]] || rk_signing_done "$RK_SIGNING_NAME" "${rks_outcome[@]}"
   }
+  # The caller's TMPDIR, put back once the key is got, and by the cleanup.
+  rks_tmpdir="${TMPDIR-}" rks_tmpdir_set="${TMPDIR+set}"
+  rks_tmpdir_back() { if [[ -n "$rks_tmpdir_set" ]]; then TMPDIR="$rks_tmpdir"; else unset TMPDIR; fi; }
+  # No key has come from anywhere yet: a RK_KEY_VIA the caller left set must not
+  # make a refusal, or a signal, report to a key source that was never asked.
+  RK_KEY_VIA=""
   trap rks_cleanup EXIT
 
   # signing-identity stores the file as field `p12` in section `signing`.
@@ -231,9 +241,6 @@ rk_sign() (
     op read --account "$rks_account" --out-file "$rks_work/signing.p12" --force "$rks_item/signing/p12" || return
     rks_p12pass="$(op read --account "$rks_account" "$rks_item/password")" || return
   }
-  # No key has come from anywhere yet: a RK_KEY_VIA the caller left set must not
-  # make a refusal now report to a key source that was never asked.
-  RK_KEY_VIA=""
   rks_check_list
   # Called bare, so set -e holds inside the key source hook, and a status it
   # returns ends the signing unchanged: an app's own codes reach whoever runs
@@ -242,10 +249,9 @@ rk_sign() (
   rks_obtaining=true
   # TMPDIR is the work folder meanwhile, so what getting the key leaves there,
   # op's errors included, goes with it however the signing ends, Ctrl-C too.
-  rks_tmpdir="${TMPDIR-}" rks_tmpdir_set="${TMPDIR+set}"
   export TMPDIR="$rks_work"
   rk_signing_obtain "$RK_SIGNING_NAME" "$rks_label" "${RK_SIGNING_WHAT:-$rks_label}" rks_fetch "$rks_work/signing.p12"
-  if [[ -n "$rks_tmpdir_set" ]]; then TMPDIR="$rks_tmpdir"; else unset TMPDIR; fi
+  rks_tmpdir_back
   rks_obtaining=false
   # Whatever the hook gave is used as given: 1Password is never read again.
   rks_source="${RK_KEY_SOURCE_NAME:-the key source}"

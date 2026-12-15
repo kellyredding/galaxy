@@ -50,10 +50,12 @@ rk_git_credentials_from_gh() {
   esac
   if [ -z "$real" ]; then
     name="$(id -un 2>/dev/null)" || name=
-    # Only a name of these characters is expanded, so eval runs nothing else.
+    # Only a name of these characters is expanded, so eval runs nothing else,
+    # and never one that starts with - or is all digits: MEASURED (bash 3.2 and
+    # 5.3), ~- is OLDPWD and ~0, ~00 and ~-0 are PWD, folders that exist.
     case "$name" in
-      '' | *[!A-Za-z0-9._-]*) ;;
-      *) eval "real=~$name" ;;
+      '' | -* | *[!A-Za-z0-9._-]*) ;;
+      *[!0-9]*) eval "real=~$name" ;;
     esac
   fi
   case "$real" in

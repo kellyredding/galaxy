@@ -149,14 +149,5 @@ rk_manifest_fields() {
   echo "\"tools\": {$line}"
 }
 
-# A signing with the release identity takes its key through A+'s route when it
-# is installed: the route answers ReleaseKit's key source hook.
-gx_route=true
-for gx_arg in "$@"; do
-  case "$gx_arg" in --preflight|-h|--help) gx_route=false ;; esac
-done
-[[ " $* " != *" --sign adhoc "* ]] || gx_route=false
-if $gx_route; then gx_signing_load_route || true; fi
-
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/package-core.sh
 . "$root/vendor/ReleaseKit/scripts/package-core.sh" "$@"

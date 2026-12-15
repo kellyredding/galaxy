@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Runs `make TARGET` for every TARGET at once, in the current folder, each
+# with its output in a log of its own in a temp folder, kept only when one
+# fails, through scripts/side-by-side.sh (README.md, "Running checks side by
+# side"). bin/vendor copies it into an app, whose Makefile runs it:
+#
+#   vendor/ReleaseKit/bin/side-by-side [--stop-on-failure] TARGET...
+#
+# Exit 0 every target passed; 1 one failed; 2 it couldn't run them; an
+# interrupt stops every one and ends it by that signal (130 for Ctrl-C).
+set -euo pipefail
+
+rksb_options=()
+if [ "${1:-}" = --stop-on-failure ]; then
+  rksb_options+=(--stop-on-failure)
+  shift
+fi
+[ $# -gt 0 ] || { echo "usage: side-by-side [--stop-on-failure] TARGET..." >&2; exit 2; }
+# shellcheck source=SCRIPTDIR/../scripts/side-by-side.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/side-by-side.sh"
+
+rk_job() { make --no-print-directory "$1"; }
+
+rksb_logs="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-side-by-side.XXXXXX")"
+echo "==> make $* side by side"
+set +e
+rk_side_by_side ${rksb_options[@]+"${rksb_options[@]}"} "$rksb_logs" "$@"
+rksb_status=$?
+set -e
+[ "$rksb_status" = 1 ] || rm -rf "${rksb_logs:?}"
+exit "$rksb_status"

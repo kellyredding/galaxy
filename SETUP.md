@@ -64,11 +64,13 @@ Claude Code agent session it refuses unless `PREFIX`, `LOCAL_BINDIR` and, for
 those four, `HOME` point at scratch directories (`scripts/install-guard.sh`).
 
 The app is signed with the release identity, which the 1Password CLI (`op`)
-reads from 1Password; without `op`, or without the two variables that say
-where the identity is ([The signing identity](#the-signing-identity)), the
-build refuses. macOS keys an app's privacy permissions to its signature, so a
-build signed any other way loses them, and `install.sh` refuses an archive
-whose app isn't signed by the release identity, by its certificate's SHA-1.
+reads from 1Password, or A+'s key source brings
+([Approving a signing on your phone](#approving-a-signing-on-your-phone));
+without either, or without the two variables that say where the identity is
+([The signing identity](#the-signing-identity)), the build refuses. macOS
+keys an app's privacy permissions to its signature, so a build signed any
+other way loses them, and `install.sh` refuses an archive whose app isn't
+signed by the release identity, by its certificate's SHA-1.
 To exercise the installer with an ad-hoc archive in a sandboxed `HOME`, put
 stand-ins for `codesign` and `shasum` first on `PATH`, as
 `scripts/test-signing` does.
@@ -238,22 +240,23 @@ its name.
 
 ### Approving a signing on your phone
 
-With A+ installed, Galaxy.app signs through A+'s shared signing rule,
-`~/.a-plus/lib/signing-route.sh`, which every A+ install writes, so a signing
-can be approved on the phone paired with A+ instead of at the machine: when A+
-shows you away, or when 1Password's approval at the machine times out. That
-covers `galaxy update --local` and `bin/release` alike. The phone's card reads
+With A+ installed, Galaxy.app signs through A+'s key source,
+`~/.a-plus/lib/key-source.sh`, which every A+ install writes and ReleaseKit
+loads (`RK_KEY_SOURCE_PATH` in `bin/lib/signing-env.sh`), so a signing can be
+approved on the phone paired with A+ instead of at the machine: when A+ shows
+you away, or when 1Password's approval at the machine times out. That covers
+`galaxy update --local` and `bin/release` alike. The phone's card reads
 "Galaxy.app" and names the version and commit being signed, and hears how the
 signing ended. Whichever way the identity comes, it must be the pinned one,
-and the signing prints which route A+'s rule chose, the phone or this machine.
-`GALAXY_SIGNING_ROUTE_LIB` points signing at another copy of the rule.
+and A+'s key source says which way it chose, the phone or this machine.
+Setting `RK_KEY_SOURCE_PATH` points signing at another copy.
 
-The rule asks `a-plus` which way to go, and quietly picks the machine when it
-can't run it. So signing looks for `a-plus` on `PATH`, then in
-`~/.local/bin`, where A+ links it; with the rule installed but `a-plus` in
-neither, it signs at the machine and says why, as it does when the installed
-rule is older than Galaxy's signing (installing A+ again brings it up to
-date). Without the rule, signing is 1Password at the machine alone.
+ReleaseKit signs at the machine, saying why in one line, when the key source
+can't be used: `a-plus` is neither on `PATH` nor in `~/.local/bin`, where A+
+links it; users other than its owner can change the file; or it is older
+than Galaxy's signing, as the `~/.a-plus/lib/signing-route.sh` an A+ from
+before `key-source.sh` leaves is (installing A+ again brings it up to date).
+Without it, signing is 1Password at the machine alone.
 
 Galaxy joins A+'s signing bundle once, from the repository root, approving the
 1Password prompt at the machine (A+'s `SETUP.md` has the rest):
