@@ -26,6 +26,28 @@ ENV["CLAUDE_PERSONA_DIR"] = SPEC_FIXTURES.to_s
 require "spec"
 require "../src/galaxy"
 
+# A sandboxed HOME and GALAXY_DIR whose bin folder holds a stand-in
+# releasekit-update with the given body, or none given nil, for running the dev
+# binary's `update` without ever reaching the installed helper.
+def with_installed_helper(body : String?, &)
+  root = Path.new(Dir.tempdir) / "galaxy-update-spec-#{Random.rand(100000)}"
+  helper = root / "galaxy" / "bin" / "releasekit-update"
+  Dir.mkdir_p(helper.parent)
+  if body
+    File.write(helper, "#!/bin/sh\n#{body}\n")
+    File.chmod(helper, 0o755)
+  end
+  begin
+    yield({
+      "PATH"       => "/usr/bin:/bin",
+      "HOME"       => root.to_s,
+      "GALAXY_DIR" => (root / "galaxy").to_s,
+    })
+  ensure
+    FileUtils.rm_rf(root.to_s)
+  end
+end
+
 # Clean up entire test directory after all specs
 Spec.after_suite do
   if Dir.exists?(SPEC_GALAXY_DIR)

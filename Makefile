@@ -233,12 +233,15 @@ releasekit-check:
 
 # install.sh held to ReleaseKit's RULES.md on an archive signed ad hoc, which
 # the installer test's codesign shows signed with Galaxy's own certificate.
+# The archive's every binary, releasekit-update included, is first held to
+# the universal check bin/release verifies a release with.
 install-test:
 	./scripts/keychain-list-guard bin/package --local --sign adhoc --out dist/install-test
+	./scripts/check-universal dist/install-test/galaxy-darwin.tar.gz
 	./scripts/keychain-list-guard vendor/ReleaseKit/test/installer --install-sh install.sh \
 	  --archive dist/install-test/galaxy-darwin.tar.gz --pass --no-register \
 	  --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
-	  --version-cmd .claude/galaxy/bin/galaxy \
+	  --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update \
 	  --certificate certificates/galaxy-release.der --authority "Galaxy Release Signing"
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a

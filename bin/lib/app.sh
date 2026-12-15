@@ -14,6 +14,10 @@ RK_BINARY_ID_PREFIX="com.kellyredding.Galaxy"
 # Runs on macOS 15, but builds only on 26, the Mac that builds a release.
 RK_MIN_MACOS=15
 RK_BUILD_MIN_MACOS=26
+# galaxy update forwards to ReleaseKit's helper, which bin/package builds and
+# install.sh keeps off PATH; this is what its help says an update replaces.
+RK_HELPERS="releasekit-update"
+RK_UPDATE_INSTALLS=$'Updates the CLI tools and ~/Applications/Galaxy.app. A running Galaxy\nkeeps running; restart it when you are ready to switch.'
 
 # Every tool the archive holds, galaxy first: its binary is galaxy, each
 # other's galaxy-<name>.

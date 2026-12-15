@@ -6,9 +6,10 @@
 # commands first on PATH; codesign is the real one, signing ad hoc. Checks that
 # the project is generated once, every build runs side by side and is reported
 # with its time, a failed tool build, smoke check or app build stops the run,
-# naming it, before anything is staged or signed, and a signing with the
-# release identity tells A+'s key source what is signed, its refusal passing
-# through.
+# naming it, before anything is staged or signed, ReleaseKit's releasekit-update
+# is built for both architectures and staged beside the tools, and a signing
+# with the release identity tells A+'s key source what is signed, its refusal
+# passing through.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -127,9 +128,42 @@ for tp_cmd in xcodegen ast-grep crystal node; do
 done
 tp_command gh '[ "$1 $2" = "auth status" ] && exit 0; echo "gh $*" >>"$TP_DIR/calls"; exit 1'
 tp_command shards 'echo "shards $*" >>"$TP_DIR/calls"; echo 1.0.0'
-tp_command otool 'echo "otool $*" >>"$TP_DIR/calls"; printf "%s:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n" "$4"'
-tp_command lipo 'echo "lipo $*" >>"$TP_DIR/calls"'
+# The real otool and lipo for the helper's slices, which the stand-in swift
+# below compiles for real; stand-in answers for everything else.
+tp_command otool '
+echo "otool $*" >>"$TP_DIR/calls"
+[ "$1" = -l ] && exec /usr/bin/otool "$@"
+printf "%s:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n" "$4"'
+tp_command lipo '
+echo "lipo $*" >>"$TP_DIR/calls"
+case "$1" in -archs|-create) exec /usr/bin/lipo "$@" ;; esac'
 tp_command vtool 'echo "    minos 15.0"'
+# swift, for ReleaseKit's releasekit-update: logs each build and compiles a
+# stand-in helper, a C program, for the triple it is given, where Swift's build
+# puts it under the scratch path.
+cat >"$tmp/bin/swift" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) echo "Swift version 6.4.4 (stand-in)"; exit 0 ;;
+  build) ;;
+  *) echo "stand-in swift: no answer for: swift $*" >&2; exit 1 ;;
+esac
+scratch="" triple="" show=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scratch-path) scratch="$2"; shift ;;
+    --triple) triple="$2"; shift ;;
+    --show-bin-path) show=true ;;
+  esac
+  shift
+done
+bin="$scratch/out/Products/Release"
+if $show; then echo "$bin"; exit 0; fi
+echo "swift build --triple $triple" >>"$TP_DIR/calls"
+mkdir -p "$bin"
+printf 'int main(void) { return 0; }\n' | xcrun clang -target "$triple" -x c -o "$bin/releasekit-update" -
+EOF
+chmod +x "$tmp/bin/swift"
 tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"; exec /usr/bin/codesign "$@"'
 # security for a signing with the release identity: lists the sandbox's real
 # login keychain, and refuses anything else, since the key source below refuses
@@ -221,6 +255,18 @@ tp_check "calls no build tool itself" \
   test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node|op) ' "$tmp/d/calls" || true)"
 tp_check "says what it packages and how it signs" tp_says "==> Packaging Galaxy 1.2.3 ("
 tp_check "says what it signs" tp_says "==> Signing Galaxy.app and the tools (adhoc)"
+tp_check "builds releasekit-update after every build, for both architectures at macOS 15" \
+  eval 'tp_says "==> Building ReleaseKit'"'"'s releasekit-update" &&
+    test "$(grep -n "^swift build --triple arm64-apple-macosx15.0$" "$tmp/d/calls" | cut -d: -f1)" -gt "$((builds + 2))" &&
+    tp_called "swift build --triple x86_64-apple-macosx15.0$"'
+tp_check "stages releasekit-update in the archive's bin/, beside the tools" \
+  eval 'tar -tzf "$tmp/dist/galaxy-darwin.tar.gz" | grep -qx "galaxy/bin/releasekit-update" &&
+    tar -tzf "$tmp/dist/galaxy-darwin.tar.gz" | grep -qx "galaxy/bin/galaxy"'
+tp_check "writes galaxy update's settings into the manifest" \
+  eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json |
+    grep -qF "\"update\": {\"command\": \"galaxy update\", \"repository\": \"kellyredding/galaxy\", \"asset\": \"galaxy-darwin.tar.gz\""'
+tp_check "writes galaxy update's settings into the manifest: curl, as Galaxy" \
+  eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"fetch\": \"curl\", \"display_name\": \"Galaxy\"}"'
 tp_commit="$(git -C "$r" rev-parse --short=12 HEAD)"
 
 for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the app build:build-app"; do

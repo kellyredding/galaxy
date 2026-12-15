@@ -55,7 +55,7 @@ uncommitted changes included, and installs them the way a release is
 installed: the tools into `~/.claude/galaxy/bin` (linked into
 `~/.local/bin`), the app into `~/Applications/Galaxy.app`. A running Galaxy
 keeps running; restart it to switch. `galaxy update` puts you back on the
-latest release.
+latest release, and `galaxy update help` lists the rest.
 
 A tool's own `make install` (or `make <tool>-install` from the root) copies an
 unsigned dev build into those same places instead, and the ledger, artifacts,
@@ -80,13 +80,10 @@ setting starts off, and macOS asks when you turn the first one on in Settings
 (or at launch, if one is already on).
 
 Underneath, that is `bin/package --local`, which writes
-`dist/galaxy-darwin.tar.gz`, and `install.sh --from` that archive. A `galaxy`
-installed before the archive took that name looks for the older
-`galaxy-darwin-arm64.tar.gz`, so the first time, run the two steps by hand:
-
-```bash
-bin/package --local && ./install.sh --from dist/galaxy-darwin.tar.gz
-```
+`galaxy-darwin.tar.gz`, and `install.sh --from` that archive. `galaxy update`
+hands both, and every other update, to ReleaseKit's `releasekit-update`, which
+`bin/package` builds into every archive and `install.sh` puts beside `galaxy`
+in `~/.claude/galaxy/bin`, never linked onto `PATH`.
 
 ## Apple Silicon and Intel
 

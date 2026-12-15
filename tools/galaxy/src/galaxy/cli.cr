@@ -354,20 +354,7 @@ module Galaxy
     end
 
     private def self.handle_update_command(args : Array(String))
-      opts = begin
-        Updater.parse(args)
-      rescue ex : Updater::ArgumentError
-        STDERR.puts "Error: #{ex.message}"
-        STDERR.puts "Run 'galaxy update help' for usage"
-        exit(1)
-      end
-
-      if opts.help
-        puts Updater.help_text
-        return
-      end
-
-      exit(Updater.run(opts))
+      exit(Updater.run(args))
     end
 
     def self.command_exists?(cmd : String) : Bool

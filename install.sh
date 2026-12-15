@@ -37,6 +37,9 @@ APP="$APP_DIR/Galaxy.app"
 INSTALLED_MANIFEST="$GALAXY_HOME/installed-manifest.json"
 # Tools whose `install` subcommand sets up skills or hooks after a copy.
 SETUP_TOOLS=(ledger artifacts diff files)
+# Run only by `galaxy update`, which finds it beside itself, so never linked
+# onto PATH (ReleaseKit's RULES.md, rule 12).
+HELPERS=(releasekit-update)
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister
 
 version=""
@@ -202,7 +205,13 @@ step "Signed by: $IDENTITY"
 
 if $preview; then
   say ""
-  say "Preview only: nothing was changed. Run without --preview to install."
+  # What ran this (galaxy update's helper) may name the command that installs
+  # what the preview showed; one holding a control character is ignored.
+  if [[ -n "${RK_INSTALL_RERUN:-}" && "$RK_INSTALL_RERUN" != *[[:cntrl:]]* ]]; then
+    say "Preview only: nothing was changed. Run $RK_INSTALL_RERUN to install."
+  else
+    say "Preview only: nothing was changed. Run without --preview to install."
+  fi
   exit 0
 fi
 say ""
@@ -211,15 +220,18 @@ say ""
 
 mkdir -p "$BIN_DIR" "$LOCAL_BIN" "$APP_DIR"
 
+tools=0
 for src in "$pkg"/bin/*; do
   name="$(basename "$src")"
   # A new file moved over the old one, rather than copied onto it, so a
   # binary that is running keeps its pages and macOS sees a fresh signature.
   install -m 755 "$src" "$BIN_DIR/.$name.new"
   mv -f "$BIN_DIR/.$name.new" "$BIN_DIR/$name"
+  if [[ " ${HELPERS[*]} " == *" $name "* ]]; then continue; fi
   ln -sfn "$BIN_DIR/$name" "$LOCAL_BIN/$name"
+  tools=$((tools + 1))
 done
-step "Installed $(find "$pkg/bin" -type f | wc -l | tr -d ' ') tools"
+step "Installed $tools tools"
 
 # Swapped by rename: a running Galaxy keeps running from its old bundle, and
 # the next launch opens the new one.
