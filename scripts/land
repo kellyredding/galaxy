@@ -156,8 +156,10 @@ if [ -z "${LAND_LOCKED:-}" ]; then
     esac
     if [ -n "$checks" ]; then
       echo "land: running the checks for $checks" >&2
+      # Inside the guard, as make check runs them: tools/galaxy's specs run
+      # the signing scripts and install.sh.
       # shellcheck disable=SC2086 # a list of check names
-      scripts/checks $checks </dev/null >&2 ||
+      scripts/keychain-list-guard scripts/checks $checks </dev/null >&2 ||
         land_refuse "a check failed: fix it, commit, and land again; nothing moved"
     fi
     land_clean ||
