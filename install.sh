@@ -21,8 +21,6 @@ set -euo pipefail
 
 REPO="kellyredding/galaxy"
 ASSET="galaxy-darwin.tar.gz"
-# Releases from before Intel Macs and macOS 15 were supported publish only this.
-OLD_ASSET="galaxy-darwin-arm64.tar.gz"
 MIN_MACOS=15
 IDENTITY="Galaxy Release Signing"
 # Its certificate's SHA-1. This script runs on its own when downloaded, so it
@@ -104,8 +102,8 @@ else
   fi
   # curl rather than a browser download: curl sets no quarantine flag, which
   # is what lets a self-signed Galaxy.app open without a Gatekeeper prompt.
-  # Saved under $ASSET whatever its published name. Returns 1 when the release
-  # has no such file (curl -f exits 22 on an HTTP error).
+  # Returns 1 when the release has no such file (curl -f exits 22 on an HTTP
+  # error).
   gx_fetch() {
     local rc=0
     curl -fsSL "$base/$1" -o "$work/$ASSET" 2>/dev/null || rc=$?
@@ -115,16 +113,12 @@ else
       || die "could not download the checksum for $1"
     sed "s/[^ ]*$/$ASSET/" "$work/checksum" > "$work/$ASSET.sha256"
   }
+  # Releases before 0.3.0 publish none, and the latest has none for the few
+  # minutes a release takes to publish, since main, and so this script, is
+  # pushed first.
   if ! gx_fetch "$ASSET"; then
-    # Also the latest release's state for the few minutes a release takes to
-    # publish, since main, and so this script, is pushed first.
-    if [[ "$machine" != "arm64" ]] || (( ${macos%%.*} < 26 )); then
-      [[ -z "$version" ]] \
-        || die "Galaxy $version predates Intel and macOS 15 support: it needs Apple Silicon and macOS 26 or later."
-      die "the latest Galaxy release has no $ASSET yet. If one is being published, try again in a few minutes."
-    fi
-    gx_fetch "$OLD_ASSET" \
-      || die "could not download $base/$ASSET${version:+ (is v$version a Galaxy release?)}"
+    [[ -z "$version" ]] || die "Galaxy $version has no $ASSET: is v$version a Galaxy release, 0.3.0 or later?"
+    die "the latest Galaxy release has no $ASSET yet. If one is being published, try again in a few minutes."
   fi
   source_label="$base"
 fi
