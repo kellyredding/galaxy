@@ -1470,6 +1470,49 @@ describe GalaxyLedger::Database do
     end
   end
 
+  describe ".set_lead_cost" do
+    lead_record = ->(lid : Int64, date : String) {
+      GalaxyLedger::Database.open do |db|
+        db.query_one(
+          "SELECT process_key, cumulative_cost_usd, current_cost_usd, baseline_cost_usd, cumulative_tokens, " \
+          "input_tokens + output_tokens + cache_write_tokens + cache_read_tokens " \
+          "FROM ledger_session_daily_usages WHERE ledger_session_id = ? AND date = ?",
+          lid, date, as: {String, Float64, Float64, Float64, Int64, Int64})
+      end
+    }
+
+    it "sets the day's cost and the conversation's total" do
+      lid = GalaxyLedger::Database.create_session("sess-lead-set")
+      GalaxyLedger::Database.set_lead_cost(lid, "2026-12-14", 12.7953674, 30.0).should be_true
+
+      lead_record.call(lid, "2026-12-14").should eq({"a-plus-lead", 12.7953674, 30.0, 30.0, 0_i64, 0_i64})
+    end
+
+    it "sets rather than adds" do
+      lid = GalaxyLedger::Database.create_session("sess-lead-sets")
+      GalaxyLedger::Database.set_lead_cost(lid, "2026-12-14", 12.80, 12.80)
+      GalaxyLedger::Database.set_lead_cost(lid, "2026-12-14", 13.10, 13.10).should be_true
+
+      lead_record.call(lid, "2026-12-14")[1].should eq(13.10)
+    end
+
+    it "returns false when the record already holds the figures" do
+      lid = GalaxyLedger::Database.create_session("sess-lead-same")
+      GalaxyLedger::Database.set_lead_cost(lid, "2026-12-14", 2.5, 4.0).should be_true
+      GalaxyLedger::Database.set_lead_cost(lid, "2026-12-14", 2.5, 4.0).should be_false
+    end
+
+    it "is summed by spend like any cost" do
+      lid = GalaxyLedger::Database.create_session("sess-lead-spend")
+      today = GalaxyLedger::LedgerTime.today_str
+      status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","context":{"tokens_used":5000},"cost":{"usd":5.00}}))
+      GalaxyLedger::Database.update_session_metrics(lid, status)
+      GalaxyLedger::Database.set_lead_cost(lid, today, 2.50, 2.50)
+
+      GalaxyLedger::Database.spend_daily(today, today)[0].cost.should be_close(7.50, 0.0001)
+    end
+  end
+
   describe ".transcript_floor" do
     it "is nil when none is set" do
       GalaxyLedger::Database.open { |db| db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'") }

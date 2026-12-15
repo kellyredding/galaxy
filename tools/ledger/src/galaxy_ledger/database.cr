@@ -1027,6 +1027,51 @@ module GalaxyLedger
       %($.transcript_reads."#{path}")
     end
 
+    # ============================================================
+    # Leads' Cost
+    # ============================================================
+
+    # The record A+ sets for a lead conversation, which has no status line.
+    LEAD_KEY = "a-plus-lead"
+
+    # Sets a lead conversation's cost for one local day, from A+'s per-turn
+    # record: `cost_usd` the day's turns, `total_cost_usd` the conversation's
+    # turns from its first through that day. It sets and never adds, so a
+    # repeat or A+'s daily re-send leaves the same figures. The total goes in
+    # current_cost_usd and baseline_cost_usd, as a status line's record holds
+    # its last running total, so a terminal resuming the conversation anchors
+    # on it and books only new spend. True when it changed the record, false
+    # when it already held these figures, nil on a database error.
+    def self.set_lead_cost(ledger_session_id : Int64, date : String, cost_usd : Float64, total_cost_usd : Float64) : Bool?
+      changed = open do |db|
+        write_transaction(db) do |cnn|
+          held = cnn.query_one?(
+            "SELECT cumulative_cost_usd, current_cost_usd FROM ledger_session_daily_usages " \
+            "WHERE ledger_session_id = ? AND date = ? AND process_key = ?",
+            ledger_session_id, date, LEAD_KEY, as: {Float64, Float64})
+          next false if held == {cost_usd, total_cost_usd}
+          cnn.exec(
+            <<-SQL,
+              INSERT INTO ledger_session_daily_usages (
+                ledger_session_id, date, process_key,
+                baseline_cost_usd, current_cost_usd, cumulative_cost_usd
+              ) VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT (ledger_session_id, date, process_key) DO UPDATE SET
+                baseline_cost_usd = excluded.baseline_cost_usd,
+                current_cost_usd = excluded.current_cost_usd,
+                cumulative_cost_usd = excluded.cumulative_cost_usd,
+                updated_at = datetime('now')
+            SQL
+            ledger_session_id, date, LEAD_KEY, total_cost_usd, total_cost_usd, cost_usd,
+          )
+          true
+        end
+      end
+      changed == true
+    rescue
+      nil
+    end
+
     # Every Claude conversation id this ledger knows, with its session: the
     # backfill reads only these, never another machine's synced files.
     def self.session_identifier_map : Hash(String, Int64)

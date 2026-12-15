@@ -230,6 +230,43 @@ describe "daily usage process partitioning" do
     day_cost.should be_close(2.00, 0.001)
   end
 
+  it "a lead resumed in a terminal books only the new spend" do
+    lid = GalaxyLedger::Database.create_session("sess-partition-lead-resume")
+    GalaxyLedger::Database.set_lead_cost(lid, GalaxyLedger::LedgerTime.today_str, 12.0, 30.0)
+
+    # The terminal restores the conversation's $30.00 and adds $1.50.
+    tick(lid, "lead-conv", 31.50, 400_000)
+
+    day_cost.should be_close(13.50, 0.001)
+  end
+
+  it "a lead resumed in a terminal on a later day anchors on the lead's last day" do
+    lid = GalaxyLedger::Database.create_session("sess-partition-lead-later")
+    GalaxyLedger::Database.set_lead_cost(lid, days_ago(1), 30.0, 30.0)
+
+    tick(lid, "lead-conv", 31.50, 400_000)
+
+    day_cost.should be_close(1.50, 0.001)
+  end
+
+  it "a terminal whose counter starts fresh books its own value" do
+    lid = GalaxyLedger::Database.create_session("sess-partition-lead-fresh")
+    GalaxyLedger::Database.set_lead_cost(lid, GalaxyLedger::LedgerTime.today_str, 12.0, 30.0)
+
+    tick(lid, "lead-conv", 0.40, 5_000)
+
+    day_cost.should be_close(12.40, 0.001)
+  end
+
+  it "a lead record never re-books its total when the lead runs again" do
+    lid = GalaxyLedger::Database.create_session("sess-partition-lead-again")
+    today = GalaxyLedger::LedgerTime.today_str
+    GalaxyLedger::Database.set_lead_cost(lid, today, 12.0, 30.0)
+    GalaxyLedger::Database.set_lead_cost(lid, today, 13.0, 31.0)
+
+    day_cost.should be_close(13.00, 0.001)
+  end
+
   it "keeps one-shot usage on its own partition" do
     lid = GalaxyLedger::Database.create_session("sess-partition-oneshot")
 

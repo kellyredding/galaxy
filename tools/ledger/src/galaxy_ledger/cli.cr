@@ -113,6 +113,8 @@ module GalaxyLedger
         handle_update_session_metrics_command(rest)
       when "read-usage"
         handle_read_usage_command(rest)
+      when "set-lead-cost"
+        handle_set_lead_cost_command(rest)
       when "publish"
         handle_publish_command(rest)
       when "doctor"
@@ -186,6 +188,7 @@ module GalaxyLedger
       Session Metrics:
         update-session-metrics  Update session metrics from stdin JSON
         read-usage              Count a transcript's new tokens (hooks)
+        set-lead-cost           Set an A+ lead conversation's cost for a day
 
       Event Publishing:
         publish                 Publish an event to Galaxy.app
@@ -2215,6 +2218,114 @@ module GalaxyLedger
         hooks start it detached.
 
         Silent, and exits 0 whatever was read. Exits 1 on a bad argument.
+      HELP
+    end
+
+    # set-lead-cost's exits, which A+ reads (1 is any bad argument).
+    EXIT_NO_SESSION   = 2
+    EXIT_WRITE_FAILED = 3
+
+    private def self.handle_set_lead_cost_command(args : Array(String))
+      if args.first? == "-h" || args.first? == "--help"
+        show_set_lead_cost_help
+        return
+      end
+
+      session_id : String? = nil
+      lsid_str : String? = nil
+      date : String? = nil
+      cost : Float64? = nil
+      total : Float64? = nil
+      i = 0
+      while i < args.size
+        value = args[i + 1]?
+        case args[i]
+        when "--session"           then session_id = value
+        when "--ledger-session-id" then lsid_str = value
+        when "--date"              then date = value
+        when "--cost"              then cost = value.try(&.to_f?)
+        when "--total"             then total = value.try(&.to_f?)
+        else                            set_lead_cost_usage("unknown option '#{args[i]}'")
+        end
+        i += 2
+      end
+
+      set_lead_cost_usage("--session or --ledger-session-id is required") unless session_id || lsid_str
+      day = date || set_lead_cost_usage("--date is required")
+      set_lead_cost_usage("--date must be YYYY-MM-DD") unless valid_day?(day)
+      day_cost = cost || set_lead_cost_usage("--cost must be a number")
+      to_date = total || set_lead_cost_usage("--total must be a number")
+      set_lead_cost_usage("--cost and --total can't be negative") if day_cost < 0 || to_date < 0
+      set_lead_cost_usage("--total can't be below --cost") if to_date < day_cost - 1e-9
+
+      ledger_session_id =
+        if s = lsid_str
+          s.to_i64?.try { |id| id if Database.get_session_by_id(id) }
+        elsif s = session_id
+          Database.resolve_session_identifier(s)
+        end
+      unless ledger_session_id
+        STDERR.puts "Error: no ledger session for '#{session_id || lsid_str}'"
+        exit(EXIT_NO_SESSION)
+      end
+
+      changed = Database.set_lead_cost(ledger_session_id, day, day_cost, to_date)
+      if changed.nil?
+        STDERR.puts "Error: couldn't write the ledger"
+        exit(EXIT_WRITE_FAILED)
+      end
+
+      puts({
+        "ledger_session_id" => ledger_session_id,
+        "session"           => session_id,
+        "date"              => day,
+        "cost_usd"          => day_cost,
+        "total_cost_usd"    => to_date,
+        "changed"           => changed,
+      }.to_json)
+    end
+
+    private def self.valid_day?(day : String) : Bool
+      return false unless day.matches?(/\A\d{4}-\d{2}-\d{2}\z/)
+      Time.parse(day, "%Y-%m-%d", Time::Location.local)
+      true
+    rescue Time::Format::Error | ArgumentError
+      false
+    end
+
+    private def self.set_lead_cost_usage(message : String) : NoReturn
+      STDERR.puts "Error: #{message}"
+      STDERR.puts "Run 'galaxy-ledger set-lead-cost --help' for usage"
+      exit(1)
+    end
+
+    private def self.show_set_lead_cost_help
+      puts <<-HELP
+      galaxy-ledger set-lead-cost - Set an A+ lead conversation's cost for a day
+
+      USAGE:
+        galaxy-ledger set-lead-cost --session CONVERSATION_ID --date YYYY-MM-DD --cost USD --total USD
+        galaxy-ledger set-lead-cost --ledger-session-id N --date YYYY-MM-DD --cost USD --total USD
+
+      ARGUMENTS:
+        --session ID            The lead's Claude conversation id
+        --ledger-session-id N   Or the ledger session itself
+        --date YYYY-MM-DD       The local day
+        --cost USD              That day's cost of the conversation's turns
+        --total USD             The conversation's cost from its first turn
+                                through the end of --date (at least --cost)
+
+      DESCRIPTION:
+        Sets the cost on the session's 'a-plus-lead' record for that day,
+        which Spend sums with every other cost. It sets and never adds, so
+        running it again gives the same record. Prints one JSON line; its
+        "changed" is false when the record already held these figures.
+
+      EXIT STATUS:
+        0   Set, or already held those figures
+        1   A bad or missing argument
+        2   No ledger session for that conversation
+        3   The ledger write failed
       HELP
     end
 
