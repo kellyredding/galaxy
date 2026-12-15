@@ -1737,6 +1737,7 @@ module GalaxyLedger
             j.object do
               j.field "total_cost_usd", summary.total_cost
               j.field "total_tokens", summary.total_tokens
+              j.field "context_growth_tokens", summary.context_growth_tokens
               j.field "active_days", summary.active_days
               j.field "total_days", total_days
               j.field "active_sessions", summary.active_sessions
@@ -1750,6 +1751,7 @@ module GalaxyLedger
                   j.field "date", d.date
                   j.field "cost_usd", d.cost
                   j.field "tokens", d.tokens
+                  j.field "context_growth_tokens", d.context_growth_tokens
                 end
               end
             end

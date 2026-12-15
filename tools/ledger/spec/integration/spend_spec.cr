@@ -29,6 +29,19 @@ def seed_daily_usage(
   end
 end
 
+# A session's 'transcripts' record for a day: every token its requests used.
+def seed_transcript_usage(ledger_session_id : Int64, date : String, input : Int64, output : Int64, cache_write : Int64, cache_read : Int64)
+  GalaxyLedger::Database.add_transcript_usage(
+    ledger_session_id,
+    {date => GalaxyLedger::TranscriptUsage::Counts.new(input, output, cache_write, cache_read)},
+  )
+end
+
+# The output's lines with every figure taken out, to compare their shapes.
+private def line_shapes(output : String) : Array(String)
+  output.lines.map(&.gsub(/[\d.,]+[kMB]? tok/, "N tok").gsub(/[\d.,]+/, "N"))
+end
+
 describe "CLI Integration - spend" do
   describe "spend --help" do
     it "shows help text" do
@@ -183,6 +196,76 @@ describe "CLI Integration - spend" do
       result[:output].should contain("$0.25")
       result[:output].should contain("5.0k tok")
       result[:status].should eq(0)
+    end
+  end
+
+  describe "spend token totals" do
+    it "prints the transcript tokens as Total Tokens and on the day line, in the same format" do
+      lid = GalaxyLedger::Database.create_session("sess-spend-transcripts")
+      seed_daily_usage(lid, "2025-03-02", 5.00, 100000_i64)
+      seed_transcript_usage(lid, "2025-03-02", 40_232, 12_035_787, 68_966_747, 3_927_295_662)
+      GalaxyLedger::Database.set_transcript_floor("2025-03-02")
+
+      output = run_binary(["spend", "2025-03-02..2025-03-02"])[:output]
+
+      output.should contain("Total Tokens:     4,008,338,428")
+      output.should contain("Total Cost:       $5.00")
+      output.should contain("4.0B tok")
+      output.lines.any?(&.matches?(/^\s+\w{3} \w{3} \d{2}\s+[█░]+\s+\$[\d,]+\.\d+/)).should be_true
+      output.should_not match(/re-read|new work|input|output|cache/i)
+    end
+
+    it "prints a day before the floor with its old figure and no mark" do
+      lid = GalaxyLedger::Database.create_session("sess-spend-before-floor")
+      seed_daily_usage(lid, "2025-03-01", 5.00, 100000_i64, oneshot_tokens: 10000_i64)
+      seed_transcript_usage(lid, "2025-03-01", 1, 2, 3, 4)
+      GalaxyLedger::Database.set_transcript_floor("2025-03-02")
+
+      output = run_binary(["spend", "2025-03-01..2025-03-01"])[:output]
+
+      output.should contain("110.0k tok")
+      output.should contain("Total Tokens:     110,000")
+      output.should_not contain("‡")
+    end
+
+    it "keeps the same lines as before" do
+      lid = GalaxyLedger::Database.create_session("sess-spend-same-lines")
+      seed_daily_usage(lid, "2025-03-02", 5.00, 100000_i64)
+      seed_daily_usage(lid, "2025-03-03", 2.00, 50000_i64)
+      before = run_binary(["spend", "2025-03-01..2025-03-03"])[:output]
+
+      seed_transcript_usage(lid, "2025-03-02", 40_232, 12_035_787, 68_966_747, 3_927_295_662)
+      seed_transcript_usage(lid, "2025-03-03", 10, 20, 30, 40)
+      GalaxyLedger::Database.set_transcript_floor("2025-03-02")
+      after = run_binary(["spend", "2025-03-01..2025-03-03"])[:output]
+
+      after.should_not eq(before)
+      line_shapes(after).should eq(line_shapes(before))
+    end
+
+    it "gives --json's total_tokens the new figure and context_growth_tokens the old" do
+      lid = GalaxyLedger::Database.create_session("sess-spend-transcripts-json")
+      seed_daily_usage(lid, "2025-03-02", 5.00, 100000_i64)
+      seed_transcript_usage(lid, "2025-03-02", 10, 20, 30, 40)
+      GalaxyLedger::Database.set_transcript_floor("2025-03-02")
+
+      json = JSON.parse(run_binary(["spend", "2025-03-02..2025-03-02", "--json"])[:output])
+
+      json["summary"]["total_tokens"].as_i64.should eq(100)
+      json["summary"]["context_growth_tokens"].as_i64.should eq(100000)
+      json["daily"][0]["tokens"].as_i64.should eq(100)
+      json["daily"][0]["context_growth_tokens"].as_i64.should eq(100000)
+    end
+
+    it "puts a lead's cost in Total Cost and on the day line" do
+      lid = GalaxyLedger::Database.create_session("sess-spend-lead")
+      seed_daily_usage(lid, "2025-03-02", 5.00, 100000_i64)
+      GalaxyLedger::Database.set_lead_cost(lid, "2025-03-02", 2.25, 2.25)
+
+      output = run_binary(["spend", "2025-03-02..2025-03-02"])[:output]
+
+      output.should contain("Total Cost:       $7.25")
+      output.lines.any?(&.matches?(/^\s+\w{3} \w{3} \d{2}\s+[█░]+\s+\$7\.25/)).should be_true
     end
   end
 

@@ -776,6 +776,9 @@ describe GalaxyLedger::Database do
   # ============================================================
 
   describe "daily usage recording" do
+    # These read today's context-growth figure, which a floor of today hides.
+    before_each { GalaxyLedger::Database.open { |db| db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'") } }
+
     it "creates a daily usage record on first metrics update" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-daily-1")
 
@@ -1185,6 +1188,47 @@ describe GalaxyLedger::Database do
     end
   end
 
+  describe "spend token figures around the transcripts floor" do
+    seed = ->(date : String) {
+      lid = GalaxyLedger::Database.create_session("sess-floor-#{date}")
+      GalaxyLedger::Database.open do |db|
+        db.exec(
+          "INSERT INTO ledger_session_daily_usages (ledger_session_id, date, process_key, cumulative_cost_usd, cumulative_tokens) VALUES (?, ?, 'conv-a', 1.0, 1000)",
+          lid, date,
+        )
+      end
+      GalaxyLedger::Database.add_transcript_usage(lid, {date => GalaxyLedger::TranscriptUsage::Counts.new(10, 20, 30, 40)})
+    }
+
+    it "counts the four transcript columns from the floor on" do
+      seed.call("2025-03-02")
+      GalaxyLedger::Database.set_transcript_floor("2025-03-02")
+
+      summary = GalaxyLedger::Database.spend_summary("2025-03-02", "2025-03-02")
+      summary.total_tokens.should eq(100)
+      summary.context_growth_tokens.should eq(1000)
+      day = GalaxyLedger::Database.spend_daily("2025-03-02", "2025-03-02")[0]
+      day.tokens.should eq(100)
+      day.context_growth_tokens.should eq(1000)
+    end
+
+    it "keeps the old figure before the floor" do
+      seed.call("2025-03-01")
+      GalaxyLedger::Database.set_transcript_floor("2025-03-02")
+
+      GalaxyLedger::Database.spend_summary("2025-03-01", "2025-03-01").total_tokens.should eq(1000)
+      GalaxyLedger::Database.spend_daily("2025-03-01", "2025-03-01")[0].tokens.should eq(1000)
+    end
+
+    it "keeps the old figure everywhere with no floor set" do
+      seed.call("2025-03-02")
+      GalaxyLedger::Database.open { |db| db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'") }
+
+      GalaxyLedger::Database.spend_summary("2025-03-02", "2025-03-02").total_tokens.should eq(1000)
+      GalaxyLedger::Database.spend_daily("2025-03-02", "2025-03-02")[0].tokens.should eq(1000)
+    end
+  end
+
   describe ".spend_daily" do
     it "groups by date and sums across sessions" do
       lid1 = GalaxyLedger::Database.create_session("sess-daily-grp-1")
@@ -1214,6 +1258,8 @@ describe GalaxyLedger::Database do
   # ============================================================
 
   describe "one-shot usage rows" do
+    before_each { GalaxyLedger::Database.open { |db| db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'") } }
+
     it "oneshot columns are independent of status line columns" do
       lid = GalaxyLedger::Database.create_session("sess-oneshot-indep")
 

@@ -166,6 +166,10 @@ describe GalaxyLedger::Chart do
   end
 
   describe ".format_tokens" do
+    it "formats billions" do
+      GalaxyLedger::Chart.format_tokens(4_008_338_428_i64).should eq("4.0B tok")
+    end
+
     it "formats small counts" do
       GalaxyLedger::Chart.format_tokens(500_i64).should eq("500 tok")
     end

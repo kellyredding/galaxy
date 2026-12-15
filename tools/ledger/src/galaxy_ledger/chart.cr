@@ -95,9 +95,11 @@ module GalaxyLedger
       end
     end
 
-    # Format a token count in compact notation (156.8k, 6.4M)
+    # Format a token count in compact notation (156.8k, 6.4M, 4.0B)
     def self.format_tokens(tokens : Int64) : String
-      if tokens >= 1_000_000
+      if tokens >= 1_000_000_000
+        "#{"%.1f" % (tokens / 1_000_000_000.0)}B tok"
+      elsif tokens >= 1_000_000
         "#{"%.1f" % (tokens / 1_000_000.0)}M tok"
       elsif tokens >= 1_000
         "#{"%.1f" % (tokens / 1_000.0)}k tok"

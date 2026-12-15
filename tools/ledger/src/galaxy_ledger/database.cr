@@ -816,8 +816,9 @@ module GalaxyLedger
       getter total_tokens : Int64
       getter active_days : Int32
       getter active_sessions : Int32
+      getter context_growth_tokens : Int64
 
-      def initialize(@total_cost, @total_tokens, @active_days, @active_sessions)
+      def initialize(@total_cost, @total_tokens, @active_days, @active_sessions, @context_growth_tokens = 0_i64)
       end
     end
 
@@ -826,39 +827,53 @@ module GalaxyLedger
       getter date : String
       getter cost : Float64
       getter tokens : Int64
+      getter context_growth_tokens : Int64
 
-      def initialize(@date, @cost, @tokens)
+      def initialize(@date, @cost, @tokens, @context_growth_tokens = 0_i64)
       end
     end
+
+    # The token figure Spend prints, per record: every token the transcripts
+    # counted on days from the floor on; before it, the old figure (context
+    # growth plus the old one-shots). A status line's record holds 0 in the
+    # four columns and a 'transcripts' record 0 in the old ones, so a day's
+    # sum is exactly one or the other. Takes the floor as its one parameter.
+    SPEND_TOKENS_SQL = <<-SQL
+      CASE WHEN date >= ?
+        THEN input_tokens + output_tokens + cache_write_tokens + cache_read_tokens
+        ELSE cumulative_tokens + oneshot_tokens
+      END
+    SQL
+
+    # No floor set: every day keeps the old figure.
+    NO_FLOOR = "9999-12-31"
 
     # Returns summary stats for a date range
     def self.spend_summary(from_date : String, to_date : String) : SpendSummary
       begin
+        floor = transcript_floor || NO_FLOOR
         open do |db|
-          total_cost = 0.0
-          total_tokens = 0_i64
-          active_days = 0
-          active_sessions = 0
+          summary = SpendSummary.new(0.0, 0_i64, 0, 0)
 
           db.query_one?(
             <<-SQL,
               SELECT
                 COALESCE(SUM(cumulative_cost_usd + oneshot_cost_usd), 0.0) as total_cost,
-                COALESCE(SUM(cumulative_tokens + oneshot_tokens), 0) as total_tokens,
+                COALESCE(SUM(#{SPEND_TOKENS_SQL}), 0) as total_tokens,
                 COUNT(DISTINCT date) as active_days,
-                COUNT(DISTINCT ledger_session_id) as active_sessions
+                COUNT(DISTINCT ledger_session_id) as active_sessions,
+                COALESCE(SUM(cumulative_tokens + oneshot_tokens), 0) as context_growth_tokens
               FROM ledger_session_daily_usages
               WHERE date >= ? AND date <= ?
             SQL
-            from_date, to_date,
+            floor, from_date, to_date,
           ) do |rs|
-            total_cost = rs.read(Float64)
-            total_tokens = rs.read(Int64)
-            active_days = rs.read(Int64).to_i
-            active_sessions = rs.read(Int64).to_i
+            summary = SpendSummary.new(
+              rs.read(Float64), rs.read(Int64), rs.read(Int64).to_i, rs.read(Int64).to_i, rs.read(Int64),
+            )
           end
 
-          SpendSummary.new(total_cost, total_tokens, active_days, active_sessions)
+          summary
         end
       rescue
         SpendSummary.new(0.0, 0_i64, 0, 0)
@@ -869,24 +884,27 @@ module GalaxyLedger
     def self.spend_daily(from_date : String, to_date : String) : Array(SpendDay)
       days = [] of SpendDay
       begin
+        floor = transcript_floor || NO_FLOOR
         open do |db|
           db.query(
             <<-SQL,
               SELECT
                 date,
                 SUM(cumulative_cost_usd + oneshot_cost_usd) as daily_cost,
-                SUM(cumulative_tokens + oneshot_tokens) as daily_tokens
+                SUM(#{SPEND_TOKENS_SQL}) as daily_tokens,
+                SUM(cumulative_tokens + oneshot_tokens) as daily_context_growth
               FROM ledger_session_daily_usages
               WHERE date >= ? AND date <= ?
               GROUP BY date ORDER BY date
             SQL
-            from_date, to_date,
+            floor, from_date, to_date,
           ) do |rs|
             rs.each do
               days << SpendDay.new(
                 date: rs.read(String),
                 cost: rs.read(Float64),
                 tokens: rs.read(Int64),
+                context_growth_tokens: rs.read(Int64),
               )
             end
           end
