@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
 #
-# test-release: runs bin/release --dry-run in a scratch repository whose make
-# check, make app-check and bin/package are stand-ins, with stand-ins for gh and
-# op first on PATH. Checks that the two checks run side by side, and that a
-# failed check, or one that changes the tree, stops the release, naming it,
-# before anything is packaged. Everything lives in one temp folder, removed on
-# exit. Run by make check.
+# test-release: runs bin/release --dry-run, Galaxy's hooks over ReleaseKit's
+# vendored release-core.sh, in a scratch repository whose make check, make
+# app-check and bin/package are stand-ins, with stand-ins for gh, op and a-plus
+# first on PATH. Checks that the two checks run side by side, and that a failed
+# check, or one that changes the tree, stops the release, naming it, before
+# anything is packaged; that a release off main, or with galaxy --version's
+# source apart from VERSION, is refused; and that an agent releases only on
+# Kelly's word relayed by a project's lead, which must name Galaxy.
+#
+# HOME is a sandbox holding a real login keychain file, and the test fails if
+# this machine's keychain search list changed while it ran. a-plus serves the
+# leads and chats a relayed release reads from fixtures and fails anything else.
+# Everything lives in one temp folder, removed on exit. Run by make check.
+# shellcheck disable=SC2016 # variables quoted for the stand-ins and eval, expanded as they run
 
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tmp="$(mktemp -d)"
-tr_cleanup() { rm -rf "${tmp:?}"; }
-trap tr_cleanup EXIT
-unset MAKEFLAGS MFLAGS MAKELEVEL
+# shellcheck source-path=SCRIPTDIR source=lib/signing-sandbox.sh
+. "$root/scripts/lib/signing-sandbox.sh"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-release.XXXXXX")"
+trap 'rm -rf "${tmp:?}"; gx_exit_guard' EXIT
+gx_sandbox_home "$tmp/sandbox-home"
+unset MAKEFLAGS MFLAGS MAKELEVEL GALAXY_SIGNING_ROUTE_LIB A_PLUS_LEAD_PROJECT CLAUDECODE
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=release-test GIT_AUTHOR_EMAIL=release-test@example.com \
@@ -24,10 +34,13 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 # --- The scratch repository, on main and pushed --------------------------------
 
 r="$tmp/r"
-mkdir -p "$r/bin/lib" "$r/release-notes"
+mkdir -p "$r/bin/lib" "$r/release-notes" "$r/tools/galaxy" "$r/vendor"
 cp "$root/bin/release" "$r/bin/"
-cp "$root/bin/lib/universal.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
+cp "$root/bin/lib/app.sh" "$root/bin/lib/universal.sh" "$root/bin/lib/signing-env.sh" "$root/bin/lib/relay.sh" "$r/bin/lib/"
+cp -R "$root/vendor/ReleaseKit" "$r/vendor/ReleaseKit"
+cp "$root/releasekit.conf" "$r/"
 echo 1.2.3 >"$r/VERSION"
+printf 'name: galaxy\nversion: "1.2.3"\n' >"$r/tools/galaxy/shard.yml"
 echo "- a change" >"$r/release-notes/v1.2.3.md"
 cat >"$r/Makefile" <<'EOF'
 .PHONY: check app-check
@@ -36,8 +49,10 @@ check:
 app-check:
 	@"$(TR_STUB)" app-check
 EOF
-# shellcheck disable=SC2016 # the stand-in's own $TR_DIR
-printf '#!/bin/sh\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
+# bin/package: its preflight passes; packaging records itself and exits 3,
+# which the release passes on.
+# shellcheck disable=SC2016 # the stand-in's own $1 and $TR_DIR
+printf '#!/bin/sh\nif [ "$1" = --preflight ]; then echo preflight >>"$TR_DIR/calls"; exit 0; fi\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
 chmod +x "$r/bin/package"
 git init --quiet -b main "$r"
 git -C "$r" add -A
@@ -69,12 +84,39 @@ exit 0
 EOF
 chmod +x "$tmp/stub"
 
-mkdir -p "$tmp/bin"
+mkdir -p "$tmp/bin" "$tmp/relay"
 # shellcheck disable=SC2016 # the stand-in's own $1 and $2
 printf '#!/bin/sh\n[ "$1 $2" = "auth status" ] && exit 0\n[ "$1 $2" = "release view" ] && { echo "release not found" >&2; exit 1; }\necho "gh $*" >>"$TR_DIR/calls"; exit 1\n' >"$tmp/bin/gh"
 # shellcheck disable=SC2016 # the stand-in's own $*
 printf '#!/bin/sh\necho "op $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/op"
-chmod +x "$tmp/bin/gh" "$tmp/bin/op"
+# The read-only views a relayed release uses, served from TR_RELAY; anything
+# else is recorded as a write, and fails.
+cat >"$tmp/bin/a-plus" <<'EOF'
+#!/bin/sh
+[ "$*" = "leads status --json" ] && exec cat "$TR_RELAY/leads.json"
+if [ "$1 $2 $4 $5 $6" = "leads chat --json --limit 1000" ]; then
+  [ -f "$TR_RELAY/chat-$3.json" ] || { echo "Error: no project matches '$3'" >&2; exit 1; }
+  exec cat "$TR_RELAY/chat-$3.json"
+fi
+echo "a-plus $*" >>"$TR_DIR/calls"
+exit 1
+EOF
+chmod +x "$tmp/bin/gh" "$tmp/bin/op" "$tmp/bin/a-plus"
+
+# Galaxy's lead, and Kelly's messages in its chat, each id ending in its short id.
+cat >"$tmp/relay/leads.json" <<'EOF'
+[{"project": {"slug": "galaxy"}, "persona": "galaxy-lead"}]
+EOF
+tr_msg() { # short minutes text
+  jq -n --arg short "$1" --arg at "$(date -u -r "$(($(date +%s) - $2 * 60))" +%Y-%m-%dT%H:%M:%S.123Z)" --arg text "$3" \
+    '{id: ("01a26cbc-0000-7000-8000-0000" + $short), short: $short, kind: "message", author: "operator",
+      state: "complete", parts: [{kind: "text", text: $text}], created_at: $at, updated_at: $at}'
+}
+{
+  tr_msg aaaa0001 1 "go"
+  tr_msg bbbb0001 1 "Notes look good: release Galaxy."
+  tr_msg cccc0001 1 "release galaxy-tools"
+} | jq -s '{project: "galaxy", more: false, messages: .}' >"$tmp/relay/chat-galaxy.json"
 
 # --- Running it --------------------------------------------------------------
 
@@ -92,9 +134,10 @@ tr_check() {
   fi
 }
 
-# Runs bin/release --dry-run with the stand-ins and the given variables
-# (TR_FAIL=..., TR_DIRTY=...), from a clean tree; its output goes to $tmp/out
-# and its exit status to $status.
+# Runs bin/release with the stand-ins, the given variables (TR_FAIL=...,
+# TR_DIRTY=..., CLAUDECODE=1) and the options in tr_args (--dry-run unless set
+# just before),
+# from a clean tree; its output goes to $tmp/out and its exit status to $status.
 status=0
 tr_release() {
   rm -rf "${tmp:?}/d" "${tmp:?}/t"
@@ -102,9 +145,11 @@ tr_release() {
   mkdir -p "$tmp/d" "$tmp/t"
   : >"$tmp/d/calls"
   status=0
-  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" \
-    "$r/bin/release" --dry-run >"$tmp/out" 2>&1 || status=$?
+  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" TR_RELAY="$tmp/relay" \
+    "$r/bin/release" ${tr_args[@]+"${tr_args[@]}"} >"$tmp/out" 2>&1 || status=$?
+  tr_args=(--dry-run)
 }
+tr_args=(--dry-run)
 
 # The last output names what it wanted, or is shown.
 tr_says() {
@@ -115,6 +160,7 @@ tr_says() {
 }
 tr_packaged() { grep -qx package "$tmp/d/calls"; }
 tr_not_packaged() { ! tr_packaged; }
+tr_nothing_ran() { [ ! -s "$tmp/d/calls" ]; }
 
 echo "release"
 
@@ -122,27 +168,77 @@ echo "release"
 tr_release TR_FAIL=
 tr_check "packages once both checks pass" tr_packaged
 tr_check "packages once both checks pass: exits with packaging's status" test "$status" = 3
-tr_check "packages once both checks pass: after both" \
-  test "$(grep -nx package "$tmp/d/calls" | cut -d: -f1)" = 3
+tr_check "packages once both checks pass: after the preflight and both checks" \
+  eval 'test "$(head -1 "$tmp/d/calls")" = preflight && test "$(grep -nx package "$tmp/d/calls" | cut -d: -f1)" = 4'
 tr_check "runs make check and make app-check side by side" test ! -e "$tmp/d/alone"
+tr_check "reports each check passed" eval 'tr_says "    make check passed" && tr_says "    make app-check passed"'
 tr_check "calls neither op nor gh to publish" test -z "$(grep -E '^(op|gh) ' "$tmp/d/calls" || true)"
 
 for tr_case in check app-check; do
   tr_release TR_FAIL="$tr_case"
   tr_check "stops when make $tr_case fails" test "$status" = 1
-  tr_check "stops when make $tr_case fails: names it" tr_says "failed: make $tr_case;"
+  tr_check "stops when make $tr_case fails: names it" tr_says "failed: make $tr_case."
   tr_check "stops when make $tr_case fails: shows its log" tr_says "$tr_case: the stand-in fails on purpose"
+  tr_check "stops when make $tr_case fails: says nothing was packaged" \
+    tr_says "bin/release: a check failed; nothing was packaged."
   tr_check "stops when make $tr_case fails: before packaging" tr_not_packaged
 done
 
 tr_release TR_FAIL="check app-check"
-tr_check "names both checks when both fail" tr_says "failed: make check, make app-check;"
+tr_check "names both checks when both fail" tr_says "failed: make check, make app-check."
 tr_check "names both checks when both fail: before packaging" tr_not_packaged
 
 tr_release TR_DIRTY=app-check
 tr_check "stops when a check changes the tree" test "$status" = 1
 tr_check "stops when a check changes the tree: names the file" tr_says "app-check-stray.txt"
 tr_check "stops when a check changes the tree: before packaging" tr_not_packaged
+
+# What galaxy --version prints must be VERSION's.
+printf 'name: galaxy\nversion: "9.9.9"\n' >"$r/tools/galaxy/shard.yml"
+git -C "$r" commit --quiet -am "test: version apart"
+tr_release
+tr_check "refuses galaxy --version's source apart from VERSION" \
+  eval 'test "$status" = 1 && tr_says "bin/release: tools/galaxy/shard.yml says 9.9.9 but VERSION says 1.2.3. Bump both." && tr_nothing_ran'
+git -C "$r" reset --quiet --hard HEAD~1
+
+git -C "$r" switch --quiet -c development
+tr_release
+tr_check "refuses a branch other than main, with Galaxy's advice" \
+  eval 'test "$status" = 1 && tr_says "bin/release: releases are made from main (currently on development)." && tr_says "Merge, then release." && tr_nothing_ran'
+git -C "$r" switch --quiet main
+
+# --- Kelly's word --------------------------------------------------------------
+
+tr_args=()
+tr_release CLAUDECODE=1
+tr_check "a bare agent run is refused" test "$status" = 1
+tr_check "a bare agent run is refused: says whose a release is" \
+  tr_says "bin/release: a release is Kelly's: no agent runs bin/release without his word. Run bin/release --dry-run, which needs none, and show him what it prints."
+tr_check "a bare agent run is refused: names the relayed form" \
+  tr_says "On his word to a project's lead, its worker runs it relayed: bin/release --relayed-by LEAD --message m-… --words"
+tr_check "a bare agent run is refused: then not approved" tr_says "bin/release: not approved; nothing was tagged or published."
+tr_check "a bare agent run is refused: before anything runs" tr_nothing_ran
+
+tr_release CLAUDECODE=1
+tr_check "an agent's dry run needs no word" eval 'test "$status" = 3 && tr_packaged'
+
+tr_args=(--dry-run --relayed-by galaxy-lead --message m-aaaa0001 --words go)
+tr_release CLAUDECODE=1
+tr_check "Kelly's \"go\" is refused: it doesn't name Galaxy" \
+  eval 'test "$status" = 1 && tr_says "bin/release: message m-aaaa0001 doesn'"'"'t name galaxy as a word of its own: a release goes only on Kelly'"'"'s word about galaxy, not another tool'"'"'s; ask him again."'
+tr_check "Kelly's \"go\" is refused: before anything runs" tr_nothing_ran
+
+tr_args=(--dry-run --relayed-by galaxy-lead --message m-cccc0001 --words "release galaxy-tools")
+tr_release CLAUDECODE=1
+tr_check "words naming galaxy only inside another word are refused" \
+  eval 'test "$status" = 1 && tr_says "message m-cccc0001 doesn'"'"'t name galaxy as a word of its own" && tr_nothing_ran'
+
+tr_args=(--dry-run --relayed-by galaxy-lead --message m-bbbb0001 --words "release Galaxy")
+tr_release CLAUDECODE=1
+tr_check "Kelly's \"release Galaxy\" is taken" \
+  tr_says "==> Relayed by galaxy-lead on Kelly's word in galaxy's chat (message m-bbbb0001,"
+tr_check "Kelly's \"release Galaxy\" is taken: the release goes on" eval 'test "$status" = 3 && tr_packaged'
+tr_check "nothing wrote to A+'s records" eval '! grep -q "^a-plus " "$tmp/d/calls"'
 
 echo "release: $passed passed, $failed failed"
 [ "$failed" = 0 ]
