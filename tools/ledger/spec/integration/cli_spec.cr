@@ -170,7 +170,7 @@ describe "CLI Integration" do
 
       output = JSON.parse(result[:output])
       context = output["hookSpecificOutput"]["additionalContext"].as_s
-      context.should contain("persistent context ledger")
+      context.should contain("The Galaxy Ledger saves this session's messages")
       context.should contain("galaxy:recall")
     end
   end

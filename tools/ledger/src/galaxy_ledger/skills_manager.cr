@@ -98,6 +98,7 @@ module GalaxyLedger
     ---
     name: spend
     description: Show token and cost usage over time
+    disable-model-invocation: true
     ---
 
     Show the user their Claude Code spending and usage data.
@@ -253,16 +254,11 @@ module GalaxyLedger
     ---
     name: galaxy:recall
     description: >-
-      Recall something from earlier in the current session —
-      prior decisions, user directions, what was said about a
-      topic, or context missing from your current conversation.
-      Searches the session's saved conversation by keyword, by
-      turn or by time. Invoke
-      proactively when the user asks "what did we decide about
-      X", "when did I tell you Y", "what did you find about Z",
-      or similar recall queries; also invoke when you realize
-      you need context from earlier in the session that isn't
-      in your current messages.
+      Search this session's saved conversation (by keyword,
+      turn or time) for earlier decisions, directions or
+      findings. Use when the user asks "what did we decide
+      about X" or "when did I tell you Y", or when you need
+      context missing from your current messages.
     ---
 
     Recall context from the current session. Galaxy saves every

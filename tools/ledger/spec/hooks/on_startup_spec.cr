@@ -70,14 +70,14 @@ describe "OnStartup additionalContext" do
     ctx.should contain("## Galaxy Ledger")
   end
 
-  it "includes persistent context ledger description" do
+  it "says in one line what the ledger saves" do
     test_session_id = "startup-ctx-desc-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
     result = run_binary(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("persistent context ledger")
+    ctx.should contain("The Galaxy Ledger saves this session's messages and file activity")
   end
 
   it "includes Ledger PID" do
@@ -101,19 +101,17 @@ describe "OnStartup additionalContext" do
     ctx.should_not contain("--session")
   end
 
-  it "describes what the ledger captures" do
+  it "leaves out the list of what the ledger captures" do
     test_session_id = "startup-ctx-what-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
     result = run_binary(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("Guidelines")
-    ctx.should contain("Implementation plans")
-    ctx.should contain("**Conversation**")
-    ctx.should contain("Session files")
-    ctx.should contain("captured automatically by hooks")
-    ctx.should contain("action needed for any of these")
+    ctx.should_not contain("persistent context ledger")
+    ctx.should_not contain("Implementation plans")
+    ctx.should_not contain("captured automatically by hooks")
+    ctx.should_not contain("action needed for any of these")
   end
 
   it "promises no decisions or learnings" do
@@ -124,17 +122,17 @@ describe "OnStartup additionalContext" do
     output.should_not contain("learning")
   end
 
-  it "includes tiered lookup directives" do
+  it "points at list-files and the recall skill, and no general lookups" do
     test_session_id = "startup-ctx-lookup-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
     result = run_binary(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("galaxy-ledger list-files")
-    ctx.should contain("git diff")
+    ctx.should contain("galaxy-ledger list-files --pid")
     ctx.should contain("galaxy:recall")
-    ctx.should contain("Normal exploration")
+    ctx.should_not contain("git diff")
+    ctx.should_not contain("Normal exploration")
   end
 
   it "includes working directory from Dir.current" do
@@ -181,7 +179,7 @@ describe "OnStartup additionalContext" do
     ctx.should contain("### Artifact Awareness")
     ctx.should contain("galaxy-artifacts save --pid")
     ctx.should contain("--source-path")
-    ctx.should contain("Do this automatically")
+    ctx.should contain("it silently:")
     ctx.should contain("Do not mention artifact capture")
   end
 

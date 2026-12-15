@@ -134,8 +134,8 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
       ctx = output["hookSpecificOutput"]["additionalContext"].as_s
       ctx.should contain("## Galaxy Ledger")
-      ctx.should contain("resumed session")
-      ctx.should contain("1 session files tracked")
+      ctx.should contain("galaxy-ledger list-files --pid")
+      msg.should contain("1 session file")
 
       # New hook_id should map to original session
       GalaxyLedger::Database.resolve_session_identifier(new_hook_id).should eq(original_ledger_id)

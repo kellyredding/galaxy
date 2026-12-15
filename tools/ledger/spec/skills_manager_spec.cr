@@ -209,9 +209,21 @@ describe GalaxyLedger::SkillsManager do
       content.should contain("galaxy-timeline conversation --pid PID")
       content.should_not contain("galaxy-ledger search")
     end
+
+    it "keeps its description short, with both trigger phrases" do
+      content = GalaxyLedger::SkillsManager::RECALL_SKILL
+      description = content.match(/^description: >-\n(.*?)\n---/m).not_nil![1].gsub(/\s*\n\s*/, " ")
+      description.size.should be < 300
+      description.should contain("what did we decide about X")
+      description.should contain("when did I tell you Y")
+    end
   end
 
   describe "spend skill" do
+    it "is only run by the user" do
+      GalaxyLedger::SkillsManager::SPEND_SKILL.should contain("disable-model-invocation: true")
+    end
+
     it "requires mandatory verbatim CLI output in a code block" do
       content = GalaxyLedger::SkillsManager::SPEND_SKILL
       content.should contain("MANDATORY")

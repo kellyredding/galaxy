@@ -97,7 +97,7 @@ describe "OnResume additionalContext" do
     ctx.should contain("**Ledger PID**:")
   end
 
-  it "includes ledger awareness description" do
+  it "says in one line what the ledger saves, without listing what it captures" do
     test_session_id = "resume-ctx-aware-#{Random.rand(10000)}"
     GalaxyLedger::Database.create_session(test_session_id)
 
@@ -106,11 +106,10 @@ describe "OnResume additionalContext" do
     result = run_binary(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("persistent context ledger")
-    ctx.should contain("Guidelines")
-    ctx.should contain("**Conversation**")
-    ctx.should contain("captured automatically by hooks")
-    ctx.should contain("action needed for any of these")
+    ctx.should contain("The Galaxy Ledger saves this session's messages and file activity")
+    ctx.should_not contain("persistent context ledger")
+    ctx.should_not contain("captured automatically by hooks")
+    ctx.should_not contain("action needed for any of these")
   end
 
   it "mentions no decisions or learnings" do
@@ -119,12 +118,11 @@ describe "OnResume additionalContext" do
     GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
 
     result = run_binary(["on-resume"], stdin: {"session_id" => test_session_id}.to_json)
-    result[:output].should contain("1 session files tracked")
     result[:output].downcase.should_not contain("decision")
     result[:output].downcase.should_not contain("learning")
   end
 
-  it "includes lookup directives with --pid" do
+  it "points at list-files with --pid and the recall skill, and no general lookups" do
     test_session_id = "resume-ctx-lookup-#{Random.rand(10000)}"
     GalaxyLedger::Database.create_session(test_session_id)
 
@@ -133,29 +131,34 @@ describe "OnResume additionalContext" do
     result = run_binary(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("galaxy-ledger list-files")
-    ctx.should contain("--pid")
+    ctx.should contain("galaxy-ledger list-files --pid")
     ctx.should contain("galaxy:recall")
-    ctx.should contain("Normal exploration")
+    ctx.should_not contain("git diff")
+    ctx.should_not contain("Normal exploration")
   end
 
-  it "includes resumed session note when data exists" do
+  it "leaves out the resumed session note and file counts, whatever the data" do
     test_session_id = "resume-ctx-note-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
     GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
+    GalaxyLedger::Database.upsert_session_file(
+      ledger_id, "/home/user/guidelines/ruby.md", :read,
+      file_type: "guideline",
+    )
 
     hook_input = {"session_id" => test_session_id}.to_json
 
     result = run_binary(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("resumed session")
-    ctx.should contain("conversation history is already")
-    ctx.should contain("1 session files tracked")
+    ctx.should_not contain("resumed session")
+    ctx.should_not contain("conversation history is already")
+    ctx.should_not contain("session files tracked")
+    ctx.should_not contain("1 guideline")
   end
 
-  it "includes condensed counts for accumulated data" do
+  it "keeps the counts in the system message" do
     test_session_id = "resume-ctx-counts-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
@@ -171,9 +174,9 @@ describe "OnResume additionalContext" do
 
     result = run_binary(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
-    ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("1 guideline")
-    ctx.should contain("2 session files tracked")
+    msg = output["systemMessage"].as_s
+    msg.should contain("1 guideline")
+    msg.should contain("2 session files")
   end
 end
 
@@ -235,7 +238,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
     ctx.should contain("**Git branch**: `main`")
   end
 
-  it "includes CWD restore directive when cwd is present" do
+  it "leaves out a cd directive when cwd is present" do
     test_session_id = "resume-cwd-directive-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
     GalaxyLedger::Database.update_session(
@@ -248,20 +251,9 @@ describe "OnResume cwd and git_branch in additionalContext" do
     result = run_binary(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("**REQUIRED**")
-    ctx.should contain("`cd`")
-  end
-
-  it "omits CWD restore directive when cwd is nil" do
-    test_session_id = "resume-no-directive-#{Random.rand(10000)}"
-    GalaxyLedger::Database.create_session(test_session_id)
-
-    hook_input = {"session_id" => test_session_id}.to_json
-
-    result = run_binary(["on-resume"], stdin: hook_input)
-    output = JSON.parse(result[:output])
-    ctx = output["hookSpecificOutput"]["additionalContext"].as_s
+    ctx.should contain("**Working directory**: `~/projects/my-app`")
     ctx.should_not contain("**REQUIRED**")
+    ctx.should_not contain("`cd`")
   end
 
   it "prefers last_stop_cwd over cwd column via best_cwd" do
@@ -314,10 +306,8 @@ describe "OnResume resolves to original session via env var" do
     # New hook_id should map to the original session
     GalaxyLedger::Database.resolve_session_identifier(new_hook_id).should eq(original_ledger_id)
 
-    # Context should mention the data
     output = JSON.parse(result[:output])
-    ctx = output["hookSpecificOutput"]["additionalContext"].as_s
-    ctx.should contain("1 session files tracked")
+    output["systemMessage"].as_s.should contain("1 session file")
   end
 end
 

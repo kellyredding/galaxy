@@ -26,24 +26,15 @@ module GalaxyLedger
         STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
       end
 
-      # What the ledger captures, as an agent is told at the start of a session.
-      def captured : Array(String)
+      # What an agent is told at the start of a session about recalling
+      # earlier content.
+      def recall_lines(claude_pid : Int64) : Array(String)
         [
-          "- **Conversation**: Every message and reply, turn by turn",
-          "- **Guidelines**: Guideline files tracked by file type when read",
-          "- **Implementation plans**: Plan files tracked by file type when read",
-          "- **Session files**: Every file read, edited, written, or searched",
-        ]
-      end
-
-      # Where an agent looks for something from earlier in its session.
-      def lookups(claude_pid : Int64) : Array(String)
-        [
-          "1. **List session files**: `galaxy-ledger list-files --pid #{claude_pid}`",
-          "2. **Check code state**: `git diff` and `git log --oneline -20`",
-          "3. **Session recall**: invoke the `galaxy:recall` skill to search",
-          "   what was said: keywords, whole turns, time windows",
-          "4. **Normal exploration**: Grep, Glob, Read as usual",
+          "The Galaxy Ledger saves this session's messages and file activity",
+          "across context resets. To recall earlier content:",
+          "",
+          "- Files touched: `galaxy-ledger list-files --pid #{claude_pid}`",
+          "- What was said: invoke the `galaxy:recall` skill",
         ]
       end
 

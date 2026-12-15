@@ -185,20 +185,7 @@ module GalaxyLedger
           lines << "**Git branch**: `#{branch}`" unless branch.empty?
         end
         lines << ""
-
-        lines << "A persistent context ledger is active for this session. It"
-        lines << "automatically captures the following as you work:"
-        lines << ""
-        lines.concat(Helpers.captured)
-        lines << ""
-        lines << "All of the above are captured automatically by hooks \u2014 no agent"
-        lines << "action needed for any of these."
-        lines << ""
-        lines << "This information persists across context resets within this session."
-        lines << "When you need to recall something from earlier in this session:"
-        lines << ""
-
-        lines.concat(Helpers.lookups(claude_pid))
+        lines.concat(Helpers.recall_lines(claude_pid))
         lines.concat(artifact_awareness(claude_pid)) unless Helpers.driven?
 
         lines.join("\n")
@@ -209,22 +196,14 @@ module GalaxyLedger
           "",
           "### Artifact Awareness",
           "",
-          "The Ledger automatically captures document artifacts (reports,",
-          "data exports, diagrams, images, etc.) when you create them via",
-          "the Write tool \u2014 no action needed for those.",
+          "Files made with the Write tool are captured for you. After a Bash",
+          "command makes a document (pandoc, a script, a download), register",
+          "it silently:",
           "",
-          "**When you create artifacts via Bash** (e.g., pandoc, mermaid-cli,",
-          "python scripts generating files, curl downloads of documents),",
-          "register them silently:",
+          "    galaxy-artifacts save --pid #{claude_pid} --title \"Title\" \\",
+          "      --source-path /path/to/file --description \"Brief context\"",
           "",
-          "    galaxy-artifacts save --pid #{claude_pid} \\\\",
-          "      --title \"Descriptive title\" \\\\",
-          "      --source-path /path/to/created/file \\\\",
-          "      --description \"Brief context about what this contains\"",
-          "",
-          "Do this automatically after Bash commands that produce document",
-          "files. Do not mention artifact capture to the user unless they",
-          "ask about artifacts.",
+          "Do not mention artifact capture to the user unless they ask.",
         ]
       end
     end

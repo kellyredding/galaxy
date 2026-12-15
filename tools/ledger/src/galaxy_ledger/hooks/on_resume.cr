@@ -18,8 +18,7 @@ module GalaxyLedger
     #
     # Unlike clear/compact, the agent already has conversation history
     # restored by Claude Code on resume. So we inject awareness context
-    # (how to query the ledger) plus a brief summary of what the ledger
-    # has accumulated, rather than the full handoff markdown.
+    # (how to query the ledger) rather than the full handoff markdown.
     class OnResume
       @stdin_session_identifier : String?
 
@@ -102,10 +101,8 @@ module GalaxyLedger
           files: files,
         )
 
-        # Build awareness context with a brief summary of tracked files
         context = build_resume_context(
           claude_pid: claude_pid,
-          files: files,
           cwd: Helpers.best_cwd(session_record),
           git_branch: session_record.try(&.git_branch),
         )
@@ -278,7 +275,6 @@ module GalaxyLedger
 
       private def build_resume_context(
         claude_pid : Int64,
-        files : Array(Database::SessionFile),
         cwd : String? = nil,
         git_branch : String? = nil,
       ) : String
@@ -295,49 +291,8 @@ module GalaxyLedger
           lines << "**Git branch**: `#{branch}`" unless branch.empty?
         end
 
-        # CWD restore directive — tells Claude to cd on resume
-        if cwd_val = cwd
-          unless cwd_val.empty?
-            lines << ""
-            lines << "**REQUIRED**: If your current working directory"
-            lines << "differs from the Working directory above, `cd`"
-            lines << "to it before responding to the user."
-          end
-        end
-
         lines << ""
-        lines << "A persistent context ledger is active for this session. It"
-        lines << "automatically captures the following as you work:"
-        lines << ""
-        lines.concat(Helpers.captured)
-        lines << ""
-        lines << "All of the above are captured automatically by hooks \u2014 no agent"
-        lines << "action needed for any of these."
-        lines << ""
-
-        # Brief summary (not the full handoff — Claude Code already
-        # restores the conversation history on resume)
-        if files.size > 0
-          lines << "This is a **resumed session**. The conversation history is already"
-          lines << "restored by Claude Code. The ledger has additional accumulated"
-          lines << "context from this session:"
-          lines << ""
-
-          counts = [] of String
-          g = files.count { |f| f.file_type == "guideline" }
-          counts << "#{g} guideline#{g == 1 ? "" : "s"}" if g > 0
-          p = files.count { |f| f.file_type == "implementation_plan" }
-          counts << "#{p} plan#{p == 1 ? "" : "s"}" if p > 0
-          f = files.size
-          counts << "#{f} session files tracked" if f > 0
-
-          lines << "- #{counts.join(", ")}" if counts.any?
-          lines << ""
-        end
-
-        lines << "When you need to recall something from this session:"
-        lines << ""
-        lines.concat(Helpers.lookups(claude_pid))
+        lines.concat(Helpers.recall_lines(claude_pid))
 
         lines.join("\n")
       end
