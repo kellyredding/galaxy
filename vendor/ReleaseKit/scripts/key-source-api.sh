@@ -25,8 +25,9 @@ RK_KEY_SOURCE_API_WAIT=(
 RK_KEY_SOURCE_API_SETTINGS=(RK_SIGNING_WAIT RK_SIGNING_TRIES RK_SIGNING_PAUSE)
 
 # The functions it defines, which ReleaseKit calls: the first three required,
-# the last optional. A changed one is a new name, which the loader requires.
-RK_KEY_SOURCE_API_SLOTS=(rk_key_source rk_key_done rk_key_source_possible rk_key_source_way)
+# the last two optional (rk_key_source_help came in 0.6.0). A changed one is a
+# new name, which the loader requires.
+RK_KEY_SOURCE_API_SLOTS=(rk_key_source rk_key_done rk_key_source_possible rk_key_source_way rk_key_source_help)
 
 # What its slots and its top level set: rk_key_source's answer (RK_KEY_VIA,
 # local or remote, and RK_KEY_PASSWORD for remote), and the file's two

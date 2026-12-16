@@ -62,9 +62,11 @@ esac
 
 rksi_die() { printf 'bin/signing-identity: %s\n' "$*" >&2; exit 1; }
 
+# The app's root first: signing-env.sh reads the certificate from its
+# install.app.sh when the app's settings pin nothing.
+RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rksi_dir/signing-env.sh"
-RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # The pin, for an enrolment line or a test, from the app's settings alone.
 if [[ "$1" == pin ]]; then
   rk_require_pin bin/signing-identity

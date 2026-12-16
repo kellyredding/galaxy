@@ -17,6 +17,8 @@ RK_LAUNCH_SERVICES=true
 RK_PRIVACY_GRANTS="full-disk-access"
 RK_CERTIFICATE="certificates/galaxy-release.der"
 RK_IDENTITY="Galaxy Release Signing"
+# The tools read their root from GALAXY_DIR, which the specs point at a sandbox.
+RK_ROOT_VAR="GALAXY_DIR"
 
 # The tools that keep skills and hooks of their own under ~/.claude.
 # shellcheck disable=SC2329 # ReleaseKit's hook, called by install-core.sh

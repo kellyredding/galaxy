@@ -14,10 +14,21 @@
 # The app's own releasekit.conf, when it has one, holds its choices
 # (settings.sh lists them). settings prints each, its value or its default.
 #
+# paths prints, one a line, every path of ReleaseKit's tree this release
+# vendors: bin/vendor takes these, and check fails on a copy missing one, so a
+# copy written by another release's bin/vendor is caught by this one's check.
+#
 # Usage: vendor-check.sh check|assemble|settings APP
+#        vendor-check.sh paths
 set -euo pipefail
 
-rkv_usage() { echo "usage: vendor-check.sh check|assemble|settings APP" >&2; exit 2; }
+rkv_paths() {
+  printf '%s\n' scripts test/installer test/forwarder bin/side-by-side bin/keychain-list-guard \
+    bin/install-test releasekit.mk Package.swift Sources
+}
+if [[ $# -eq 1 && "$1" == paths ]]; then rkv_paths; exit 0; fi
+
+rkv_usage() { echo "usage: vendor-check.sh check|assemble|settings APP, or paths" >&2; exit 2; }
 [[ $# -eq 2 ]] || rkv_usage
 rkv_mode="$1"
 rkv_app="$2"
@@ -102,6 +113,12 @@ case "$rkv_mode" in
         rkv_failures+=("vendor/ReleaseKit/$rkv_file differs from ReleaseKit ${rkv_tag:-?}'s")
       fi
     done < "$rkv_sums"
+    # Every path this release vendors, whatever bin/vendor wrote the copy: one
+    # from a checkout at another tag took that release's paths.
+    while IFS= read -r rkv_path; do
+      [[ -e "$rkv_vendor/$rkv_path" ]] \
+        || rkv_failures+=("vendor/ReleaseKit/$rkv_path is missing, though ReleaseKit ${rkv_tag:-?} vendors it: this copy was vendored from a checkout at another tag; vendor again from a checkout at ${rkv_tag:-the tag}")
+    done < <(rkv_paths)
     (cd "$rkv_vendor" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||') > "$rkv_found"
     while IFS= read -r rkv_file; do
       rkv_failures+=("vendor/ReleaseKit/$rkv_file is not ReleaseKit ${rkv_tag:-?}'s")

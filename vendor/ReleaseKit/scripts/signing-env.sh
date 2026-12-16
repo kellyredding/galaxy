@@ -12,7 +12,9 @@
 #   RK_RELEASE_SHA1            the identity's certificate SHA-1, upper case
 #                              without colons; empty until the identity exists
 #   RK_CERTIFICATE             in its place, the certificate itself, a DER file
-#                              under the app's root, whose SHA-1 is the pin
+#                              under the app's root, whose SHA-1 is the pin;
+#                              with an assembled installer, read from
+#                              install.app.sh, where it is set once
 #   RK_IDENTITY                the identity's common name
 #
 # and, optionally:
@@ -62,13 +64,20 @@
 #       it itself when its own fetch gives up.
 
 RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
+# shellcheck source=SCRIPTDIR/settings.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/settings.sh"
+# The pinned certificate is set once, in an assembled installer's
+# install.app.sh, whose SHA-1 bin/assemble writes into install.sh: read from
+# there when the app's own settings pin nothing by SHA-1, and refused there
+# set to another file than the app's.
+if [[ -z "${RK_RELEASE_SHA1:-}" && -n "${RK_ROOT:-}" ]]; then
+  rk_settings_from_installer "bin/${0##*/}" "$RK_ROOT" RK_CERTIFICATE || exit 2
+fi
 if [[ -z "${RK_PIN_WHERE:-}" && -n "${RK_CERTIFICATE:-}" ]]; then
   RK_PIN_WHERE="the certificate $RK_CERTIFICATE"
 elif [[ -z "${RK_PIN_WHERE:-}" ]]; then
   RK_PIN_WHERE="RK_RELEASE_SHA1 in the app's settings"
 fi
-# shellcheck source=SCRIPTDIR/settings.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/settings.sh"
 
 # The 1Password wait itself (rk_op_ask and its helpers), which reads only its
 # own RK_OP_ names: each caller below maps the app's settings onto them in

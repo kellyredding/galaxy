@@ -2,13 +2,17 @@
 # shellcheck disable=SC2034 # read by whoever sources this
 # What an installed approval source and ReleaseKit hold each other to: a later
 # release may add a name here, but never changes what one means, and a new
-# behaviour gets a new name (README.md, "An installed approval source"). It is
+# behaviour gets a new name (README.md, "An installed approval source"); a name
+# taken off is refused when called, never given another meaning. It is
 # vendored with the scripts, so an approval source's own check can source it
 # from vendor/ReleaseKit/scripts/ and hold its file to these names. Nothing of
 # ReleaseKit's sources it.
 
-# The functions an approval source may call, each as the README says.
-RK_APPROVAL_SOURCE_API_CALLS=(rk_die rk_say rk_usage_die rk_words_name_app rk_refuse_unnamed)
+# The functions an approval source may call, each as the README says. 0.6.0
+# took off rk_words_name_app and rk_refuse_unnamed, which held one text at a
+# time and now refuse whenever they are called: rk_refuse_unless_named holds
+# the whole message and the words quoted from it together.
+RK_APPROVAL_SOURCE_API_CALLS=(rk_die rk_say rk_usage_die rk_refuse_unless_named rk_refuse_unrelayed rk_relay_help)
 
 # The functions it defines, which bin/release calls: the first two required,
 # the last optional. A changed one is a new name, which the loader requires.

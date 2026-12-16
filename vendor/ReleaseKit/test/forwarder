@@ -13,10 +13,12 @@
 #   PROGRAM     the app's built program, the file its update runs from
 #
 # Checks, one line each:
-#   1  the helper beside the program runs as its child, never exec'd, and
+#   1  the helper beside the program runs as its child, never exec'd and
+#      never a releasekit-update PATH finds (a decoy is first on PATH), and
 #      the program ends only once the helper has
 #   2  the words after update reach the helper as they were given, an empty
-#      one and one with spaces included, and so does stdin
+#      one and one with spaces included, and --doctor first, so update
+#      --doctor runs ReleaseKit's doctor; and so does stdin
 #   3  the program exits with the helper's status
 #   4  after a signal N ends the helper, the program exits 128 + N; and
 #      Ctrl-C, SIGINT to the whole process group as a terminal sends it,
@@ -34,7 +36,8 @@
 #      of its own, prints nothing of it on stdout, and exits non-zero
 #
 # Each run gets an environment of nothing but a sandbox HOME and TMPDIR,
-# PATH and LANG. Exits 1 at the first failure, keeping the sandbox for
+# PATH (the decoy's folder, then the system's) and LANG. The decoy never runs:
+# with no helper beside the program, checks 5 and 8 fail if it does too. Exits 1 at the first failure, keeping the sandbox for
 # inspection; 2 for words it doesn't take.
 set -euo pipefail
 
@@ -112,15 +115,25 @@ case "$how" in
 esac
 EOF
 chmod +x "$fw_sandbox/releasekit-update"
+# A decoy releasekit-update first on PATH, which logs that it ran: the
+# program must run the helper beside it, never one PATH finds.
+fw_decoy="$fw_sandbox/path-bin"
+fw_decoy_log="$fw_sandbox/decoy.log"
+mkdir -p "$fw_decoy"
+printf '%s\n' '#!/bin/bash' "echo \"decoy ran: \$*\" >>'$fw_decoy_log'" 'exit 0' >"$fw_decoy/releasekit-update"
+chmod +x "$fw_decoy/releasekit-update"
+# Usage: fw_decoy_ran: the decoy on PATH ran in the last run.
+fw_decoy_ran() { [ -s "$fw_decoy_log" ]; }
 
 # Usage: fw_run BEHAVIOUR [WORD]...: the copy's update with WORDS, stdin "the
-# input", the helper doing BEHAVIOUR (none: no helper); sets fw_status and
-# fw_pid, stdout and stderr in the sandbox.
+# input", the helper doing BEHAVIOUR (none: no helper), the decoy first on
+# PATH; sets fw_status and fw_pid, stdout and stderr in the sandbox.
 fw_run() {
   local how="$1"
   shift
   rm -f "$fw_bin/releasekit-update" "$fw_bin/behaviour"
   : >"$fw_log"
+  : >"$fw_decoy_log"
   if [ "$how" != none ]; then
     cp "$fw_sandbox/releasekit-update" "$fw_bin/releasekit-update"
     printf '%s\n' "$how" >"$fw_bin/behaviour"
@@ -130,7 +143,7 @@ fw_run() {
   # job is, so the signal reaches it alone; job control is on for that fork
   # alone, and also keeps bash from ignoring SIGINT in it.
   if [ "$how" = CTRL-C ]; then set -m; fi
-  (cd "$fw_sandbox/tmp" && exec env -i HOME="$fw_sandbox/home" TMPDIR="$fw_sandbox/tmp" PATH=/usr/bin:/bin \
+  (cd "$fw_sandbox/tmp" && exec env -i HOME="$fw_sandbox/home" TMPDIR="$fw_sandbox/tmp" PATH="$fw_decoy:/usr/bin:/bin" \
     LANG="${LANG:-en_US.UTF-8}" "$fw_copy" "$fw_sub" "$@" <<<"the input" \
     >"$fw_sandbox/stdout" 2>"$fw_sandbox/stderr") &
   fw_pid=$!
@@ -150,6 +163,7 @@ fw_run() {
 }
 
 fw_run 0 one
+! fw_decoy_ran || fw_fail "1 the program ran the releasekit-update PATH finds, not the one beside it: find it beside the program's own executable"
 grep -q '^pid ' "$fw_log" || fw_fail "1 the helper beside the program never ran: update exits $fw_status, $fw_sandbox/stderr"
 fw_line="$(grep '^pid ' "$fw_log")"
 $fw_waited || fw_fail "1 the program ended before the helper did: wait for it"
@@ -158,7 +172,7 @@ fw_helper_pid="${fw_line#pid }"
   || fw_fail "1 the program exec'd the helper (it ran as the program's own process, $fw_pid); run it as a child"
 [ "${fw_line#* parent }" = "$fw_pid" ] \
   || fw_fail "1 the helper's parent is ${fw_line#* parent }, not the program ($fw_pid): run it as the program's own child"
-fw_ok "1 the helper beside the program runs as its child, and the program waits for it"
+fw_ok "1 the helper beside the program runs as its child, never one on PATH, and the program waits for it"
 
 # shellcheck disable=SC2016 # a word that must reach the helper unexpanded
 fw_run 0 --version 1.2.3 "two words" "" "*" '$HOME' -- --force
@@ -171,7 +185,13 @@ word <\$HOME>
 word <-->
 word <--force>" ] || fw_fail "2 the words after update reached the helper changed: $fw_log"
 grep -qx 'stdin <the input>' "$fw_log" || fw_fail "2 the program's stdin didn't reach the helper: $fw_log"
-fw_ok "2 the words after update reach the helper as given, an empty one and one with spaces included, and so does stdin"
+# update --doctor is the kit's doctor through the update: the words reach the
+# helper as they are, --doctor first.
+fw_run 0 --doctor --apps-dir "$fw_sandbox/Apps Folder"
+[ "$(grep '^word ' "$fw_log")" = "word <--doctor>
+word <--apps-dir>
+word <$fw_sandbox/Apps Folder>" ] || fw_fail "2 update --doctor reached the helper changed, so it can't run the doctor: $fw_log"
+fw_ok "2 the words after update reach the helper as given, an empty one and one with spaces included, --doctor first too, and so does stdin"
 
 for fw_want in 0 3; do
   fw_run "$fw_want"
@@ -192,6 +212,7 @@ fw_ok "4 after a signal ends the helper, the program exits 128 + N (143 for TERM
 fw_run none --version 1.2.3
 # shellcheck source=SCRIPTDIR/../scripts/update-forward.sh
 fw_want="$(. "$fw_here/../scripts/update-forward.sh" && rk_update_forward_line "$fw_app" "$fw_bin")"
+! fw_decoy_ran || fw_fail "5 with no helper beside it, update ran the releasekit-update PATH finds; say ReleaseKit's line instead"
 [ "$fw_status" = 1 ] || fw_fail "5 with no helper beside it, update exits $fw_status, not 1: $fw_sandbox/stderr"
 [ ! -s "$fw_sandbox/stdout" ] || fw_fail "5 with no helper beside it, update printed on stdout: $fw_sandbox/stdout"
 [ "$(cat "$fw_sandbox/stderr")" = "$fw_want" ] \
@@ -201,6 +222,7 @@ fw_ok "5 with no helper beside it, update exits 1, saying ReleaseKit's line, nam
 if $fw_doctor; then
   fw_sub=doctor
   fw_run 0
+  ! fw_decoy_ran || fw_fail "6 doctor ran the releasekit-update PATH finds, not the one beside the program"
   fw_line="$(grep '^pid ' "$fw_log" || true)"
   [ -n "$fw_line" ] || fw_fail "6 doctor never ran the helper beside the program: it exits $fw_status, $fw_sandbox/stderr"
   [ "${fw_line#* parent }" = "$fw_pid" ] \
@@ -216,6 +238,7 @@ if $fw_doctor; then
   fw_run none
   # shellcheck source=SCRIPTDIR/../scripts/update-forward.sh
   fw_want="$(. "$fw_here/../scripts/update-forward.sh" && rk_doctor_forward_line "$fw_app" "$fw_bin")"
+  ! fw_decoy_ran || fw_fail "8 with no helper beside it, doctor ran the releasekit-update PATH finds"
   [ "$fw_status" != 0 ] || fw_fail "8 with no helper beside it, doctor exits 0"
   ! grep -qF -- "$fw_want" "$fw_sandbox/stdout" || fw_fail "8 with no helper beside it, doctor said its line on stdout: $fw_sandbox/stdout"
   grep -qxF -- "$fw_want" "$fw_sandbox/stderr" \

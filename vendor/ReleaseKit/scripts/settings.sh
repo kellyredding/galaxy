@@ -59,6 +59,33 @@ rk_install_app_value() {
     _ "$1/install.app.sh" "$2"
 }
 
+# Each NAME the app sets once, in an assembled installer's install.app.sh,
+# where the installer needs it, for the script that sources this too: unset
+# or empty where the script sees it, it takes install.app.sh's value. Set in
+# both, the two must be the same words, or it returns 2, saying so as WHO, so
+# the build and the installer never disagree. Nothing with installer=own or
+# no install.app.sh: the app sets each where its scripts see it.
+# Usage: rk_settings_from_installer WHO ROOT NAME...
+rk_settings_from_installer() {
+  local who="$1" root="$2" name here there here_words there_words
+  shift 2
+  [[ "$(rk_setting installer "$root")" == assembled && -f "$root/install.app.sh" ]] || return 0
+  for name in "$@"; do
+    there="$(rk_install_app_value "$root" "$name")"
+    [[ -n "${there//[[:space:]]/}" ]] || continue
+    here="${!name-}"
+    read -r -a here_words <<<"$here"
+    read -r -a there_words <<<"$there"
+    if [[ -z "${here//[[:space:]]/}" ]]; then
+      printf -v "$name" '%s' "$there"
+    elif [[ "${here_words[*]}" != "${there_words[*]}" ]]; then
+      printf "%s: %s is '%s' in the app's settings but '%s' in install.app.sh: set it once, in install.app.sh, which %s reads it from.\n" \
+        "$who" "$name" "$here" "$there" "$who" >&2
+      return 2
+    fi
+  done
+}
+
 # The pin the installer of the app at ROOT holds: the SHA-1 of the certificate
 # its install.app.sh names in RK_CERTIFICATE, under ROOT, or its
 # RK_RELEASE_SHA1; nothing when it pins nothing. Returns 2, saying why on

@@ -26,6 +26,8 @@
 #   RK_MIN_MACOS         the oldest macOS release it runs on, for the notes
 #   RK_ARCHS             the architectures it runs on, for the notes: arm64,
 #                        x86_64 or both (optional; default arm64)
+#                        Both, with an assembled installer, are read from
+#                        install.app.sh, where they are set once.
 #   RK_VERSION_CHECK     a file holding the version as "X.Y.Z", which must
 #                        match VERSION (optional)
 #   RK_RELEASE_BRANCH    the branch releases are made from (default main)
@@ -52,9 +54,10 @@
 #   rk_approve DRY_RUN TOOL VERSION
 #       Runs before anything else can refuse the release, DRY_RUN being true
 #       or false. A non-zero return refuses it; a line it leaves in
-#       RK_RECORD_LINE ends the description and the tag's message. Words it
-#       takes as approval are held to naming the app with rk_words_name_app
-#       and rk_refuse_unnamed (approval.sh, over RK_APPROVAL_NAMES).
+#       RK_RECORD_LINE ends the description and the tag's message. The whole
+#       message it takes as approval and the words quoted from it are held to
+#       naming the app together with rk_refuse_unless_named (approval.sh, over
+#       RK_APPROVAL_NAMES).
 #   rk_verify PKG VERSION
 #       Runs once ReleaseKit's own verification of the archive passes, before
 #       anything is tagged, with PKG the unpacked archive folder. Exit 0 to go
@@ -128,6 +131,9 @@ USAGE
 
 set -euo pipefail
 
+# Set once, in an assembled installer's install.app.sh, where the installer
+# needs them too.
+rk_settings_from_installer bin/release "$RK_ROOT" RK_MIN_MACOS RK_ARCHS || exit 2
 for rkr_setting in RK_TOOL RK_REPO RK_ASSET RK_IDENTITY RK_BINARY_ID_PREFIX RK_MIN_MACOS; do
   [[ -n "${!rkr_setting:-}" ]] || rk_usage_die "the app sets no $rkr_setting"
 done

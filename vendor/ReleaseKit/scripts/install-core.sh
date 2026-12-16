@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2154,SC2034 # the app's settings, and what its hook reads
+# shellcheck disable=SC2154,SC2034,SC2153 # the app's settings, and what its hook reads
 # The installer's core. bin/vendor assembles an app's install.sh from its
 # install.app.sh and this file, in that order, inside one { … }, so bash reads
 # all of it before running any: piped in, a cut-off download or a command
@@ -26,7 +26,8 @@
 #                  (default: arm64)
 #   RK_RELEASE_SHA1  the pinned certificate's SHA-1: when set, every binary
 #                  and bundle must verify, signed with that certificate, or
-#                  nothing is installed (default: unset, no pin)
+#                  nothing is installed (default: unset, the pin the archive's
+#                  manifest records, certificate_sha1, when it records one)
 #   RK_IDENTITY    with RK_RELEASE_SHA1, the name each must be signed by too
 #   RK_CERTIFICATE the pinned certificate, a DER file under the app's root, in
 #                  place of RK_RELEASE_SHA1: bin/assemble writes its SHA-1 in
@@ -44,6 +45,16 @@
 #                  full-disk-access. After an install, one line for each that
 #                  macOS no longer matches to the bundle's signature, saying
 #                  to renew it in System Settings (default: none)
+#   RK_LAUNCH_AGENT  the label of the launch agent that runs the app's bundle:
+#                  a copy still running the build from before the install is
+#                  restarted through it (launchctl kickstart -k), unless
+#                  --no-register, and said restarted once its old processes
+#                  have ended (default: none, and the closing line says to
+#                  restart it now)
+#   RK_ROOT_VAR    the name of the variable the app's own commands read its
+#                  root from (A_TOOL_ROOT, say): set to anything but
+#                  RK_ROOT_DIR (a trailing / aside), as a test sandboxing the
+#                  root sets it, the install is refused (default: none)
 #
 # bin/assemble writes rki_fetch first, from the app's fetch setting: gh (a
 # release fetched through gh) or curl (a public repository's release, through
@@ -77,6 +88,14 @@
 #                     one holding a control character is ignored
 #   RK_PRIVACY_LOG    what reads the privacy log in place of /usr/bin/log,
 #                     for ReleaseKit's own tests alone
+#   RK_SANDBOX        set by every spec and test harness, test/installer
+#                     among them: the install is refused unless HOME is a
+#                     sandbox, never this account's own home
+#   RK_REAL_HOME      stands in for this account's own home, for
+#                     ReleaseKit's own tests alone
+#
+# and sets for its hooks alone RK_INSTALL_OWNS_PRIVACY=true: a doctor a hook
+# runs leaves the privacy grants to this install, which checks them after.
 
 set -euo pipefail
 
@@ -154,6 +173,49 @@ esac
 for rki_g in ${RK_PRIVACY_GRANTS:-}; do
   [[ "$rki_g" == full-disk-access ]] || rk_die "RK_PRIVACY_GRANTS takes full-disk-access, not $rki_g"
 done
+[[ -z "${RK_LAUNCH_AGENT:-}" || "$RK_LAUNCH_AGENT" =~ ^[A-Za-z0-9._-]+$ ]] \
+  || rk_die "RK_LAUNCH_AGENT takes a launch agent's label, not $RK_LAUNCH_AGENT"
+
+# --- A test's install, never into this account's own home ---------------------
+
+# A spec or harness runs the installer with RK_SANDBOX set, or with the app's
+# root variable (the one RK_ROOT_VAR names) pointed away from RK_ROOT_DIR: an
+# install then belongs in a sandboxed HOME alone, never this account's own,
+# where it would replace the live app with whatever the test built. This
+# account's home comes from the password database through bash's ~name for
+# the name id -un gives, never from HOME; only a name of these characters is
+# expanded, so eval runs nothing else. RK_REAL_HOME stands in for it in
+# ReleaseKit's own tests alone.
+rki_real_home="${RK_REAL_HOME:-}"
+if [[ -z "$rki_real_home" ]]; then
+  rki_user="$(id -un 2>/dev/null)" || rki_user=""
+  case "$rki_user" in
+    '' | -* | *[!A-Za-z0-9._-]*) ;;
+    *[!0-9]*) eval "rki_real_home=~$rki_user" ;;
+  esac
+fi
+rki_sandboxed=false
+if [[ "$rki_real_home" == /* && -d "$rki_real_home" && -d "$HOME" ]] \
+   && [[ "$(cd -P "$HOME" && pwd -P)" != "$(cd -P "$rki_real_home" && pwd -P)" ]]; then
+  rki_sandboxed=true
+fi
+if [[ -n "${RK_SANDBOX:-}" ]] && ! $rki_sandboxed; then
+  rk_die "RK_SANDBOX is set, so this is a test's install, but HOME ($HOME) is this account's own home, or it can't tell; nothing was installed. A test installs only into a sandboxed HOME."
+fi
+# PATH without its trailing slashes, / itself kept, so /x/ is /x.
+# Usage: rki_unslashed PATH
+rki_unslashed() {
+  local rki_p="$1"
+  while [[ "$rki_p" == ?*/ ]]; do rki_p="${rki_p%/}"; done
+  printf '%s' "$rki_p"
+}
+if [[ -n "${RK_ROOT_VAR:-}" ]]; then
+  [[ "$RK_ROOT_VAR" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || rk_die "RK_ROOT_VAR takes the name of the app's root variable, not $RK_ROOT_VAR"
+  rki_root_set="${!RK_ROOT_VAR:-}"
+  if [[ -n "$rki_root_set" && "$(rki_unslashed "$rki_root_set")" != "$(rki_unslashed "$RK_ROOT_DIR")" ]]; then
+    rk_die "$RK_ROOT_VAR is set to $rki_root_set, not $RK_ROOT_DIR, where this installer installs $RK_DISPLAY_NAME, as a test that sandboxes the app's root and not HOME sets it; nothing was installed. A test's install sets RK_SANDBOX and a sandboxed HOME, with $RK_ROOT_VAR unset or $RK_ROOT_DIR; anything else, unset $RK_ROOT_VAR."
+  fi
+fi
 
 # --- This machine ------------------------------------------------------------
 
@@ -287,8 +349,18 @@ fi
 
 # With a pin, each binary and bundle must verify, signed with the pinned
 # certificate: a name alone can be forged, and macOS ties what it grants an app
-# to its signature.
-if [[ -n "${RK_RELEASE_SHA1:-}" ]]; then
+# to its signature. The pin is this installer's, else the one the archive's
+# manifest records (bin/package writes it when it signs with the release
+# identity), which the install record keeps: an install is held to it here,
+# as the doctor holds one later, so no app runs its doctor after an install.
+rki_recorded_pin="$(rki_manifest_field certificate_sha1 "$rki_pkg/manifest.json")"
+if [[ -n "${RK_RELEASE_SHA1:-}" && -n "$rki_recorded_pin" && "$rki_recorded_pin" != "$RK_RELEASE_SHA1" ]]; then
+  rk_die "$RK_ASSET's manifest records the certificate $rki_recorded_pin, not the pinned $RK_RELEASE_SHA1; nothing was installed"
+fi
+rki_pin="${RK_RELEASE_SHA1:-$rki_recorded_pin}"
+rki_pin_said="the pinned $rki_pin"
+[[ -n "${RK_RELEASE_SHA1:-}" ]] || rki_pin_said="the one its manifest records, $rki_pin"
+if [[ -n "$rki_pin" ]]; then
   rki_n=0
   rki_signed=("${rki_binaries[@]/#/bin/}")
   for rki_h in ${rki_helpers[@]+"${rki_helpers[@]}"}; do rki_signed+=("bin/$rki_h"); done
@@ -298,7 +370,7 @@ if [[ -n "${RK_RELEASE_SHA1:-}" ]]; then
     [[ "$rki_code" == bin/* ]] || rki_deep=(--deep)
     codesign --verify ${rki_deep[@]+"${rki_deep[@]}"} --strict "$rki_pkg/$rki_code" </dev/null >/dev/null 2>&1 \
       || rk_die "$rki_code in $RK_ASSET does not verify; nothing was installed"
-    if [[ -n "${RK_IDENTITY:-}" ]]; then
+    if [[ -n "${RK_IDENTITY:-}" && -n "${RK_RELEASE_SHA1:-}" ]]; then
       rki_shown="$(codesign -dv --verbose=2 "$rki_pkg/$rki_code" </dev/null 2>&1 || true)"
       [[ "$rki_shown" == *$'\n'"Authority=$RK_IDENTITY"$'\n'* ]] \
         || rk_die "$rki_code in $RK_ASSET is not signed by $RK_IDENTITY; nothing was installed"
@@ -309,8 +381,8 @@ if [[ -n "${RK_RELEASE_SHA1:-}" ]]; then
     if [[ -s "$rki_work/certificates/$rki_n/cert0" ]]; then
       rki_sha1="$(shasum -a 1 "$rki_work/certificates/$rki_n/cert0" | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')"
     fi
-    [[ "$rki_sha1" == "$RK_RELEASE_SHA1" ]] \
-      || rk_die "$rki_code in $RK_ASSET is signed by a certificate whose SHA-1 is $rki_sha1, not the pinned $RK_RELEASE_SHA1; nothing was installed"
+    [[ "$rki_sha1" == "$rki_pin" ]] \
+      || rk_die "$rki_code in $RK_ASSET is signed by a certificate whose SHA-1 is $rki_sha1, not $rki_pin_said; nothing was installed"
   done
 fi
 
@@ -393,7 +465,8 @@ if (( ${#rki_signers[@]} > 1 )); then
 elif [[ -z "$rki_signer" ]]; then
   rki_signer="ad-hoc (macOS will announce its background items as new)"
 fi
-[[ -z "${RK_RELEASE_SHA1:-}" ]] || rki_signer+=", the pinned certificate"
+if [[ -n "${RK_RELEASE_SHA1:-}" ]]; then rki_signer+=", the pinned certificate"
+elif [[ -n "$rki_pin" ]]; then rki_signer+=", the certificate its manifest records"; fi
 rk_step "Signed by: $rki_signer"
 
 if $rki_preview; then
@@ -438,13 +511,19 @@ for rki_h in ${rki_dropped[@]+"${rki_dropped[@]}"}; do
     rk_step "Removed $rki_h, which this release came before"
   fi
 done
-# A bundle an older copy of which is running, for the closing lines: one
-# whose executable a process runs from its Contents/MacOS.
+# A bundle a copy of which is running from before the install, for the
+# closing lines: one whose executable a process runs from its Contents/MacOS,
+# with those processes' pids, so the closing lines can tell whether they
+# still run.
 rki_running=()
+rki_running_pids=()
 for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
-  if [[ -d "$RK_APPS_DIR/$rki_a" ]] && ps -axo command= 2>/dev/null \
-       | awk -v p="$RK_APPS_DIR/$rki_a/Contents/MacOS/" 'index($0, p) == 1 { found = 1 } END { exit !found }'; then
+  [[ -d "$RK_APPS_DIR/$rki_a" ]] || continue
+  rki_pids="$(ps -axo pid=,command= 2>/dev/null \
+    | awk -v p="$RK_APPS_DIR/$rki_a/Contents/MacOS/" '{ pid = $1; sub(/^ *[0-9]+ /, "") } index($0, p) == 1 { printf "%s ", pid }' || true)"
+  if [[ -n "$rki_pids" ]]; then
     rki_running+=("$rki_a")
+    rki_running_pids+=("$rki_pids")
   fi
 done
 # A bundle is a folder: the new one is renamed into place, and the old one
@@ -503,14 +582,27 @@ if [[ "${RK_LAUNCH_SERVICES:-false}" == true ]] && $RK_REGISTER && (( ${#rki_bun
     done < <("$rki_lsregister" -dump </dev/null 2>/dev/null \
                | sed -n "s/^path: *\(.*\/Build\/Products\/[^/]*\/$(sed 's/[][\.*^$/]/\\&/g' <<<"$rki_a")\) (0x[0-9a-f]*)\$/\1/p" \
                | sort -u)
+    # Any other copy Launch Services knows by the bundle's name, still on
+    # disk, can open in its place: said, as the doctor would, and left alone.
+    while IFS= read -r rki_other; do
+      [[ "$rki_other" != "$RK_APPS_DIR/$rki_a" && -e "$rki_other" ]] || continue
+      rk_step "Another $rki_a is registered at $rki_other and may open in its place; remove it, or run lsregister -u on it"
+    done < <("$rki_lsregister" -dump </dev/null 2>/dev/null \
+               | sed -n "s/^path: *\(.*\/$(sed 's/[][\.*^$/]/\\&/g' <<<"$rki_a")\) (0x[0-9a-f]*)\$/\1/p" \
+               | grep -v -e '/Build/Products/' -e '/DerivedData/' | sort -u)
   done
 fi
 
 # The app's last step before the record, in a subshell under set -e, never in
 # a ||, so a failing command ends the hook there and fails the install.
+# While the hooks run, RK_INSTALL_OWNS_PRIVACY tells the app's doctor, if a
+# hook runs it, that this install says any stale privacy grant itself, after
+# them: the doctor leaves the grants to it, so the line is said once and the
+# privacy log read once.
 if declare -F rk_before_record >/dev/null; then
   set +e
-  (set -e; rk_before_record)
+  # shellcheck disable=SC2030 # the hook's alone, never the installer's own
+  (set -e; export RK_INSTALL_OWNS_PRIVACY=true; rk_before_record)
   rki_status=$?
   set -e
   if (( rki_status != 0 )); then
@@ -518,6 +610,14 @@ if declare -F rk_before_record >/dev/null; then
   fi
 fi
 
+# When the install before this one was recorded, local time as digits to the
+# second (the last millisecond of it), for the privacy check below; 0 without
+# one.
+rki_before=0
+if [[ -f "$rki_record" ]]; then
+  rki_before="$(date -r "$(stat -f %m "$rki_record")" +%Y%m%d%H%M%S 2>/dev/null)999" || rki_before=0
+  [[ "$rki_before" =~ ^[0-9]{17}$ ]] || rki_before=0
+fi
 # Last, so the record never names a half-installed build.
 cp "$rki_pkg/manifest.json" "$rki_record"
 rki_installed=true
@@ -534,55 +634,162 @@ esac
 # hook there; its status is then ignored.
 if declare -F rk_after_install >/dev/null; then
   set +e
-  (set -e; rk_after_install)
+  # shellcheck disable=SC2031 # the hook's alone, never the installer's own
+  (set -e; export RK_INSTALL_OWNS_PRIVACY=true; rk_after_install)
   set -e
 fi
 
-# The last lines, the same in every app: each bundle an older copy of which
-# was running is restarted when the user is ready; otherwise the app is
-# opened with RK_OPEN_COMMAND, or each bundle with open and its path. A bundle
-# is the app's name when it is the only one, else its own.
-# Usage: rki_shown_path PATH: PATH to type, ~ for HOME, quoted when it must be.
+# The last lines, the same in every app: each bundle a copy of which from
+# before the install still runs is restarted, or said to need it now (below);
+# otherwise the app is opened with RK_OPEN_COMMAND, or each bundle with open
+# and its path. A bundle is the app's name when it is the only one, else its
+# own.
+# Usage: rki_shown_path PATH: PATH to type, one shell word: as it is, ~ for
+# HOME, when it needs no quotes, else quoted whole, "$HOME/…", with what double
+# quotes would read escaped, so it pastes as one piece.
 rki_shown_path() {
   local p="$1" lead=""
-  # shellcheck disable=SC2088 # the ~ the user types, not one to expand
-  if [[ "$p" == "$HOME"/* ]]; then lead="~/"; p="${p#"$HOME"/}"; fi
-  if [[ "$p" =~ ^[A-Za-z0-9._/+-]+$ ]]; then printf '%s%s' "$lead" "$p"; return 0; fi
-  local q="'\\''"
-  printf "%s'%s'" "$lead" "${p//\'/$q}"
+  if [[ "$p" =~ ^[A-Za-z0-9._/+-]+$ ]]; then
+    # shellcheck disable=SC2088 # the ~ the user types, not one to expand
+    if [[ "$p" == "$HOME"/* ]]; then p="~/${p#"$HOME"/}"; fi
+    printf '%s' "$p"
+    return 0
+  fi
+  # shellcheck disable=SC2016 # the $HOME the user's shell expands
+  if [[ "$p" == "$HOME"/* ]]; then lead='$HOME/'; p="${p#"$HOME"/}"; fi
+  p="${p//\\/\\\\}"
+  p="${p//\"/\\\"}"
+  p="${p//\$/\\\$}"
+  p="${p//\`/\\\`}"
+  printf '"%s%s"' "$lead" "$p"
+}
+# Usage: rki_said_path PATH: PATH as a person reads it, ~ for HOME, unquoted,
+# for a line about System Settings rather than a shell.
+rki_said_path() {
+  # shellcheck disable=SC2088 # the ~ the user reads, not one to expand
+  if [[ "$1" == "$HOME"/* ]]; then printf '~/%s' "${1#"$HOME"/}"; else printf '%s' "$1"; fi
 }
 # A privacy grant a bundle holds is tied to the signature it was given for:
 # once that changes, macOS stops matching it without a word, and its privacy
 # service, tccd, logs each failed match, in a log read without any prompt. One
 # line for each grant stale in the last half hour, saying where to renew it;
-# the grant itself is never touched. Nothing under --no-register, a sandbox's.
+# the grant itself is never touched. The log is read once for every bundle and
+# grant, whatever their number: each read costs seconds. Only a failure newer
+# than the install before this one, and than the grant's last renewal, counts:
+# an older one was about another signature, or a grant since renewed. Nothing
+# under --no-register, a sandbox's.
 if [[ -n "${RK_PRIVACY_GRANTS:-}" ]] && $RK_REGISTER; then
+  # Each bundle and grant to look for: its bundle, its pane, its failure and
+  # its renewal, tccd's update of the grant's record (a line unconfirmed, the
+  # README says: worded otherwise, no renewal is found).
+  rki_asked=()
+  rki_wanted=""
   for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
     rki_id="$(plutil -extract CFBundleIdentifier raw -o - "$RK_APPS_DIR/$rki_a/Contents/Info.plist" </dev/null 2>/dev/null)" \
       || rki_id=""
     [[ "$rki_id" =~ ^[A-Za-z0-9.-]+$ ]] || continue
-    rki_name="$RK_DISPLAY_NAME"
-    (( ${#rki_bundles[@]} == 1 )) || rki_name="${rki_a%.app}"
     for rki_g in $RK_PRIVACY_GRANTS; do
       case "$rki_g" in
         full-disk-access) rki_service=kTCCServiceSystemPolicyAllFiles rki_pane="Full Disk Access" ;;
       esac
       rki_failed="Failed to match existing code requirement for subject $rki_id and service $rki_service"
-      rki_log="$("${RK_PRIVACY_LOG:-/usr/bin/log}" show --last 30m --style compact \
-        --predicate "process == \"tccd\" AND eventMessage CONTAINS \"$rki_failed\"" </dev/null 2>/dev/null)" || continue
-      [[ "$rki_log" == *"$rki_failed"* ]] || continue
-      rk_say "$rki_pane for $rki_name is stale: macOS no longer matches it to $rki_name's signature. Renew it in System Settings › Privacy & Security › $rki_pane: remove $rki_name, add $(rki_shown_path "$RK_APPS_DIR/$rki_a") back, and switch it on."
+      rki_renewed="Update Access Record: $rki_service for $rki_id to "
+      rki_asked+=("$rki_a"$'\t'"$rki_pane"$'\t'"$rki_failed"$'\t'"$rki_renewed")
+      for rki_m in "$rki_failed" "$rki_renewed"; do
+        [[ $'\n'"$rki_wanted"$'\n' == *$'\n'"eventMessage CONTAINS \"$rki_m\""$'\n'* ]] \
+          || rki_wanted+="${rki_wanted:+$'\n'}eventMessage CONTAINS \"$rki_m\""
+      done
     done
   done
+  if (( ${#rki_asked[@]} > 0 )) \
+     && rki_log="$("${RK_PRIVACY_LOG:-/usr/bin/log}" show --last 30m --style compact \
+          --predicate "process == \"tccd\" AND (${rki_wanted//$'\n'/ OR })" </dev/null 2>/dev/null)"; then
+    for rki_ask in "${rki_asked[@]}"; do
+      IFS=$'\t' read -r rki_a rki_pane rki_failed rki_renewed <<<"$rki_ask"
+      # Each line's time as digits (2026-12-15 10:00:00.000, local, as the
+      # install's), compared as numbers: a line without one counts as newest.
+      rki_last_failed=0 rki_last_renewed="$rki_before"
+      while IFS= read -r rki_line; do
+        rki_at="${rki_line:0:23}"
+        rki_at="${rki_at//[^0-9]/}"
+        (( ${#rki_at} == 17 )) || rki_at=99999999999999999
+        case "$rki_line" in
+          *"$rki_failed"*) (( 10#$rki_at <= 10#$rki_last_failed )) || rki_last_failed="$rki_at" ;;
+          *"$rki_renewed"*) (( 10#$rki_at <= 10#$rki_last_renewed )) || rki_last_renewed="$rki_at" ;;
+        esac
+      done <<<"$rki_log"
+      (( 10#$rki_last_failed > 10#$rki_last_renewed )) || continue
+      rki_name="$RK_DISPLAY_NAME"
+      (( ${#rki_bundles[@]} == 1 )) || rki_name="${rki_a%.app}"
+      rk_say "$rki_pane for $rki_name is stale: macOS no longer matches it to $rki_name's signature. Renew it in System Settings › Privacy & Security › $rki_pane: remove $rki_name, add $(rki_said_path "$RK_APPS_DIR/$rki_a") back, and switch it on."
+    done
+  fi
 fi
+# A copy still running the build from before the install, beside the command
+# just installed, would call that command as it no longer is: it is restarted
+# through the app's launch agent (RK_LAUNCH_AGENT) when the app has one and
+# registration is allowed, and said restarted only once its old processes
+# have ended. Otherwise, when launchctl fails, or when they still run after
+# the wait (the agent runs something else, or the person opened the app
+# themselves), the line says plainly that it must be restarted now. One whose
+# old processes have all ended (a hook restarted it, or it quit) is opened as
+# any other.
+# Usage: rki_any_runs PIDS: whether any of PIDS still runs.
+rki_any_runs() {
+  local rki_p
+  for rki_p in $1; do
+    if kill -0 "$rki_p" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+# Usage: rki_now: the clock's seconds, or nothing when it can't be read. Read
+# with date, found on PATH at every call, never SECONDS, so a test's made-up
+# clock moves it.
+rki_now() {
+  local rki_t
+  rki_t="$(date +%s 2>/dev/null)" || rki_t=""
+  if [[ "$rki_t" =~ ^[0-9]+$ ]]; then printf '%s' "$rki_t"; fi
+}
+# Usage: rki_ends_within SECONDS PIDS: 0 once none of PIDS runs, waiting up to
+# SECONDS by the clock, never by a count of looks; 1 when one still does then,
+# or at once when the clock can't be read.
+rki_ends_within() {
+  local rki_by rki_t
+  rki_t="$(rki_now)"
+  if [[ -z "$rki_t" ]]; then
+    if rki_any_runs "$2"; then return 1; fi
+    return 0
+  fi
+  rki_by=$(( rki_t + $1 ))
+  while rki_any_runs "$2"; do
+    rki_t="$(rki_now)"
+    if [[ -z "$rki_t" ]] || (( rki_t >= rki_by )); then return 1; fi
+    sleep 0.2
+  done
+  return 0
+}
 rki_opened=false
 for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
   rki_name="$RK_DISPLAY_NAME"
   (( ${#rki_bundles[@]} == 1 )) || rki_name="${rki_a%.app}"
-  rki_was_running=false
-  for rki_r in ${rki_running[@]+"${rki_running[@]}"}; do [[ "$rki_r" != "$rki_a" ]] || rki_was_running=true; done
-  if $rki_was_running; then
-    rk_say "Restart $rki_name when you're ready to use the new version."
+  rki_old_pids=""
+  for rki_i in ${rki_running[@]+"${!rki_running[@]}"}; do
+    [[ "${rki_running[$rki_i]}" != "$rki_a" ]] || rki_old_pids="${rki_running_pids[$rki_i]}"
+  done
+  if rki_any_runs "$rki_old_pids"; then
+    rki_kicked=no
+    if [[ -n "${RK_LAUNCH_AGENT:-}" ]] && $RK_REGISTER; then
+      rki_kicked=failed
+      if launchctl kickstart -k "gui/$(id -u)/$RK_LAUNCH_AGENT" </dev/null >/dev/null 2>&1; then
+        rki_kicked=kept
+        if rki_ends_within 10 "$rki_old_pids"; then rki_kicked=yes; fi
+      fi
+    fi
+    case "$rki_kicked" in
+      yes) rk_say "Restarted $rki_name, so it runs the version just installed." ;;
+      failed) rk_say "$rki_name is still running the build from before this install, while its command is the one just installed, and launchctl couldn't restart it: restart $rki_name now, or the two stay mismatched." ;;
+      *) rk_say "$rki_name is still running the build from before this install, while its command is the one just installed: restart $rki_name now, or the two stay mismatched." ;;
+    esac
   elif [[ -n "${RK_OPEN_COMMAND:-}" ]]; then
     $rki_opened || rk_say "Open $RK_DISPLAY_NAME with: $RK_OPEN_COMMAND"
     rki_opened=true

@@ -77,7 +77,9 @@ rk_approval_source_load() {
   if ! $rkas_loaded; then
     unset -f rk_app_option rk_approve rk_approval_help
     if [[ -n "$rkas_was_command_set" ]]; then RK_APPROVAL_SOURCE_COMMAND="$rkas_was_command"; else unset RK_APPROVAL_SOURCE_COMMAND; fi
-    echo "Approving at this machine: the approval source at $rkas_shown is older than ${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}'s release; install it again" >&2
+    # Older or newer than this ReleaseKit, or failing: the loader can't tell
+    # which, so the line holds either way.
+    echo "Approving at this machine: the approval source at $rkas_shown is a different version from what ${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}'s release takes; update whichever of the two is older" >&2
     RK_APPROVAL_SOURCE_STATE=old
     return 1
   fi

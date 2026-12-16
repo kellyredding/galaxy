@@ -27,6 +27,9 @@ rkit_app="$(cd "$rkit_vendored/../.." && pwd)"
 rkit_tmp="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-install-test.XXXXXX")"
 trap 'rm -rf "${rkit_tmp:?}"; rk_sandbox_guard' EXIT
 rk_sandbox_home "$rkit_tmp/home"
+# The kit's test marker, as every harness sets it: an install under it goes
+# only into a sandboxed HOME, which this is.
+export RK_SANDBOX=1
 "$rkit_app/bin/package" --local --sign adhoc --out "$rkit_tmp/dist"
 
 rkit_archives=()

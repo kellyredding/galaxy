@@ -55,7 +55,8 @@ public struct DoctorFinding: Equatable, CustomStringConvertible {
 }
 
 /// `releasekit-update --doctor`: ReleaseKit's install check, the same in every
-/// app, which an app's own doctor runs before its own checks. It reads the
+/// app, which an app's own doctor runs before its own checks, on demand only:
+/// no app runs it after an install, whose installer checks that moment. It reads the
 /// install record beside the helper's bin folder and reports, one line each:
 /// the record; each binary against the record's checksum; each binary's
 /// `--version` against the record's version for it; each bundle's stamp
@@ -92,7 +93,8 @@ public enum Doctor {
     /// Every finding, in order. The record's own finding is first; when it is
     /// off, it is the only one.
     public static func check(executable: URL, options: DoctorOptions, home: String,
-                             runner: UpdateRunner, privacyLog: String = Doctor.privacyLog()) async -> [DoctorFinding] {
+                             runner: UpdateRunner, privacyLog: String = Doctor.privacyLog(),
+                             installOwnsPrivacy: Bool = Doctor.installOwnsPrivacy()) async -> [DoctorFinding] {
         let recordURL = UpdateHelper.record(besideExecutable: executable)
         let bin = executable.resolvingSymlinksInPath().deletingLastPathComponent()
         guard let data = FileManager.default.contents(atPath: recordURL.path) else {
@@ -107,14 +109,21 @@ public enum Doctor {
             .ok("the install record: \(recordURL.path), \(version) (\(commit)\(dirty ? ", uncommitted changes" : ""))"),
         ]
         // The pin each signer is held to: the option's, else the record's.
-        var pin = options.certificateSHA1
-        if pin == nil, let recorded = record["certificate_sha1"] {
+        // A record of a build signed with the release identity, written before
+        // bin/package recorded the pin (ReleaseKit 0.4), holds none: its pin
+        // is unknown, which is never ok. Only an ad hoc build has no pin.
+        var pin = Pin.none
+        if let given = options.certificateSHA1 {
+            pin = .pinned(given)
+        } else if let recorded = record["certificate_sha1"] {
             if let text = recorded as? String, isSHA1(text) {
-                pin = text.uppercased()
+                pin = .pinned(text.uppercased())
             } else {
                 findings.append(.off("the install record's certificate_sha1 isn't a certificate's SHA-1,"
                     + " so no signer can be held to it; install the app again"))
             }
+        } else if (record["signing"] as? String) != "adhoc" {
+            pin = .unknown
         }
         let sums = binarySums(record)
         for (name, sum) in sums {
@@ -143,13 +152,13 @@ public enum Doctor {
             findings.append(await signerFinding(name: bundle.name, at: bundle.url, bundle: true,
                                                 pin: pin, runner: runner))
         }
-        let grants = ((record["privacy_grants"] as? String) ?? "").split(separator: " ").map(String.init)
-        for bundle in installedBundles {
-            for grant in grants {
-                findings.append(await privacyFinding(grant: grant, name: bundle.name, identifier: bundle.identifier,
-                                                     at: bundle.url, log: privacyLog, runner: runner))
-            }
-        }
+        // Run from an install's own hook, the install says any stale grant
+        // itself, once its hooks are done: one line, one read of the log.
+        let grants = installOwnsPrivacy ? []
+            : ((record["privacy_grants"] as? String) ?? "").split(separator: " ").map(String.init)
+        let installedAt = (try? FileManager.default.attributesOfItem(atPath: recordURL.path))?[.modificationDate] as? Date
+        findings += await privacyFindings(grants: grants, bundles: installedBundles, installedAt: installedAt,
+                                          log: privacyLog, runner: runner)
         if !installedBundles.isEmpty {
             let tool = runner.which("lsregister") ?? lsregister
             let dump = try? await runner.ask([tool, "-dump"])
@@ -172,10 +181,19 @@ public enum Doctor {
                         .map(\.path)).sorted()
                     for path in builds {
                         let done = try? await runner.ask([tool, "-u", path])
-                        findings.append(done?.status == 0
-                            ? .ok("Launch Services: unregistered \(path), an Xcode build's copy of \(bundle.identifier)")
-                            : .off("Launch Services: \(path), an Xcode build's copy of \(bundle.identifier),"
-                                + " couldn't be unregistered; remove it, or run lsregister -u on it"))
+                        if done?.status == 0 {
+                            findings.append(.ok("Launch Services: unregistered \(path), an Xcode build's copy of"
+                                + " \(bundle.identifier)"))
+                        } else if !FileManager.default.fileExists(atPath: path) {
+                            // A copy gone from disk can't open in the app's
+                            // place, and lsregister -u may never take it off
+                            // the list: off for it would be off on every run.
+                            findings.append(.ok("Launch Services: \(path), an Xcode build's copy of"
+                                + " \(bundle.identifier), is gone from disk, so it can't open in its place"))
+                        } else {
+                            findings.append(.off("Launch Services: \(path), an Xcode build's copy of"
+                                + " \(bundle.identifier), couldn't be unregistered; remove it, or run lsregister -u on it"))
+                        }
                     }
                     findings.append(launchServicesFinding(identifier: bundle.identifier, installed: bundle.url,
                                                           registered: registered.filter { !builds.contains($0.path) }))
@@ -257,7 +275,21 @@ public enum Doctor {
         return .ok("\(name): stamped \(version) (\(commit)), as the record says")
     }
 
-    static func signerFinding(name: String, at url: URL, bundle: Bool, pin: String?,
+    /// What each signer is held to: a pinned certificate's SHA-1; nothing, for
+    /// an ad hoc build, whose record holds no pin; or a pin that is unknown,
+    /// for a build signed with the release identity whose record, from before
+    /// bin/package recorded one, holds none.
+    enum Pin: Equatable {
+        case pinned(String)
+        case none
+        case unknown
+    }
+
+    /// Why an unknown pin is unknown, after what signed the code.
+    static let unknownPin = "the pin is unknown: the install record, from a release built before ReleaseKit"
+        + " recorded pins, holds none, so this signer can't be held to it; update to a release that records one"
+
+    static func signerFinding(name: String, at url: URL, bundle: Bool, pin: Pin,
                               runner: UpdateRunner) async -> DoctorFinding {
         let verify = ["codesign", "--verify", "--strict"] + (bundle ? ["--deep"] : []) + [url.path]
         guard let verified = try? await runner.ask(verify), verified.status == 0 else {
@@ -269,10 +301,11 @@ public enum Doctor {
         defer { try? FileManager.default.removeItem(at: folder) }
         _ = try? await runner.ask(["codesign", "-d", "--extract-certificates=\(folder.path)/cert", url.path])
         guard let certificate = FileManager.default.contents(atPath: folder.appendingPathComponent("cert0").path) else {
-            if let pin {
-                return .off("\(name): signed ad hoc, not with the pinned certificate \(pin)")
+            switch pin {
+            case .pinned(let pin): return .off("\(name): signed ad hoc, not with the pinned certificate \(pin)")
+            case .unknown: return .off("\(name): signed ad hoc, and \(unknownPin)")
+            case .none: return .ok("\(name): signed ad hoc; no pinned certificate to hold it to")
             }
-            return .ok("\(name): signed ad hoc; no pinned certificate to hold it to")
         }
         let sha1 = Insecure.SHA1.hash(data: certificate).map { String(format: "%02X", $0) }.joined()
         var signer = "certificate \(sha1)"
@@ -280,9 +313,13 @@ public enum Doctor {
            let summary = SecCertificateCopySubjectSummary(parsed) as String? {
             signer = "\(summary) (certificate \(sha1))"
         }
-        guard let pin else { return .ok("\(name): signed by \(signer); no pinned certificate to hold it to") }
-        guard sha1 == pin else { return .off("\(name): signed by \(signer), not the pinned certificate \(pin)") }
-        return .ok("\(name): signed by \(signer), the pinned certificate")
+        switch pin {
+        case .none: return .ok("\(name): signed by \(signer); no pinned certificate to hold it to")
+        case .unknown: return .off("\(name): signed by \(signer), but \(unknownPin)")
+        case .pinned(let pin):
+            guard sha1 == pin else { return .off("\(name): signed by \(signer), not the pinned certificate \(pin)") }
+            return .ok("\(name): signed by \(signer), the pinned certificate")
+        }
     }
 
     /// What reads the privacy log: /usr/bin/log, or RK_PRIVACY_LOG in its
@@ -292,36 +329,117 @@ public enum Doctor {
         return stand.isEmpty ? "/usr/bin/log" : stand
     }
 
+    /// Whether an install runs this doctor from one of its hooks, and says any
+    /// stale privacy grant itself once they are done: the installer sets
+    /// RK_INSTALL_OWNS_PRIVACY to true for its hooks alone.
+    public static func installOwnsPrivacy() -> Bool {
+        ProcessInfo.processInfo.environment["RK_INSTALL_OWNS_PRIVACY"] == "true"
+    }
+
     /// The privacy grants the doctor knows, as `RK_PRIVACY_GRANTS` words: the
     /// privacy service macOS logs a failed match for, and its pane's name.
     static let privacyGrants = ["full-disk-access": (service: "kTCCServiceSystemPolicyAllFiles", pane: "Full Disk Access")]
 
-    /// A grant the record says the bundle holds, read as the installer reads
-    /// it: macOS's privacy service, tccd, logs each failed match of a grant to
-    /// a bundle's signature, in a log read without any prompt. Off when the
-    /// last half hour shows one, saying where to renew it; the grant itself is
-    /// never touched.
-    static func privacyFinding(grant: String, name: String, identifier: String, at url: URL, log: String,
-                               runner: UpdateRunner) async -> DoctorFinding {
-        guard let known = privacyGrants[grant] else {
-            return .off("the install record names a privacy grant ReleaseKit doesn't know, \(grant); install the app again")
+    /// Each grant the record says the bundles hold, for each installed bundle,
+    /// read as the installer reads it: macOS's privacy service, tccd, logs
+    /// each failed match of a grant to a bundle's signature, in a log read
+    /// without any prompt. Off when the last half hour shows one, saying where
+    /// to renew it; the grant itself is never touched. The log is read once
+    /// for them all, whatever their number: each read costs seconds. Only a
+    /// failure newer than the install (the record's time, INSTALLEDAT) and
+    /// than the grant's last renewal, tccd's update of its record, counts: an
+    /// older one was about another signature, or a grant since renewed. The
+    /// ok line says renewed only when the log showed a renewal.
+    static func privacyFindings(grants: [String], bundles: [(name: String, identifier: String, url: URL)],
+                                installedAt: Date?, log: String, runner: UpdateRunner) async -> [DoctorFinding] {
+        struct Asked {
+            var shown: String
+            var pane: String
+            var url: URL
+            var failed: String
+            var renewed: String
         }
-        let shown = name.hasSuffix(".app") ? String(name.dropLast(4)) : name
-        guard identifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
-            return .off("\(known.pane) for \(shown): its identifier, \(identifier), can't be looked for in the privacy log")
+        // In order: a finding known without the log, or one the log answers.
+        enum Either {
+            case known(DoctorFinding)
+            case asked(Asked)
         }
-        let failed = "Failed to match existing code requirement for subject \(identifier) and service \(known.service)"
-        let argv = [log, "show", "--last", "30m", "--style", "compact",
-                    "--predicate", "process == \"tccd\" AND eventMessage CONTAINS \"\(failed)\""]
-        guard let answer = try? await runner.ask(argv), answer.status == 0 else {
-            return .off("\(known.pane) for \(shown): the privacy log couldn't be read, so a stale grant can't be looked for")
+        var order: [Either] = []
+        for bundle in bundles {
+            for grant in grants {
+                guard let known = privacyGrants[grant] else {
+                    order.append(.known(.off("the install record names a privacy grant ReleaseKit doesn't know,"
+                        + " \(grant); install the app again")))
+                    continue
+                }
+                let shown = bundle.name.hasSuffix(".app") ? String(bundle.name.dropLast(4)) : bundle.name
+                let identifier = bundle.identifier
+                guard identifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+                    order.append(.known(.off("\(known.pane) for \(shown): its identifier, \(identifier), can't be looked"
+                        + " for in the privacy log")))
+                    continue
+                }
+                order.append(.asked(Asked(shown: shown, pane: known.pane, url: bundle.url,
+                    failed: "Failed to match existing code requirement for subject \(identifier)"
+                        + " and service \(known.service)",
+                    renewed: "Update Access Record: \(known.service) for \(identifier) to ")))
+            }
         }
-        guard !String(decoding: answer.stdout, as: UTF8.self).contains(failed) else {
-            return .off("\(known.pane) for \(shown) is stale: macOS no longer matches it to \(shown)'s signature."
-                + " Renew it in System Settings › Privacy & Security › \(known.pane): remove \(shown),"
-                + " add \(url.path) back, and switch it on")
+        var wanted: [String] = []
+        for case .asked(let asked) in order {
+            for message in [asked.failed, asked.renewed] where !wanted.contains(message) { wanted.append(message) }
         }
-        return .ok("\(known.pane) for \(shown): no failed match in the privacy log's last half hour")
+        var shown: [Substring]?
+        if !wanted.isEmpty {
+            let predicate = "process == \"tccd\" AND ("
+                + wanted.map { "eventMessage CONTAINS \"\($0)\"" }.joined(separator: " OR ") + ")"
+            if let answer = try? await runner.ask([log, "show", "--last", "30m", "--style", "compact",
+                                                   "--predicate", predicate]), answer.status == 0 {
+                shown = String(decoding: answer.stdout, as: UTF8.self).split(separator: "\n")
+            }
+        }
+        let since = installedAt.map { logTime.string(from: $0) } ?? ""
+        return order.map { item in
+            switch item {
+            case .known(let finding):
+                return finding
+            case .asked(let asked):
+                guard let shown else {
+                    return .off("\(asked.pane) for \(asked.shown): the privacy log couldn't be read, so a stale grant"
+                        + " can't be looked for")
+                }
+                let failed = shown.filter { $0.contains(asked.failed) }.map(timeOf).max()
+                let renewal = shown.filter { $0.contains(asked.renewed) }.map(timeOf).max()
+                let renewed = renewal ?? ""
+                guard let failed, failed > since, failed > renewed else {
+                    // Renewed only when the log showed a renewal, after the
+                    // install: the renewal's wording is unconfirmed (README).
+                    let cut = renewal.map { $0 > since } == true ? " since it was renewed,"
+                        : since.isEmpty ? "" : " since it was installed,"
+                    return .ok("\(asked.pane) for \(asked.shown): no failed match\(cut) in the privacy log's last half hour")
+                }
+                return .off("\(asked.pane) for \(asked.shown) is stale: macOS no longer matches it to"
+                    + " \(asked.shown)'s signature. Renew it in System Settings › Privacy & Security › \(asked.pane):"
+                    + " remove \(asked.shown), add \(asked.url.path) back, and switch it on")
+            }
+        }
+    }
+
+    /// A time as the privacy log's compact style shows one, local, to the
+    /// millisecond, as digits alone: 17 of them, so they compare as text.
+    static let logTime: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyyMMddHHmmssSSS"
+        return formatter
+    }()
+
+    /// A log line's time, from its first 23 characters (2026-12-15
+    /// 10:00:00.000), as `logTime` gives one; a line without one is newest.
+    static func timeOf(_ line: Substring) -> String {
+        let digits = line.prefix(23).filter(\.isNumber)
+        return digits.count == 17 && digits.allSatisfy(\.isASCII) ? String(digits) : String(repeating: "9", count: 17)
     }
 
     /// Each bundle Launch Services knows from `lsregister -dump`: its path

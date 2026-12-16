@@ -13,13 +13,15 @@
 # return 0; it defines rk_key_source, rk_key_done and
 # rk_key_source_possible SIGNING, may define rk_key_source_way SIGNING LABEL
 # (its own line saying where the key is about to come from, which ReleaseKit
-# prints as it is), and may declare RK_KEY_SOURCE_COMMAND (the
+# prints as it is) and rk_key_source_help (its own line about how a release's
+# signing reaches its approver, for bin/release's help and its refusal of an
+# agent's release, printed as it is), and may declare RK_KEY_SOURCE_COMMAND (the
 # command its functions run) and RK_KEY_SOURCE_NAME (its name in messages
 # about a remote key). It is sourced inside a function, with set -u off: a
 # declare or local at its top level would make a variable of that function's.
 #
 # What the loader decided is in RK_KEY_SOURCE_STATE: own (the app defines
-# one of the four functions itself), none (no path), missing (nothing at the
+# any of the five functions itself), none (no path), missing (nothing at the
 # path), writable (another user could change it: its group or anyone may
 # write it or a folder above it, or it or a folder above it is another user's
 # than this one's and root's; it isn't sourced),
@@ -42,7 +44,7 @@ rk_key_source_load() {
   # Any slot the app defines makes the key source its own: loading a file then
   # would replace that slot, or unset it with the file's when the file is old.
   local rkk_slot
-  for rkk_slot in rk_key_source rk_key_done rk_key_source_possible rk_key_source_way; do
+  for rkk_slot in rk_key_source rk_key_done rk_key_source_possible rk_key_source_way rk_key_source_help; do
     if declare -F "$rkk_slot" >/dev/null; then
       RK_KEY_SOURCE_STATE=own
       return 1
@@ -96,7 +98,7 @@ rk_key_source_load() {
 # The slots a file that can't be used defined, gone, and the two variables it
 # may declare as the loader found them. Reads the loader's locals.
 rk_key_source_unload() {
-  unset -f rk_key_source rk_key_done rk_key_source_possible rk_key_source_way
+  unset -f rk_key_source rk_key_done rk_key_source_possible rk_key_source_way rk_key_source_help
   if [[ -n "$rkk_name_set" ]]; then RK_KEY_SOURCE_NAME="$rkk_name"; else unset RK_KEY_SOURCE_NAME; fi
   if [[ -n "$rkk_was_command_set" ]]; then RK_KEY_SOURCE_COMMAND="$rkk_was_command"; else unset RK_KEY_SOURCE_COMMAND; fi
 }
@@ -130,6 +132,26 @@ rk_key_source_say_way() {
   [[ $rkk_status -eq 0 ]] || return 0
   rkk_line="${rkk_line%%$'\n'*}"
   [[ -z "$rkk_line" ]] || printf '%s\n' "$rkk_line" >&2
+  return 0
+}
+
+# The key source's own help line, when it defines rk_key_source_help: the
+# first line it printed, as it is, on stdout; nothing when it printed none,
+# failed or isn't defined. Loads the key source first, saying nothing, when
+# it isn't loaded. Run like rk_key_source_way, in a subshell under set -e.
+# ReleaseKit adds no words. Usage: rk_key_source_help_line
+rk_key_source_help_line() {
+  rk_key_source_load 2>/dev/null || true
+  declare -F rk_key_source_help >/dev/null || return 0
+  local rkk_line rkk_status rkk_errexit=false
+  [[ $- != *e* ]] || rkk_errexit=true
+  set +e
+  rkk_line="$(set -e; rk_key_source_help 2>/dev/null)"
+  rkk_status=$?
+  if $rkk_errexit; then set -e; fi
+  [[ $rkk_status -eq 0 ]] || return 0
+  rkk_line="${rkk_line%%$'\n'*}"
+  [[ -z "$rkk_line" ]] || printf '%s\n' "$rkk_line"
   return 0
 }
 

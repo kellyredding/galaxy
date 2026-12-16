@@ -273,11 +273,13 @@ chmod +x "$sandbox/bin/gh" "$sandbox/bin/curl" "$sandbox/bin/launchctl" "$sandbo
 
 # --- Running it ------------------------------------------------------------------
 
-# it_env HOME COMMAND...: COMMAND in the sandbox's environment and nothing else.
+# it_env HOME COMMAND...: COMMAND in the sandbox's environment and nothing
+# else, RK_SANDBOX set as in every test harness: the installer then installs
+# only into a sandboxed HOME, which this one is.
 it_env() {
   local run_home="$1"
   shift
-  env -i HOME="$run_home" PATH="$sandbox/bin:$PATH" TMPDIR="$sandbox/tmp" LANG="${LANG:-en_US.UTF-8}" \
+  env -i HOME="$run_home" PATH="$sandbox/bin:$PATH" TMPDIR="$sandbox/tmp" LANG="${LANG:-en_US.UTF-8}" RK_SANDBOX=1 \
     ${envs[@]+"${envs[@]}"} "$@"
 }
 

@@ -5,6 +5,10 @@
 # per checkout; a cache set from outside still wins.
 export CRYSTAL_CACHE_DIR ?= $(CURDIR)/build/crystal-cache
 
+# ReleaseKit's test marker: the specs point GALAXY_DIR at a sandbox but keep
+# HOME, so an install.sh a spec reaches refuses rather than install into it.
+export RK_SANDBOX = 1
+
 RK_INSTALL_GUARD := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../vendor/ReleaseKit/scripts/install-guard)
 
 # ReleaseKit's guard on an agent's developer install: the first line of every
