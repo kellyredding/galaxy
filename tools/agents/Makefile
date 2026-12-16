@@ -36,7 +36,9 @@ dev: deps format
 build: deps
 	$(call universal_build,galaxy-agents,src/galaxy_agents.cr)
 
-install: install-guard check build
+install:
+	@$(INSTALL_GUARD)
+	$(MAKE) check build
 	install -d $(BINDIR)
 	install -m 755 $(BUILDDIR)/galaxy-agents \
 	  $(BINDIR)/galaxy-agents

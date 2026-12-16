@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test install-guard-check package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
 
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
@@ -204,10 +204,6 @@ hooks:
 hooks-test:
 	./scripts/test-hooks
 
-# Each tool's install refuses an agent session aimed at the live tools.
-install-guard-check:
-	./scripts/check-install-guard.sh
-
 # Every test that runs signing code sets HOME to a sandbox of its own and runs
 # inside scripts/keychain-list-guard, which fails it if the user's keychain
 # search list changed meanwhile.
@@ -234,7 +230,7 @@ RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a
 # landing touches anything outside one tool or the app.
-scripts-check: hooks-test install-guard-check releasekit-check package-test release-test signing-test
+scripts-check: hooks-test releasekit-check package-test release-test signing-test
 
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 

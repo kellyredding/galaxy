@@ -41,9 +41,11 @@ dev: deps
 build: deps
 	$(call universal_build,galaxy-files,src/galaxy_files.cr)
 
-INSTALL_GUARD_FLAGS = --self-install
+INSTALL_GUARD_FLAGS = --writes-home
 
-install: install-guard check build
+install:
+	@$(INSTALL_GUARD)
+	$(MAKE) check build
 	install -d $(BINDIR)
 	install -m 755 $(BUILDDIR)/galaxy-files $(BINDIR)/galaxy-files
 	@# Symlink to local bin for PATH access

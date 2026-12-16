@@ -5,18 +5,15 @@
 # per checkout; a cache set from outside still wins.
 export CRYSTAL_CACHE_DIR ?= $(CURDIR)/build/crystal-cache
 
-INSTALL_GUARD := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../scripts/install-guard.sh)
+RK_INSTALL_GUARD := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../vendor/ReleaseKit/scripts/install-guard)
 
-# First in every tool's `install` prerequisites, so an agent session aimed at the
-# live install is refused before anything builds. A tool whose install also runs
-# its binary's own install sets INSTALL_GUARD_FLAGS = --self-install.
-.PHONY: install-guard
-install-guard:
-	@"$(INSTALL_GUARD)" "$(notdir $(CURDIR))" "$(BINDIR)" "$(LOCAL_BINDIR)" $(INSTALL_GUARD_FLAGS)
-
-# Defining install-guard here made it the default goal; give that back to the
-# including Makefile's first target.
-.DEFAULT_GOAL :=
+# ReleaseKit's guard on an agent's developer install: the first line of every
+# tool's `install` recipe, with the build after it in the same recipe, so an
+# agent aimed at the live install is refused before anything builds. A tool
+# whose install also runs its binary's own install sets
+# INSTALL_GUARD_FLAGS = --writes-home.
+INSTALL_GUARD = "$(RK_INSTALL_GUARD)" --live '~/.claude/galaxy' $(INSTALL_GUARD_FLAGS) \
+  "$(notdir $(CURDIR))" "$(BINDIR)" "$(LOCAL_BINDIR)"
 
 # `make test` builds one spec binary and runs it as this many copies side by
 # side (../spec-split); `make test-serial` is the one-process run, for a single

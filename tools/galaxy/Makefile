@@ -38,7 +38,9 @@ dev: deps
 build: deps
 	$(call universal_build,galaxy,src/galaxy.cr)
 
-install: install-guard build
+install:
+	@$(INSTALL_GUARD)
+	$(MAKE) build
 	install -d $(BINDIR)
 	install -m 755 $(BUILDDIR)/galaxy $(BINDIR)/galaxy
 	@# Symlink to local bin for PATH access
