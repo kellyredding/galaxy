@@ -124,6 +124,12 @@ make -C tools/ledger dev   # one tool's development binary
 Run `make check` before committing. `make audit` on its own is quick: this
 repository is public, and it refuses employer- and deployment-specific details.
 
+`make check` and `make app-check` are the release's gates. Run on a clean
+committed tree, as written (no `-i`, `-o` or `VAR=value`), each records that
+it passed on that commit (ReleaseKit's README, "A gate's record"), and a
+release of that commit doesn't run it again. `make app-check`'s record covers
+`make app-sweep`, the gate `bin/package` runs beside the build.
+
 ## Branches
 
 `development` is where work lands. `main` is the release branch, and it only
@@ -191,7 +197,9 @@ prints.
 `bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
 tag in `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
 Galaxy's choices, `bin/lib/app.sh` its names, and each script its hooks.
-`bin/release` refuses without the notes file. It runs every check, packages,
+`bin/release` refuses without the notes file. It runs its gates,
+`RK_RELEASE_GATES` (`make check` and `make app-check`, side by side), but for
+any whose record says it passed on this very commit, then packages,
 verifies the archive (versions, commit, a clean tree, every signature by the
 pinned certificate, both architectures and the minimum macOS of every
 binary, and the app's static linking), then tags and publishes, with the notes under the install
@@ -202,7 +210,8 @@ only a tag, so `main` and `development` stay on the same commit; switch back to
 A release right after a dry run of the same commit reuses that run's archive:
 it skips the checks and the build (several minutes), verifies the archive
 again, and publishes. Any new commit means a full run. `bin/release --fresh`
-forces one anyway, say after changing a toolchain.
+forces one anyway, say after changing a toolchain, and trusts no gate's
+record.
 
 If a release fails partway, run `bin/release` again. It picks up where the
 earlier run stopped: a tag that was made but not pushed is pushed, and a
