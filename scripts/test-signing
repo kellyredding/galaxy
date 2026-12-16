@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# test-signing: runs bin/lib/sign-app.sh op, Galaxy's settings over ReleaseKit's
-# vendored sign.sh, with a stand-in for A+'s key-source.sh and stand-in op,
+# test-signing: runs ReleaseKit's vendored sign.sh (rk_sign op) over Galaxy's
+# settings (bin/lib/app.sh), as bin/package does, with a stand-in for A+'s key-source.sh and stand-in op,
 # a-plus, security and codesign first on PATH. Checks that without A+ it signs
 # with 1Password at this machine; that ReleaseKit loads the key source from
 # where A+ installs it, and finds a-plus in ~/.local/bin when PATH lacks it,
@@ -166,9 +166,9 @@ rk_key_done() {
 }
 EOF
 
-# --- sign-app.sh -------------------------------------------------------------
+# --- Signing -----------------------------------------------------------------
 
-# Runs sign-app.sh op on a stand-in app with op's outcomes ($1, words) and the
+# Runs rk_sign op, over Galaxy's settings, on a stand-in app with op's outcomes ($1, words) and the
 # variables in TSG_ENV, in an environment of its own. HOME is a fresh $tmp/d
 # with a real login keychain file, so the real ~/.a-plus and ~/.local/bin are
 # never seen. TSG_APLUS puts the stand-in a-plus on PATH (path, the default),
@@ -202,7 +202,8 @@ tsg_sign() {
   env -i ${TSG_ENV:-} ${vars[@]+"${vars[@]}"} \
     PATH="$path" HOME="$tmp/d" TMPDIR="$tmp/t" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" RK_SIGNING_PAUSE=0 \
     GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM \
-    /bin/bash "$root/bin/lib/sign-app.sh" op "$tmp/Galaxy.app" >"$tmp/out" 2>&1 || status=$?
+    /bin/bash -c 'set -euo pipefail; RK_ROOT="$1"; . "$RK_ROOT/bin/lib/app.sh"; . "$RK_ROOT/vendor/ReleaseKit/scripts/sign.sh"; rk_sign op "$2"' \
+    _ "$root" "$tmp/Galaxy.app" >"$tmp/out" 2>&1 || status=$?
 }
 
 tsg_says() {

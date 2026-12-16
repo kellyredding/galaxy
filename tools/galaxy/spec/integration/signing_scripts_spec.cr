@@ -65,55 +65,11 @@ ensure
   FileUtils.rm_rf(fakes.to_s) if fakes
 end
 
-# A bundle to sign, in a folder of its own, removed after.
-private def with_app(&)
-  scratch = Path.new(Dir.tempdir) / "galaxy-signing-spec-app-#{Random.rand(100000)}"
-  Dir.mkdir_p(scratch / "Galaxy.app")
-  yield scratch
-ensure
-  FileUtils.rm_rf(scratch.to_s) if scratch
-end
-
 private OP_SIGNED_OUT = "echo '[ERROR] You are not currently signed in. Please run `op signin --help`' >&2\nexit 1"
 
 describe "the signing scripts" do
   account = {"GALAXY_SIGNING_OP_ACCOUNT" => SIGNING_ACCOUNT}
   item = {"GALAXY_SIGNING_OP_ITEM" => SIGNING_ITEM}
-
-  it "sign-app.sh op exits 2 naming each variable that is unset or empty, or an item that isn't op://VAULT/ITEM" do
-    with_app do |scratch|
-      args = ["op", (scratch / "Galaxy.app").to_s]
-      code, stdout, stderr = run_script("bin/lib/sign-app.sh", args, {} of String => String)
-      code.should eq(2)
-      stderr.should eq("sign.sh: #{ACCOUNT_GUIDANCE}sign.sh: #{ITEM_GUIDANCE}")
-      stdout.should be_empty
-
-      code, _, stderr = run_script("bin/lib/sign-app.sh", args, item.merge({"GALAXY_SIGNING_OP_ACCOUNT" => ""}))
-      code.should eq(2)
-      stderr.should eq("sign.sh: #{ACCOUNT_GUIDANCE}")
-
-      code, _, stderr = run_script("bin/lib/sign-app.sh", args, account.merge({"GALAXY_SIGNING_OP_ITEM" => ""}))
-      code.should eq(2)
-      stderr.should eq("sign.sh: #{ITEM_GUIDANCE}")
-
-      MALFORMED_ITEMS.each do |reference|
-        code, stdout, stderr = run_script("bin/lib/sign-app.sh", args, account.merge({"GALAXY_SIGNING_OP_ITEM" => reference}))
-        code.should eq(2), reference
-        stderr.should eq("sign.sh: #{MALFORMED_GUIDANCE}"), reference
-        stderr.should_not contain("Example")
-        stdout.should_not contain("Example")
-      end
-    end
-  end
-
-  it "sign-app.sh op gets past the check when both are set" do
-    with_app do |scratch|
-      code, _, stderr = run_script("bin/lib/sign-app.sh", ["op", (scratch / "Galaxy.app").to_s], account.merge(item),
-        {"op" => OP_SIGNED_OUT})
-      code.should eq(1)
-      stderr.should_not contain("GALAXY_SIGNING_OP")
-    end
-  end
 
   # create refuses first while certificates/release.der pins the identity.
   it "signing-identity exits 2 naming an unset or empty account, or an item that isn't op://VAULT/ITEM" do
@@ -193,25 +149,5 @@ describe "the signing scripts" do
       code.should eq(1), args.inspect
       stderr.should eq("bin/package: Galaxy releases are built on Apple Silicon (arm64) only.\n")
     end
-  end
-
-  it "sign-app.sh op says op isn't signed in, in ReleaseKit's words, and never signs ad hoc" do
-    with_app do |scratch|
-      calls = scratch / "calls"
-      code, _, stderr = run_script("bin/lib/sign-app.sh", ["op", (scratch / "Galaxy.app").to_s], account.merge(item), {
-        "op"       => "echo op >> '#{calls}'\n#{OP_SIGNED_OUT}",
-        "codesign" => "echo codesign >> '#{calls}'",
-      })
-      code.should eq(1)
-      stderr.should contain("Nothing was signed: 1Password's CLI isn't signed in at this machine")
-      File.read(calls).lines.should eq(["op"])
-    end
-  end
-
-  # A missing bundle stops it before codesign, so nothing is signed.
-  it "sign-app.sh adhoc needs neither variable" do
-    code, _, stderr = run_script("bin/lib/sign-app.sh", ["adhoc", "/nonexistent/Galaxy.app"], {} of String => String)
-    code.should eq(2)
-    stderr.should eq("sign.sh: not a binary or a .app bundle: /nonexistent/Galaxy.app\n")
   end
 end

@@ -237,8 +237,8 @@ export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'          # the identity's it
 ```
 
 Without either, or with an item that is not `op://VAULT/ITEM`, `bin/package`
-(and so `galaxy update --local`), `bin/release` and `bin/lib/sign-app.sh op`
-refuse with exit 2 before doing any work. `bin/package --local --sign adhoc`
+(and so `galaxy update --local`) and `bin/release` refuse with exit 2 before
+doing any work. `bin/package --local --sign adhoc`
 needs neither, and `bin/signing-identity --help` says what it does without
 the item variable.
 
