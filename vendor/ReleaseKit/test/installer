@@ -9,8 +9,8 @@
 #
 #   test/installer --install-sh FILE --archive FILE [--pass ARG]... \
 #       [--expect PATH]... [--absent PATH]... [--keep PATH]... [--version-cmd PATH] \
-#       [--helper PATH]... [--env NAME=VALUE]... [--wrapped true|false] \
-#       [--fetch gh|curl] [--certificate FILE] [--authority NAME]
+#       [--helper PATH]... [--retired PATH]... [--env NAME=VALUE]... \
+#       [--wrapped true|false] [--fetch gh|curl] [--certificate FILE] [--authority NAME]
 #
 #   --install-sh FILE   the installer under test, fed to `bash -s --` on stdin
 #   --archive FILE      a .tar.gz the app's package script wrote, holding a
@@ -26,6 +26,11 @@
 #                       file, renamed into place, beside --version-cmd's
 #                       binary, with the install record in the folder above,
 #                       and no link to it under HOME (.local/bin/NAME absent)
+#   --retired PATH      a file the app no longer installs, which an older
+#                       install left: seeded as a file before the first
+#                       install and as a link to nothing before --force's, and
+#                       gone after each, not even a link. A path inside HOME,
+#                       relative to it, with no empty, . or .. part
 #   --env NAME=VALUE    set for every run, in the otherwise empty environment
 #   --wrapped BOOL      whether check 6 holds the installer to rule 1's { … }
 #                       (default true; vendored into an app, the app's
@@ -48,7 +53,7 @@
 set -euo pipefail
 
 it_usage() {
-  echo "usage: test/installer --install-sh FILE --archive FILE [--pass ARG]... [--expect PATH]... [--absent PATH]... [--keep PATH]... [--version-cmd PATH] [--helper PATH]... [--env NAME=VALUE]... [--wrapped true|false] [--fetch gh|curl] [--certificate FILE] [--authority NAME]" >&2
+  echo "usage: test/installer --install-sh FILE --archive FILE [--pass ARG]... [--expect PATH]... [--absent PATH]... [--keep PATH]... [--version-cmd PATH] [--helper PATH]... [--retired PATH]... [--env NAME=VALUE]... [--wrapped true|false] [--fetch gh|curl] [--certificate FILE] [--authority NAME]" >&2
   exit 2
 }
 
@@ -59,6 +64,7 @@ passes=()
 expects=()
 absents=()
 helpers=()
+retireds=()
 keeps=()
 envs=()
 wrapped=""
@@ -81,6 +87,7 @@ while [ $# -gt 0 ]; do
     --expect) expects+=("${2:?--expect needs a path}"); shift ;;
     --absent) absents+=("${2:?--absent needs a path}"); shift ;;
     --helper) helpers+=("${2:?--helper needs a path}"); shift ;;
+    --retired) retireds+=("${2:?--retired needs a path}"); shift ;;
     --keep) keeps+=("${2:?--keep needs a path}"); shift ;;
     --version-cmd) version_cmd="${2:?--version-cmd needs a path}"; shift ;;
     -h|--help) it_usage ;;
@@ -105,6 +112,14 @@ fi
 [ -f "$install_sh" ] || { echo "installer: no install.sh at $install_sh" >&2; exit 2; }
 [ -f "$archive" ] || { echo "installer: no archive at $archive" >&2; exit 2; }
 [ -z "$certificate" ] || [ -f "$certificate" ] || { echo "installer: no certificate at $certificate" >&2; exit 2; }
+# A retired path is written before an install, so it must stay inside HOME.
+for r in ${retireds[@]+"${retireds[@]}"}; do
+  case "/$r/" in
+    *//*|*/./*|*/../*)
+      echo "installer: --retired takes a path inside the sandbox HOME, relative to it, with no empty, . or .. part, not '$r'" >&2
+      exit 2 ;;
+  esac
+done
 install_sh="$(cd "$(dirname "$install_sh")" && pwd)/$(basename "$install_sh")"
 archive="$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")"
 [ -z "$certificate" ] || certificate="$(cd "$(dirname "$certificate")" && pwd)/$(basename "$certificate")"
@@ -334,6 +349,42 @@ it_helpers() {
   done
 }
 
+# Puts each --retired path in place as an older install left it: a file, or
+# with "link", a link to nothing. Usage: it_seed_retired [link]
+it_seed_retired() {
+  local r
+  for r in ${retireds[@]+"${retireds[@]}"}; do
+    mkdir -p "$(dirname "$home/$r")"
+    if [ "${1:-}" = link ]; then
+      ln -s "$sandbox/nothing/$(basename "$r")" "$home/$r"
+    else
+      printf 'left by an older install\n' >"$home/$r"
+    fi
+  done
+}
+
+# Fails CHECK naming the first --retired path an install left, seeded as WHAT.
+# Usage: it_retired CHECK WHAT
+it_retired() {
+  local r
+  for r in ${retireds[@]+"${retireds[@]}"}; do
+    if [ -e "$home/$r" ] || [ -L "$home/$r" ]; then
+      it_fail "$1 left the retired $r, seeded as $2, in place: an install must remove it"
+    fi
+  done
+}
+
+# The --retired paths in words: "a", "a and b", "a, b and c".
+it_retired_names() {
+  local i words=""
+  for ((i = 0; i < ${#retireds[@]}; i++)); do
+    if ((i == 0)); then words="${retireds[i]}"
+    elif ((i == ${#retireds[@]} - 1)); then words="$words and ${retireds[i]}"
+    else words="$words, ${retireds[i]}"; fi
+  done
+  printf '%s' "$words"
+}
+
 it_home_stamps() {
   (cd "$home" && find . -exec stat -f '%N %i %Fm' {} +) | LC_ALL=C sort
 }
@@ -347,7 +398,8 @@ for k in ${keeps[@]+"${keeps[@]}"}; do
   cp "$home/$k" "$sandbox/kept/$i"
   i=$((i + 1))
 done
-it_ok "1 seeded ${#keeps[@]} kept path(s) with random bytes"
+it_seed_retired
+it_ok "1 seeded ${#keeps[@]} kept path(s) with random bytes${retireds[0]+, and the retired $(it_retired_names), for the install to remove}"
 
 it_run "$home" "$sandbox/out/from.log" --from "$copy"
 [ "$it_status" = 0 ] || it_fail "2 --from exits $it_status: $sandbox/out/from.log"
@@ -356,6 +408,7 @@ for e in ${expects[@]+"${expects[@]}"}; do
 done
 it_absent 2
 it_helpers 2
+it_retired "2 --from" "a file"
 installed_manifest="$(find "$home" -name installed-manifest.json -type f | head -1)"
 [ -n "$installed_manifest" ] || it_fail "2 --from wrote no installed-manifest.json"
 cmp -s "$installed_manifest" "$archive_manifest" \
@@ -364,7 +417,7 @@ if [ -n "$version_cmd" ]; then
   (cd "$sandbox/tmp" && it_env "$home" "$home/$version_cmd" --version) \
     >"$sandbox/out/version.log" 2>&1 || it_fail "2 $version_cmd --version fails: $sandbox/out/version.log"
 fi
-it_ok "2 --from installs: ${#expects[@]} expected path(s)${absents[0]+, none of ${#absents[@]} absent one(s)}${helpers[0]+, ${#helpers[@]} helper(s) unlinked beside the binary and below the record}, the archive's manifest${version_cmd:+, $version_cmd --version}"
+it_ok "2 --from installs: ${#expects[@]} expected path(s)${absents[0]+, none of ${#absents[@]} absent one(s)}${helpers[0]+, ${#helpers[@]} helper(s) unlinked beside the binary and below the record}, the archive's manifest${version_cmd:+, $version_cmd --version}${retireds[0]+, and the retired $(it_retired_names) removed}"
 
 before="$(it_expected_stamps)"
 it_run "$home" "$sandbox/out/up-to-date.log"
@@ -386,10 +439,13 @@ if [ -n "$version_cmd" ]; then
 fi
 helper_inodes=()
 for h in ${helpers[@]+"${helpers[@]}"}; do helper_inodes+=("$(stat -f %i "$home/$h")"); done
+# Over an install, as an update meets them, and as links this time.
+it_seed_retired link
 it_run "$home" "$sandbox/out/force.log" --force
 [ "$it_status" = 0 ] || it_fail "4 --force exits $it_status: $sandbox/out/force.log"
 it_absent 4
 it_helpers 4
+it_retired "4 --force" "a link to nothing"
 renamed="$version_cmd"
 if [ -n "$version_cmd" ]; then
   [ "$(stat -L -f %i "$home/$version_cmd")" != "$inode_before" ] \
@@ -402,10 +458,16 @@ for h in ${helpers[@]+"${helpers[@]}"}; do
   i=$((i + 1))
 done
 [ "${#helpers[@]}" = 0 ] || renamed="${renamed:+$renamed and }${#helpers[@]} helper(s)"
+retired_words=""
+if [ "${#retireds[@]}" = 1 ]; then
+  retired_words="; the retired $(it_retired_names), seeded as a link to nothing, removed"
+elif [ "${#retireds[@]}" -gt 1 ]; then
+  retired_words="; the retired $(it_retired_names), seeded as links to nothing, removed"
+fi
 if [ -n "$renamed" ]; then
-  it_ok "4 --force reinstalls, renaming $renamed into place"
+  it_ok "4 --force reinstalls, renaming $renamed into place$retired_words"
 else
-  it_ok "4 --force reinstalls (no --version-cmd, so the rename is not checked)"
+  it_ok "4 --force reinstalls (no --version-cmd, so the rename is not checked)$retired_words"
 fi
 
 before="$(it_home_stamps)"

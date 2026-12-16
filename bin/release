@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Releases Galaxy over ReleaseKit's release-core.sh (vendor/ReleaseKit), which
-# says how it is run (bin/release --help). Galaxy's own part: its checks, make
-# check beside make app-check; where A+ installs the approval source; and its
-# own check of the archive, its static linking.
+# says how it is run (bin/release --help). Galaxy's own part: which checks it
+# runs, make check and make app-check; where A+ installs the approval source;
+# and its own check of the archive, its static linking.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/app.sh
 . "$root/bin/lib/app.sh"
-# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/side-by-side.sh
-. "$root/vendor/ReleaseKit/scripts/side-by-side.sh"
+# ReleaseKit runs them side by side, each with a log shown only on failure.
+# They share no folder, the tools' builds being under tools/ and the app's in
+# GalaxyApp/build.
+# shellcheck disable=SC2034 # read by ReleaseKit's release-core.sh
+RK_RELEASE_GATES="check app-check"
 # galaxy --version prints this version, which must be VERSION's.
 RK_VERSION_CHECK="tools/galaxy/shard.yml"
 # The name Kelly's word must hold as a word of its own: galaxy, not galaxy-x.
@@ -17,20 +20,6 @@ RK_VERSION_CHECK="tools/galaxy/shard.yml"
 RK_APPROVAL_NAMES="galaxy"
 # shellcheck disable=SC2034 # read by ReleaseKit's approval-source-load.sh
 RK_APPROVAL_SOURCE_PATH="${RK_APPROVAL_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/approval-source.sh}}"
-
-# Side by side: they share no folder, the tools' builds being under tools/ and
-# the app's in GalaxyApp/build. Passing checks print a great deal to stderr
-# (expected spec errors, Xcode's simulator warnings), so each keeps a log
-# shown only on failure. Called bare, so a failed check ends the hook here,
-# its logs kept.
-rk_release_checks() {
-  local logs
-  logs="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-release-checks.XXXXXX")"
-  rk_job() { make "$1"; }
-  rk_say "Running make check and make app-check side by side"
-  rk_side_by_side "$logs" check app-check >&3
-  rm -rf "${logs:?}"
-}
 
 # What ReleaseKit's verification leaves to Galaxy: its static linking.
 rk_verify() {

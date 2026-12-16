@@ -183,7 +183,8 @@ describe "the signing scripts" do
       {"op" => OP_SIGNED_OUT})
     code.should eq(1)
     stderr.should_not contain("GALAXY_SIGNING_OP")
-    stderr.should contain("bin/package: sweep failed; nothing was packaged or signed.")
+    # The sweep and the build fail side by side, either first.
+    stderr.should match(/^bin\/package: [a-z, -]+ failed; nothing was packaged or signed\.$/m)
   end
 
   it "bin/package refuses an Intel Mac before any check, signing either way" do

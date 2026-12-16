@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Records a gate that passed on a clean tree, for that exact commit, so the
+# app's release, and the package step inside it, trust it rather than run the
+# gate again (README.md, "A gate's record"). Run by make, never by hand,
+# through releasekit.mk:
+#
+#   gate-record --start
+#       Prints the commit when the app's tree is clean, else "-". releasekit.mk
+#       reads it once, as the top-level make reads the Makefile
+#       (RK_GATE_START, beside RK_GATE_ROOT, its folder).
+#   gate-record --passed GATE [COVERED]...
+#       A gate target's last line (RK_GATE_PASSED): make reached it, so every
+#       line before it passed. Records GATE, vouching for each COVERED target
+#       it ran too, when the tree is the clean commit make started on. A tree
+#       that had changes from the start records nothing, saying nothing; one
+#       that changed while the gate ran records nothing, saying so, as does a
+#       make told anything that changes what it runs (rkgr_make_why), or one
+#       that can't be found. Either way it exits 0: what ran, ran.
+#
+# The record holds the toolchain as the app's own bin/package --toolchain
+# prints it, read from the app's settings. Exit 2 for words it doesn't take,
+# or when run outside make.
+set -euo pipefail
+rkgr_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=SCRIPTDIR/gates.sh
+. "$rkgr_here/gates.sh"
+rkgr_root="$(cd "$rkgr_here/../../.." && pwd -P)"
+
+rkgr_usage() {
+  echo "usage: gate-record --start, or gate-record --passed GATE [COVERED]..., as a make target's last line (RK_GATE_PASSED)" >&2
+  exit 2
+}
+# Usage: rkgr_commit: the app's commit when its tree is clean, else "-".
+rkgr_commit() {
+  local rkgr_head
+  rkgr_head="$(git -C "$rkgr_root" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || { echo -; return 0; }
+  if [[ -n "$(git -C "$rkgr_root" status --porcelain 2>/dev/null || echo unreadable)" ]]; then echo -; else echo "$rkgr_head"; fi
+}
+
+# Why make's words, as MAKEFLAGS or a command line holds them, change what a
+# gate runs, in plain words; nothing when they don't. -k is let through:
+# MEASURED (GNU Make 3.81), under it a failing line still ends its recipe, and
+# a target whose prerequisite failed is "not remade", its recipe never run.
+# Usage: rkgr_words_why FLAGS|ARGS WORD...: with FLAGS, a first word without
+# its "-" is short options, as make writes MAKEFLAGS.
+rkgr_words_why() {
+  local rkgr_from="$1" rkgr_word rkgr_name rkgr_long rkgr_i rkgr_first=true
+  shift
+  while (( $# > 0 )); do
+    rkgr_word="$1"
+    shift
+    if $rkgr_first && [[ "$rkgr_from" == FLAGS && "$rkgr_word" != -* ]]; then rkgr_word="-$rkgr_word"; fi
+    rkgr_first=false
+    case "$rkgr_word" in
+      --)
+        for rkgr_word in "$@"; do
+          [[ "$rkgr_word" != *=* ]] || { echo "make was given a variable on its command line"; return 0; }
+        done
+        return 0 ;;
+      --?*)
+        rkgr_name="${rkgr_word#--}"
+        rkgr_name="${rkgr_name%%=*}"
+        # Make takes any long option by an unambiguous start of its name.
+        for rkgr_long in ignore-errors environment-overrides old-file assume-old what-if new-file assume-new \
+            file makefile just-print dry-run recon touch question; do
+          [[ -n "$rkgr_name" && "$rkgr_long" == "$rkgr_name"* ]] || continue
+          rkgr_option_why "$rkgr_long"
+          return 0
+        done
+        if [[ "$rkgr_word" != *=* && ( directory == "$rkgr_name"* || include-dir == "$rkgr_name"* ) && $# -gt 0 ]]; then shift; fi ;;
+      -?*)
+        for (( rkgr_i = 1; rkgr_i < ${#rkgr_word}; rkgr_i++ )); do
+          case "${rkgr_word:rkgr_i:1}" in
+            [ienqtofW]) rkgr_option_why "${rkgr_word:rkgr_i:1}"; return 0 ;;
+            # The rest of the word, or the next word, is the option's own.
+            [CI]) if (( rkgr_i == ${#rkgr_word} - 1 && $# > 0 )); then shift; fi; break ;;
+            [jlO]) break ;;
+          esac
+        done ;;
+      *=*) echo "make was given a variable on its command line"; return 0 ;;
+    esac
+  done
+}
+
+# Usage: rkgr_option_why OPTION: one make option's change, in plain words.
+rkgr_option_why() {
+  case "$1" in
+    i|ignore-errors) echo "make was told to ignore failing commands" ;;
+    e|environment-overrides) echo "make was told to let the environment override the Makefile" ;;
+    o|W|old-file|assume-old|what-if|new-file|assume-new) echo "make was told to take some targets as up to date or as changed" ;;
+    f|file|makefile) echo "make was told which makefile to read" ;;
+    *) echo "make was told not to run its commands" ;;
+  esac
+}
+
+# Why the make that ran this gate may not have run all of it as its Makefile
+# says, in plain words; nothing when it ran it as written. Read from
+# MAKEFLAGS, which holds what every make above this one was told but -f, -o
+# and -W, and from the top-level make's own command line, which holds those:
+# the MAKELEVEL-th make up the chain of parents, as each make below it
+# counts one. Without it, its place can't be told.
+rkgr_make_why() {
+  local rkgr_level="${MAKELEVEL:-}" rkgr_pid="$PPID" rkgr_found=0 rkgr_comm="" rkgr_args="" rkgr_why rkgr_words=()
+  read -r -a rkgr_words <<<"${MAKEFLAGS:-}"
+  rkgr_why="$(rkgr_words_why FLAGS ${rkgr_words[@]+"${rkgr_words[@]}"})"
+  [[ -z "$rkgr_why" ]] || { echo "$rkgr_why"; return 0; }
+  [[ "$rkgr_level" =~ ^[1-9][0-9]*$ ]] || { echo "the make that ran it couldn't be found"; return 0; }
+  while (( rkgr_found < rkgr_level )); do
+    if ! [[ "$rkgr_pid" =~ ^[0-9]+$ ]] || (( rkgr_pid <= 1 )) || ! rkgr_comm="$(ps -ww -o comm= -p "$rkgr_pid" 2>/dev/null)"; then
+      echo "the make that ran it couldn't be found"
+      return 0
+    fi
+    case "${rkgr_comm##*/}" in
+      make|gmake|gnumake) rkgr_found=$(( rkgr_found + 1 )) ;;
+    esac
+    (( rkgr_found == rkgr_level )) && break
+    rkgr_pid="$(ps -o ppid= -p "$rkgr_pid" 2>/dev/null | tr -d ' ')" || rkgr_pid=""
+  done
+  if ! rkgr_args="$(ps -ww -o args= -p "$rkgr_pid" 2>/dev/null)" || [[ -z "$rkgr_args" ]]; then
+    echo "the make that ran it couldn't be found"
+    return 0
+  fi
+  # Its program, which may hold a space, then its words.
+  if [[ "$rkgr_args" == "$rkgr_comm"* ]]; then rkgr_args="${rkgr_args#"$rkgr_comm"}"; else rkgr_args="${rkgr_args#* }"; fi
+  rkgr_words=()
+  read -r -a rkgr_words <<<"$rkgr_args"
+  rkgr_words_why ARGS ${rkgr_words[@]+"${rkgr_words[@]}"}
+}
+
+case "${1:-}" in
+  --start)
+    [[ $# -eq 1 ]] || rkgr_usage
+    rkgr_commit
+    exit 0 ;;
+  --passed) shift ;;
+  *) rkgr_usage ;;
+esac
+[[ $# -ge 1 ]] || rkgr_usage
+[[ -n "${MAKELEVEL:-}" ]] || {
+  echo "gate-record: records a gate only as its make target's last line, \$(RK_GATE_PASSED), after everything before it passed" >&2
+  exit 2
+}
+for rkgr_word in "$@"; do
+  rk_gate_name "$rkgr_word" || { echo "gate-record: '$rkgr_word' can't name a make target" >&2; exit 2; }
+done
+rkgr_gate="$1"
+shift
+
+# The tree as make found it, in this app: a clean commit, or nothing to record.
+rkgr_start="${RK_GATE_START:-}"
+[[ "${RK_GATE_ROOT:-}" == "$rkgr_root" && "$rkgr_start" =~ ^[0-9a-f]{40}$ ]] || exit 0
+rkgr_why="$(rkgr_make_why)"
+if [[ -n "$rkgr_why" ]]; then
+  echo "$rkgr_gate ran, but $rkgr_why, so it wasn't recorded" >&2
+  exit 0
+fi
+if [[ "$(rkgr_commit)" != "$rkgr_start" ]]; then
+  echo "$rkgr_gate passed, but the tree changed while it ran, so it wasn't recorded for ${rkgr_start:0:12}" >&2
+  exit 0
+fi
+if ! rkgr_toolchain="$("$rkgr_root/bin/package" --toolchain 2>/dev/null)"; then
+  echo "$rkgr_gate passed, but bin/package couldn't say this machine's toolchain, so it wasn't recorded" >&2
+  exit 0
+fi
+if ! rkgr_why="$(rk_gate_write "$rkgr_gate" "$rkgr_start" "$(rk_gate_kit "$rkgr_here")" "$rkgr_toolchain" "$@" 2>&1)"; then
+  echo "$rkgr_gate passed, but it wasn't recorded: $rkgr_why" >&2
+  exit 0
+fi
+echo "$rkgr_gate passed on ${rkgr_start:0:12}: recorded, so its release won't run it again"

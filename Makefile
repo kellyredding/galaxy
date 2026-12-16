@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean
 
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
@@ -169,8 +169,15 @@ app-build:
 app-smoke:
 	$(MAKE) -C GalaxyApp smoke
 
+# The sweep for the shapes Swift miscompiles, a gate bin/package runs beside
+# the build.
+app-sweep:
+	$(MAKE) -C GalaxyApp sweep
+
+# A release gate: its record covers the sweep, which the app's check runs.
 app-check:
 	$(MAKE) -C GalaxyApp check
+	@$(RK_GATE_PASSED) app-sweep
 
 app-release:
 	$(MAKE) -C GalaxyApp release
@@ -240,7 +247,9 @@ TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 # test on the galaxy they built. make 3.81, the one macOS ships, can't keep -j's output
 # apart by target, which is why the runner runs them rather than -j.
 #
-# Deliberately not wired into `all`, which is a build target.
+# Deliberately not wired into `all`, which is a build target. A release gate:
+# run on a clean commit, its last line records it for that commit's release.
 check: audit scripts-check
 	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(TOOLS)
 	$(MAKE) forwarder-test
+	@$(RK_GATE_PASSED)

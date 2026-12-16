@@ -49,10 +49,11 @@ check:
 app-check:
 	@"$(TR_STUB)" app-check
 EOF
-# bin/package: its preflight passes; packaging records itself and exits 3,
-# which the release passes on.
+# bin/package: its preflight passes; it names a toolchain, for the gates'
+# records, recording nothing; packaging records itself and exits 3, which the
+# release passes on.
 # shellcheck disable=SC2016 # the stand-in's own $1 and $TR_DIR
-printf '#!/bin/sh\nif [ "$1" = --preflight ]; then echo preflight >>"$TR_DIR/calls"; exit 0; fi\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
+printf '#!/bin/sh\nif [ "$1" = --preflight ]; then echo preflight >>"$TR_DIR/calls"; exit 0; fi\nif [ "$1" = --toolchain ]; then echo "toolchain: the stand-in"; exit 0; fi\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
 chmod +x "$r/bin/package"
 git init --quiet -b main "$r"
 git -C "$r" add -A

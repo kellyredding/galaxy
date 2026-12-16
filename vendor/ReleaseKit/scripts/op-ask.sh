@@ -125,7 +125,7 @@ rk_op_say_bad_wait() {
 # most once: the bad wait (rk_op_say_bad_wait) before the first ask, "Approve
 # the 1Password prompt to sign LABEL (op said: ERROR)" after the first
 # failure, and the wait (rk_op_say_waiting) before the first pause. It prints
-# no last line and calls no hook: rk_op_say_ended and rk_op_hook do. The wait
+# no last line, which rk_op_say_ended does, and calls no hook. The wait
 # is checked only between asks, never cutting one short, since its prompt may
 # be being approved. Usage: rk_op_ask LABEL FETCH [STOP]
 rk_op_ask() {
@@ -198,18 +198,11 @@ rk_op_say_ended() {
   return 0
 }
 
-# Runs the caller's HOOK ARG..., when a function of that name is defined, in a
-# subshell under set -e, all its output on stderr: a failing command in it ends
-# it there, and nothing in it can end the caller. Its status is ignored and the
-# caller's own set -e is as it was. Call it bare, never in an if, || or &&:
-# there bash drops set -e for everything below, the hook included.
-# Usage: rk_op_hook HOOK [ARG]...
+# Runs nothing and returns 0, whatever HOOK names, defined or not. It ran the
+# one hook of the app's a key source could, the app's advice once 1Password at
+# this machine gave up, which the release after 0.6.0 took away: the kit gives
+# no app's advice. It stays so a key source that still calls it, or guards on
+# it, loads and signs as one that doesn't. Usage: rk_op_hook HOOK [ARG]...
 rk_op_hook() {
-  declare -F "$1" >/dev/null || return 0
-  local rk_op_errexit=false
-  case $- in *e*) rk_op_errexit=true ;; esac
-  set +e
-  (set -e; "$@") >&2
-  if $rk_op_errexit; then set -e; fi
   return 0
 }

@@ -26,7 +26,10 @@
 #   5  with no helper beside it, the program exits 1, prints nothing on
 #      stdout, and on stderr only ReleaseKit's line
 #      (update-forward.sh's rk_update_forward_line), naming APP and the
-#      folder it is in
+#      folder it is in; and with one there that can't be run, a file that
+#      isn't executable and one that is but isn't a program (a line of shell
+#      with no #!), it runs neither, exits 1, prints nothing on stdout, and on
+#      stderr only ReleaseKit's line for that (rk_update_forward_cant_run_line)
 # and, with --doctor:
 #   6  doctor runs the helper beside the program as its child, --doctor its
 #      first word
@@ -126,18 +129,30 @@ chmod +x "$fw_decoy/releasekit-update"
 fw_decoy_ran() { [ -s "$fw_decoy_log" ]; }
 
 # Usage: fw_run BEHAVIOUR [WORD]...: the copy's update with WORDS, stdin "the
-# input", the helper doing BEHAVIOUR (none: no helper), the decoy first on
-# PATH; sets fw_status and fw_pid, stdout and stderr in the sandbox.
+# input", the helper doing BEHAVIOUR (none: no helper; unexecutable: the
+# stand-in, not executable; not-a-program: an executable line of shell with no
+# #!, which logs if a shell runs it), the decoy first on PATH; sets fw_status
+# and fw_pid, stdout and stderr in the sandbox.
 fw_run() {
   local how="$1"
   shift
   rm -f "$fw_bin/releasekit-update" "$fw_bin/behaviour"
   : >"$fw_log"
   : >"$fw_decoy_log"
-  if [ "$how" != none ]; then
-    cp "$fw_sandbox/releasekit-update" "$fw_bin/releasekit-update"
-    printf '%s\n' "$how" >"$fw_bin/behaviour"
-  fi
+  case "$how" in
+    none) ;;
+    unexecutable)
+      cp "$fw_sandbox/releasekit-update" "$fw_bin/releasekit-update"
+      chmod 644 "$fw_bin/releasekit-update"
+      printf '0\n' >"$fw_bin/behaviour" ;;
+    not-a-program)
+      # shellcheck disable=SC2016 # expanded only if a shell runs the file
+      printf 'echo "run as a script: $*" >>%q\n' "$fw_log" >"$fw_bin/releasekit-update"
+      chmod 755 "$fw_bin/releasekit-update" ;;
+    *)
+      cp "$fw_sandbox/releasekit-update" "$fw_bin/releasekit-update"
+      printf '%s\n' "$how" >"$fw_bin/behaviour" ;;
+  esac
   fw_status=0
   # Ctrl-C's run is a process group of its own, as a terminal's foreground
   # job is, so the signal reaches it alone; job control is on for that fork
@@ -153,13 +168,15 @@ fw_run() {
   # program left running is given 5 seconds to end, so no run overlaps the next.
   fw_waited=false
   if grep -qx "helper ended" "$fw_log"; then fw_waited=true; fi
-  if [ "$how" != none ]; then
-    local tries=0
-    while ! grep -qx "helper ended" "$fw_log" && [ "$tries" -lt 25 ]; do
-      sleep 0.2
-      tries=$((tries + 1))
-    done
-  fi
+  case "$how" in
+    none|unexecutable|not-a-program) ;;
+    *)
+      local tries=0
+      while ! grep -qx "helper ended" "$fw_log" && [ "$tries" -lt 25 ]; do
+        sleep 0.2
+        tries=$((tries + 1))
+      done ;;
+  esac
 }
 
 fw_run 0 one
@@ -217,7 +234,19 @@ fw_want="$(. "$fw_here/../scripts/update-forward.sh" && rk_update_forward_line "
 [ ! -s "$fw_sandbox/stdout" ] || fw_fail "5 with no helper beside it, update printed on stdout: $fw_sandbox/stdout"
 [ "$(cat "$fw_sandbox/stderr")" = "$fw_want" ] \
   || fw_fail "5 with no helper beside it, update said other than ReleaseKit's line ($fw_sandbox/stderr), which is: $fw_want"
-fw_ok "5 with no helper beside it, update exits 1, saying ReleaseKit's line, naming $fw_app"
+# shellcheck source=SCRIPTDIR/../scripts/update-forward.sh
+fw_want="$(. "$fw_here/../scripts/update-forward.sh" && rk_update_forward_cant_run_line "$fw_app" "$fw_bin")"
+for fw_how in "unexecutable:one that isn't executable" "not-a-program:one that isn't a program"; do
+  fw_what="${fw_how#*:}"
+  fw_run "${fw_how%%:*}" --version 1.2.3
+  ! fw_decoy_ran || fw_fail "5 with $fw_what beside it, update ran the releasekit-update PATH finds; say ReleaseKit's line instead"
+  [ ! -s "$fw_log" ] || fw_fail "5 with $fw_what beside it, update ran it anyway: $fw_log"
+  [ "$fw_status" = 1 ] || fw_fail "5 with $fw_what beside it, update exits $fw_status, not 1: $fw_sandbox/stderr"
+  [ ! -s "$fw_sandbox/stdout" ] || fw_fail "5 with $fw_what beside it, update printed on stdout: $fw_sandbox/stdout"
+  [ "$(cat "$fw_sandbox/stderr")" = "$fw_want" ] \
+    || fw_fail "5 with $fw_what beside it, update said other than ReleaseKit's line ($fw_sandbox/stderr), which is: $fw_want"
+done
+fw_ok "5 with no helper beside it, or one that can't be run (not executable, not a program), update exits 1, saying ReleaseKit's line for each, naming $fw_app"
 
 if $fw_doctor; then
   fw_sub=doctor

@@ -2,9 +2,9 @@
 # Packages Galaxy over ReleaseKit's package-core.sh (vendor/ReleaseKit), which
 # writes the one archive install.sh installs and says how it is run
 # (bin/package --help). Galaxy's own part: the sweep for the shapes Swift
-# miscompiles, then every tool, the smoke checks built Release with the
-# compiler canary, and Galaxy.app built Release, all side by side, for Apple
-# Silicon and Intel; and the manifest field galaxy doctor reads.
+# miscompiles, run beside the build; every tool, the smoke checks built Release
+# with the compiler canary, and Galaxy.app built Release, all side by side, for
+# Apple Silicon and Intel; and the manifest field galaxy doctor reads.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,13 +17,14 @@ RK_TOOLS="make xcodegen ast-grep crystal shards node"
 RK_XCODE_COMPONENTS="MetalToolchain"
 
 # The sweep refuses in a second what the smoke checks would find only after
-# minutes.
-rk_checks() {
-  rk_say "Sweeping the app for the shapes Swift miscompiles"
-  rk_run_logged sweep make -C GalaxyApp sweep
-}
+# minutes. It only reads, so it runs beside the build, and make app-check's
+# record covers it, since the app's check runs it.
+# shellcheck disable=SC2034 # read by ReleaseKit's package-core.sh
+RK_PACKAGE_GATES="app-sweep"
 
-# One build, run side by side with the rest by ReleaseKit's runner.
+# One build, run side by side with the rest by ReleaseKit's runner. The kit
+# puts it back inside the build's job, where rk_build runs it.
+# shellcheck disable=SC2329 # called by ReleaseKit's side-by-side.sh
 rk_job() {
   case "$1" in
     build-app) make -C GalaxyApp -o generate release ;;

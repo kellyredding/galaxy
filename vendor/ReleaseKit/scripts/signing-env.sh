@@ -54,14 +54,6 @@
 #       all, once the throwaway keychain is deleted and off the search list.
 #       Its own status is ignored. It must end on its own; Ctrl-C still stops
 #       it.
-#   rk_fetch_failed ERROR
-#       Called once when 1Password at this machine gives up for good (once
-#       its wait is up, or at once when op isn't signed in or isn't installed),
-#       with op's last error,
-#       after ReleaseKit's own lines (rk_signing_at_machine),
-#       everything it prints going to stderr: advice only the app knows. Its
-#       status is ignored. A key source hook that fetches some other way calls
-#       it itself when its own fetch gives up.
 
 RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
 # shellcheck source=SCRIPTDIR/settings.sh
@@ -91,26 +83,16 @@ fi
 
 # 1Password at this machine alone: FETCH until it succeeds or RK_SIGNING_WAIT
 # (default 120 seconds) is up, or at once when op's CLI isn't signed in or
-# isn't installed, then
-# ReleaseKit's last lines and the app's rk_fetch_failed. RK_SIGNING_TRIES,
-# a whole number above 0, also caps the asks, and RK_SIGNING_PAUSE sets the
-# seconds between them (default 3). The retries give a prompt still on screen
-# time to be approved. Usage: rk_signing_at_machine LABEL FETCH
+# isn't installed, then ReleaseKit's last lines, which say in plain words what
+# went wrong, and no app's. RK_SIGNING_TRIES, a whole number above 0, also caps
+# the asks, and RK_SIGNING_PAUSE sets the seconds between them (default 3). The
+# retries give a prompt still on screen time to be approved.
+# Usage: rk_signing_at_machine LABEL FETCH
 rk_signing_at_machine() {
   local RK_OP_TRIES="${RK_SIGNING_TRIES-}" RK_OP_PAUSE="${RK_SIGNING_PAUSE-}" RK_OP_WAIT="${RK_SIGNING_WAIT-120}"
   if rk_op_ask "$1" "$2"; then return 0; fi
   rk_op_say_ended "$1"
-  rk_op_hook rk_fetch_failed "$RK_OP_ERROR"
   return 1
-}
-
-# 1Password at this machine gave up for good: the app's rk_fetch_failed ERROR,
-# as rk_op_hook runs a hook. Kept by name for key sources built before 0.4.0;
-# it is not on the list a key source may use (key-source-api.sh), so a newer
-# one runs rk_op_hook rk_fetch_failed ERROR itself.
-# Usage: rk_signing_fetch_failed ERROR
-rk_signing_fetch_failed() {
-  rk_op_hook rk_fetch_failed "$1"
 }
 
 # The account the app's setting names, or empty.
@@ -183,7 +165,6 @@ rk_signing_obtain() {
     echo "  (rk_key_source sets RK_KEY_VIA to local or remote.)" >&2
     return 1
   fi
-  # Bare, so set -e holds in the app's rk_fetch_failed, which it may call.
   rk_signing_at_machine "$2" "$4"; rkso_status=$?
   (( rkso_status == 0 )) || return "$rkso_status"
   RK_KEY_VIA=local

@@ -3,7 +3,9 @@
 # What an installed key source and ReleaseKit hold each other to, kept from
 # 0.4.0 on: a later release may add a name here, but never changes what one
 # means, and a new behaviour gets a new name (README.md, "The 1Password wait,
-# for a key source"). It is vendored with the scripts, so a key source's own
+# for a key source"). A name is taken away only as a break the README's "What
+# X breaks" records, as the release after 0.6.0 took away the app's hook
+# below. It is vendored with the scripts, so a key source's own
 # check can source it from vendor/ReleaseKit/scripts/ and hold its file to
 # these names. Nothing of ReleaseKit's sources it.
 
@@ -34,5 +36,8 @@ RK_KEY_SOURCE_API_SLOTS=(rk_key_source rk_key_done rk_key_source_possible rk_key
 # declarations.
 RK_KEY_SOURCE_API_ANSWERS=(RK_KEY_VIA RK_KEY_PASSWORD RK_KEY_SOURCE_COMMAND RK_KEY_SOURCE_NAME)
 
-# The app's hook it may run through rk_op_hook.
-RK_KEY_SOURCE_API_HOOKS=(rk_fetch_failed)
+# The app's hooks it may run through rk_op_hook: none. The one there was,
+# rk_fetch_failed, the app's advice once 1Password at this machine gave up,
+# went in the release after 0.6.0, and rk_op_hook now runs nothing, so a key
+# source that still calls it signs and fails as one that doesn't.
+RK_KEY_SOURCE_API_HOOKS=()

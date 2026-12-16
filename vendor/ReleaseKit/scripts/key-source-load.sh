@@ -106,9 +106,11 @@ rk_key_source_unload() {
 # FILE, with a leading HOME as ~. Usage: rk_key_source_shown FILE
 rk_key_source_shown() { rk_source_shown "$1"; }
 
-# Usage: rk_key_source_say_too_old FILE
+# The file failed, or lacks a slot this ReleaseKit calls (one guarded on a
+# function this ReleaseKit lacks defines none): said as what it is, never as
+# a guess at which of the two is older. Usage: rk_key_source_say_too_old FILE
 rk_key_source_say_too_old() {
-  echo "Signing at this machine: the key source at $(rk_key_source_shown "$1") is older than ${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}'s signing; install it again" >&2
+  echo "Signing at this machine: the key source at $(rk_key_source_shown "$1") doesn't define what $(rk_app_name)'s signing needs; install it again" >&2
 }
 
 # Usage: rk_key_source_say_no_command FILE COMMAND

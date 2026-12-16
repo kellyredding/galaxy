@@ -11,6 +11,11 @@
 #   fetch=gh|curl                      default gh
 #   local_sign=auto|op                 default auto
 
+# The app's name in words, the same in every core and every file another app
+# installs (an approval source's lines): RK_DISPLAY_NAME, else RK_TOOL, else
+# "this app". Usage: rk_app_name
+rk_app_name() { printf '%s' "${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}"; }
+
 # Each setting, then every value it takes, its default first.
 rk_settings_known() {
   printf '%s\n' \

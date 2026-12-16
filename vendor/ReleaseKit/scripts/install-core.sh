@@ -45,12 +45,20 @@
 #                  full-disk-access. After an install, one line for each that
 #                  macOS no longer matches to the bundle's signature, saying
 #                  to renew it in System Settings (default: none)
-#   RK_LAUNCH_AGENT  the label of the launch agent that runs the app's bundle:
-#                  a copy still running the build from before the install is
-#                  restarted through it (launchctl kickstart -k), unless
-#                  --no-register, and said restarted once its old processes
-#                  have ended (default: none, and the closing line says to
-#                  restart it now)
+#   RK_LAUNCH_AGENT  the label of the launch agent that runs the app's bundle,
+#                  or the binary RK_LAUNCH_AGENT_BINARY names: a copy still
+#                  running the build from before the install is restarted
+#                  through it (launchctl kickstart -k), unless --no-register,
+#                  and said restarted once its old processes have ended
+#                  (default: none, and the closing line says to restart it now)
+#   RK_LAUNCH_AGENT_BINARY  the binary of RK_BINARIES or RK_HELPERS the launch
+#                  agent runs, in place of a bundle: a copy launchd started
+#                  still running it from before the install is restarted, or
+#                  said to need it, as a bundle's is (default: none, the
+#                  agent runs the bundle)
+#   RK_RESTART_COMMAND  what restarts the app, for a closing "Restart APP
+#                  with: …" line after one saying it must be restarted now
+#                  (default: none, and no such line)
 #   RK_ROOT_VAR    the name of the variable the app's own commands read its
 #                  root from (A_TOOL_ROOT, say): set to anything but
 #                  RK_ROOT_DIR (a trailing / aside), as a test sandboxing the
@@ -175,6 +183,13 @@ for rki_g in ${RK_PRIVACY_GRANTS:-}; do
 done
 [[ -z "${RK_LAUNCH_AGENT:-}" || "$RK_LAUNCH_AGENT" =~ ^[A-Za-z0-9._-]+$ ]] \
   || rk_die "RK_LAUNCH_AGENT takes a launch agent's label, not $RK_LAUNCH_AGENT"
+if [[ -n "${RK_LAUNCH_AGENT_BINARY:-}" ]]; then
+  [[ -n "${RK_LAUNCH_AGENT:-}" ]] \
+    || rk_die "RK_LAUNCH_AGENT_BINARY names the binary RK_LAUNCH_AGENT's launch agent runs; set RK_LAUNCH_AGENT too"
+  [[ "$RK_LAUNCH_AGENT_BINARY" =~ ^[A-Za-z0-9._+-]+$ \
+     && " $RK_BINARIES ${RK_HELPERS:-} " == *" $RK_LAUNCH_AGENT_BINARY "* ]] \
+    || rk_die "RK_LAUNCH_AGENT_BINARY takes a binary RK_BINARIES or RK_HELPERS names, not $RK_LAUNCH_AGENT_BINARY"
+fi
 
 # --- A test's install, never into this account's own home ---------------------
 
@@ -307,21 +322,8 @@ fi
 tar -xzf "$rki_work/$RK_ASSET" -C "$rki_work" || rk_die "could not unpack $RK_ASSET"
 rki_pkg="$rki_work/$RK_TOOL"
 [[ -f "$rki_pkg/manifest.json" ]] || rk_die "$RK_ASSET is not a release archive of $RK_DISPLAY_NAME"
-# A release from before the app shipped releasekit-update has neither the
-# helper nor its settings, the manifest's update field: it installs without
-# the helper, and any installed copy goes, since it would read settings the
-# new record no longer holds. With the field, the helper must be there.
-rki_dropped=()
-rki_shipped=()
-for rki_h in ${rki_helpers[@]+"${rki_helpers[@]}"}; do
-  if [[ "$rki_h" == releasekit-update && ! -e "$rki_pkg/bin/$rki_h" ]] \
-     && ! grep -q '^  "update": ' "$rki_pkg/manifest.json"; then
-    rki_dropped+=("$rki_h")
-  else
-    rki_shipped+=("$rki_h")
-  fi
-done
-rki_helpers=(${rki_shipped[@]+"${rki_shipped[@]}"})
+# Every binary and helper the installer names must be in the archive, a
+# release from before the app shipped a helper included.
 for rki_b in "${rki_binaries[@]}" ${rki_helpers[@]+"${rki_helpers[@]}"}; do
   [[ -x "$rki_pkg/bin/$rki_b" ]] || rk_die "$RK_ASSET is not a release archive of $RK_DISPLAY_NAME (no bin/$rki_b)"
 done
@@ -436,9 +438,6 @@ fi
 for rki_h in ${rki_helpers[@]+"${rki_helpers[@]}"}; do
   rk_step "Helper:    $RK_BIN_DIR/$rki_h (not linked)"
 done
-for rki_h in ${rki_dropped[@]+"${rki_dropped[@]}"}; do
-  rk_step "Helper:    no $rki_h: this release came before it, and any installed copy is removed"
-done
 for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
   rk_step "App:       $RK_APPS_DIR/$rki_a"
 done
@@ -483,6 +482,16 @@ rk_say ""
 # --- Install -----------------------------------------------------------------
 
 mkdir -p "$RK_BIN_DIR" "$RK_LOCAL_BIN"
+# The binary the launch agent runs, as a copy launchd started (its parent pid
+# 1) runs it from before the install: those pids, for the closing lines. A
+# copy a person or a command started, this install's own caller among them,
+# has another parent, and is never restarted or waited for.
+rki_agent_pids=""
+if [[ -n "${RK_LAUNCH_AGENT_BINARY:-}" ]]; then
+  rki_agent_pids="$(ps -axo pid=,ppid=,command= 2>/dev/null \
+    | awk -v p="$RK_BIN_DIR/$RK_LAUNCH_AGENT_BINARY" '{ pid = $1; ppid = $2; sub(/^ *[0-9]+ +[0-9]+ /, "") }
+        ppid == 1 && ($0 == p || index($0, p " ") == 1) { printf "%s ", pid }' || true)"
+fi
 # A new file moved over the old one, rather than copied onto it, so a running
 # copy keeps its pages and macOS sees a fresh signature.
 for rki_b in "${rki_binaries[@]}"; do
@@ -501,15 +510,6 @@ for rki_h in ${rki_helpers[@]+"${rki_helpers[@]}"}; do
     rm -f "${RK_LOCAL_BIN:?}/${rki_h:?}"
   fi
   rk_step "Installed $rki_h"
-done
-for rki_h in ${rki_dropped[@]+"${rki_dropped[@]}"}; do
-  if [[ -L "$RK_LOCAL_BIN/$rki_h" && "$(readlink "$RK_LOCAL_BIN/$rki_h")" == "$RK_BIN_DIR/$rki_h" ]]; then
-    rm -f "${RK_LOCAL_BIN:?}/${rki_h:?}"
-  fi
-  if [[ -e "$RK_BIN_DIR/$rki_h" || -L "$RK_BIN_DIR/$rki_h" ]]; then
-    rm -f "${RK_BIN_DIR:?}/${rki_h:?}"
-    rk_step "Removed $rki_h, which this release came before"
-  fi
 done
 # A bundle a copy of which is running from before the install, for the
 # closing lines: one whose executable a process runs from its Contents/MacOS,
@@ -731,9 +731,11 @@ fi
 # registration is allowed, and said restarted only once its old processes
 # have ended. Otherwise, when launchctl fails, or when they still run after
 # the wait (the agent runs something else, or the person opened the app
-# themselves), the line says plainly that it must be restarted now. One whose
-# old processes have all ended (a hook restarted it, or it quit) is opened as
-# any other.
+# themselves), the line says plainly that it must be restarted now, followed,
+# when the app names one, by the command that restarts it (RK_RESTART_COMMAND).
+# One whose old processes have all ended (a hook restarted it, or it quit) is
+# opened as any other. A launch agent that runs a binary (RK_LAUNCH_AGENT_BINARY)
+# is restarted the same way, after the bundles.
 # Usage: rki_any_runs PIDS: whether any of PIDS still runs.
 rki_any_runs() {
   local rki_p
@@ -768,6 +770,29 @@ rki_ends_within() {
   done
   return 0
 }
+# Usage: rki_restart NAME PIDS AGENT: restarts NAME, whose old processes are
+# PIDS, through the launch agent AGENT (none when empty), and says how it went;
+# rki_mismatched is true once a line has said one must be restarted now.
+rki_mismatched=false
+rki_restart() {
+  local rki_kicked=no
+  if [[ -n "$3" ]] && $RK_REGISTER; then
+    rki_kicked=failed
+    if launchctl kickstart -k "gui/$(id -u)/$3" </dev/null >/dev/null 2>&1; then
+      rki_kicked=kept
+      if rki_ends_within 10 "$2"; then rki_kicked=yes; fi
+    fi
+  fi
+  [[ "$rki_kicked" == yes ]] || rki_mismatched=true
+  case "$rki_kicked" in
+    yes) rk_say "Restarted $1, so it runs the version just installed." ;;
+    failed) rk_say "$1 is still running the build from before this install, while its command is the one just installed, and launchctl couldn't restart it: restart $1 now, or the two stay mismatched." ;;
+    *) rk_say "$1 is still running the build from before this install, while its command is the one just installed: restart $1 now, or the two stay mismatched." ;;
+  esac
+}
+# The launch agent runs the bundle unless it runs a binary.
+rki_bundle_agent="${RK_LAUNCH_AGENT:-}"
+[[ -z "${RK_LAUNCH_AGENT_BINARY:-}" ]] || rki_bundle_agent=""
 rki_opened=false
 for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
   rki_name="$RK_DISPLAY_NAME"
@@ -777,19 +802,7 @@ for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
     [[ "${rki_running[$rki_i]}" != "$rki_a" ]] || rki_old_pids="${rki_running_pids[$rki_i]}"
   done
   if rki_any_runs "$rki_old_pids"; then
-    rki_kicked=no
-    if [[ -n "${RK_LAUNCH_AGENT:-}" ]] && $RK_REGISTER; then
-      rki_kicked=failed
-      if launchctl kickstart -k "gui/$(id -u)/$RK_LAUNCH_AGENT" </dev/null >/dev/null 2>&1; then
-        rki_kicked=kept
-        if rki_ends_within 10 "$rki_old_pids"; then rki_kicked=yes; fi
-      fi
-    fi
-    case "$rki_kicked" in
-      yes) rk_say "Restarted $rki_name, so it runs the version just installed." ;;
-      failed) rk_say "$rki_name is still running the build from before this install, while its command is the one just installed, and launchctl couldn't restart it: restart $rki_name now, or the two stay mismatched." ;;
-      *) rk_say "$rki_name is still running the build from before this install, while its command is the one just installed: restart $rki_name now, or the two stay mismatched." ;;
-    esac
+    rki_restart "$rki_name" "$rki_old_pids" "$rki_bundle_agent"
   elif [[ -n "${RK_OPEN_COMMAND:-}" ]]; then
     $rki_opened || rk_say "Open $RK_DISPLAY_NAME with: $RK_OPEN_COMMAND"
     rki_opened=true
@@ -797,4 +810,13 @@ for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
     rk_say "Open $rki_name with: open $(rki_shown_path "$RK_APPS_DIR/$rki_a")"
   fi
 done
+# The binary the launch agent runs, by the app's name: a copy of it whose old
+# processes have all ended (a hook restarted it) says nothing, as there is
+# nothing to open.
+if rki_any_runs "$rki_agent_pids"; then
+  rki_restart "$RK_DISPLAY_NAME" "$rki_agent_pids" "${RK_LAUNCH_AGENT:-}"
+fi
+if $rki_mismatched && [[ -n "${RK_RESTART_COMMAND:-}" ]]; then
+  rk_say "Restart $RK_DISPLAY_NAME with: $RK_RESTART_COMMAND"
+fi
 exit 0

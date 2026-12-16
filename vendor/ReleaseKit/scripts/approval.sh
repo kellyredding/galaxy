@@ -4,8 +4,9 @@
 # whether they name it, the same in every app. Sourced by release-core.sh
 # before rk_approve runs; an app's own specs may source it alone. Needs jq.
 #
-#   RK_APPROVAL_NAMES   the app's names, comma-separated ("Q+, Q Plus,
-#                       q-plus"); the first is the one messages give
+#   RK_APPROVAL_NAMES   the app's names, comma-separated ("Q+, Example
+#                       Tool"), never their spoken forms, which the match
+#                       derives; the first is the one messages give
 #                       (optional; default RK_TOOL)
 #
 #   rk_refuse_unless_named MESSAGE QUOTED [WHAT]
@@ -41,23 +42,54 @@
 #       approval check's rk_approval_help calls it, and may add lines of its
 #       own after: what each of FORMS reads.
 #
-# A name counts in any case, with any run of whitespace for each space in it,
-# beside neither a letter, a digit, "_" or "-", nor any other character one of
-# the names holds: "Sample-Tool's" names sample-tool, "sample-tool-x" and
-# "mysample-tool" don't, and with "Q+" among the names, "Q++" doesn't name Q+.
+# A name counts however speech-to-text spells it, every form derived from the
+# name itself, so no app lists its spoken forms:
+# - in any case: "SAMPLE-tool", "sAmPlE-ToOl";
+# - with any run of whitespace, a "-" or a "_" (spaces around either too), or
+#   nothing, wherever the name has a space, a "-", a "_" or a boundary between
+#   two of its characters: "sample tool", "sample_tool", "sampletool",
+#   "sample - tool";
+# - with a symbol's spoken word in its place, from the one table below
+#   (rka_symbol_words): "Q plus", "Q +" and "Q+" each name Q+.
+# It must still name the app as a whole, beside neither a letter, a digit,
+# "_" or "-", nor any other character one of the names holds: "Sample-Tool's"
+# names sample-tool, "sample-tool-x", "mysample-tool" and "sample" don't, and
+# with "Q+" among the names, "Q++" and "Q+1" don't name Q+.
 #
 # rk_words_name_app and rk_refuse_unnamed, which held one text at a time and
 # left which texts to the app, refuse whenever they are called.
+#
+# It gives an approval source rk_app_name too (settings.sh): the app's name
+# in words, RK_DISPLAY_NAME, else RK_TOOL, for its own lines and those it
+# passes rk_refuse_unrelayed and rk_relay_help, so no source keeps its own.
 
-# The app's names, one a line, trimmed.
+# Found beside this file by bash alone, with nothing on PATH: an app's spec
+# may source this with no more than jq there.
+if [[ "${BASH_SOURCE[0]}" == */* ]]; then
+  # shellcheck source=SCRIPTDIR/settings.sh
+  . "${BASH_SOURCE[0]%/*}/settings.sh"
+else
+  # shellcheck source=SCRIPTDIR/settings.sh
+  . ./settings.sh
+fi
+
+# The app's names, one a line, trimmed; a name of nothing but spaces, "-" and
+# "_" names nothing, so it is left out.
 rka_names() {
   local name names=()
   IFS=, read -r -a names <<<"${RK_APPROVAL_NAMES:-${RK_TOOL:-}}"
   for name in ${names[@]+"${names[@]}"}; do
     name="${name#"${name%%[![:space:]]*}"}"
     name="${name%"${name##*[![:space:]]}"}"
-    [[ -z "$name" ]] || printf '%s\n' "$name"
+    [[ -z "${name//[[:space:]_-]/}" ]] || printf '%s\n' "$name"
   done
+}
+
+# The one table of the words said for a symbol, as JSON: a name holding the
+# symbol counts with the symbol or any of its words in its place. Every app's
+# names take it alike; an app adds no words of its own.
+rka_symbol_words() {
+  printf '%s' '{"+": ["plus"], "&": ["and"], "@": ["at"], "#": ["sharp", "hash"], ".": ["dot"], "/": ["slash"]}'
 }
 
 # The first of the app's names, for the refusals. Not through head: under
@@ -86,13 +118,22 @@ rka_names_app() {
     rka_why="matching words against the app's names needs jq, which is not installed: brew install jq"
     return 2
   fi
-  out="$(jq -e -n -r --arg text "${1-}" --arg names "$names" --arg want "${2:-}" '
+  out="$(jq -e -n -r --arg text "${1-}" --arg names "$names" --arg want "${2:-}" --argjson words "$(rka_symbol_words)" '
     def esc: gsub("(?<c>[^[:alnum:][:space:]])"; "\\\(.c)");
+    # A name as a pattern: its characters but spaces, "-" and "_", each a
+    # symbol or one of its words where the table has it, with any spacing
+    # between each two. Escaped whole and cut once, as a name list may be
+    # long.
+    def spoken: [esc | match("\\\\.|."; "g").string
+                 | select({" ": 1, "\t": 1, "\r": 1, "\\-": 1, "\\_": 1}[.] | not)
+                 | ltrimstr("\\") as $c
+                 | if $words[$c] then "(?:" + ([., ($words[$c][] | esc)] | join("|")) + ")" else . end]
+                | join("\\s*[-_]?\\s*");
     [$names | splits("\n") | select(length > 0)] as $n
     | ([$n[] | scan("[^[:alnum:][:space:]_-]")] | unique | join("") | esc) as $more
     | ("[^[:alnum:]_\\-" + $more + "]") as $edge
     | ("[[:alnum:]_\\-" + $more + "]") as $inner
-    | ("(?:" + ([$n[] | esc | gsub("\\s+"; "\\s+")] | join("|")) + ")") as $name
+    | ("(?:" + ([$n[] | spoken] | join("|")) + ")") as $name
     | if $want == "example" then
         # Oniguruma refuses a character class in a look-behind under case
         # folding, so the edge before the name is matched, as a word start.

@@ -11,8 +11,9 @@
 # The functions an approval source may call, each as the README says. 0.6.0
 # took off rk_words_name_app and rk_refuse_unnamed, which held one text at a
 # time and now refuse whenever they are called: rk_refuse_unless_named holds
-# the whole message and the words quoted from it together.
-RK_APPROVAL_SOURCE_API_CALLS=(rk_die rk_say rk_usage_die rk_refuse_unless_named rk_refuse_unrelayed rk_relay_help)
+# the whole message and the words quoted from it together. rk_app_name came
+# in the release after 0.6.0.
+RK_APPROVAL_SOURCE_API_CALLS=(rk_die rk_say rk_usage_die rk_refuse_unless_named rk_refuse_unrelayed rk_relay_help rk_app_name)
 
 # The functions it defines, which bin/release calls: the first two required,
 # the last optional. A changed one is a new name, which the loader requires.

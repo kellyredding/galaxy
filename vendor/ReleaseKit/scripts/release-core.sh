@@ -40,12 +40,11 @@
 #                        (optional; approval-source-load.sh)
 #   RK_BINARY_COPIES, RK_STAGED_PATHS, RK_ALLOWED_LIBRARY_ROOTS, RK_ENTITLEMENTS
 #                        as bin/package takes them (package-core.sh)
+#   RK_RELEASE_GATES     every check the release runs before packaging, make
+#                        targets, side by side; one a gate's record says passed
+#                        on this very commit isn't run again (gates.sh)
 #
-# with the signing settings signing-env.sh lists, and defines:
-#
-#   rk_release_checks    every check the release runs before packaging
-#
-# and, optionally:
+# with the signing settings signing-env.sh lists, and, optionally, defines:
 #
 #   rk_app_option OPTION [VALUE]
 #       Takes an option the core doesn't know: returns 0 having set
@@ -67,16 +66,21 @@
 #       release notes in the release's description.
 #
 # RK_HELP, when set, is printed after the core's own help. rk_say prints a
-# step's line to file descriptor 3, which reaches the terminal from every hook,
-# rk_release_checks too, whose other output is kept in a log shown only when a
-# check fails; a command may write there itself (>&3).
+# step's line to file descriptor 3, which reaches the terminal from every hook;
+# a command may write there itself (>&3). Each gate's output is kept in a log
+# of its own, shown only when it fails.
 
 RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 rkr_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+rkr_began="$(date +%s)"
 # shellcheck source=SCRIPTDIR/settings.sh
 . "$rkr_dir/settings.sh"
 # shellcheck source=SCRIPTDIR/artifacts.sh
 . "$rkr_dir/artifacts.sh"
+# shellcheck source=SCRIPTDIR/gates.sh
+. "$rkr_dir/gates.sh"
+# shellcheck source=SCRIPTDIR/side-by-side.sh
+. "$rkr_dir/side-by-side.sh"
 # shellcheck source=SCRIPTDIR/approval.sh
 . "$rkr_dir/approval.sh"
 # shellcheck source=SCRIPTDIR/approval-source-load.sh
@@ -101,10 +105,13 @@ Usage: bin/release [--dry-run] [--fresh]
   --dry-run   Do everything up to the tag, and stop. Nothing is pushed or
               published; the verified archive is left in dist/.
   --fresh     Rerun the checks and rebuild, even when dist/ already holds an
-              archive checked and verified for this commit.
+              archive checked and verified for this commit, or a gate's
+              record says a check passed on it.
 
 A release right after a dry run of the same commit reuses that run's archive
 instead of rerunning every check and rebuilding; it is verified again first.
+A check whose gate passed on this very commit, recorded by its make target,
+isn't run again.
 
 A failing check stops the release. Fix it and release again: a check is never
 rerun until it passes.
@@ -137,7 +144,21 @@ rk_settings_from_installer bin/release "$RK_ROOT" RK_MIN_MACOS RK_ARCHS || exit 
 for rkr_setting in RK_TOOL RK_REPO RK_ASSET RK_IDENTITY RK_BINARY_ID_PREFIX RK_MIN_MACOS; do
   [[ -n "${!rkr_setting:-}" ]] || rk_usage_die "the app sets no $rkr_setting"
 done
-declare -F rk_release_checks >/dev/null || rk_usage_die "the app defines no rk_release_checks"
+# Forward only: every check the release runs is a make target now, trusted
+# from a gate's record.
+if declare -F rk_release_checks >/dev/null; then
+  echo "bin/release: the release's checks are make targets now, which bin/release runs side by side." >&2
+  echo "    name them in RK_RELEASE_GATES and remove rk_release_checks (README.md, \"A gate's record\")" >&2
+  exit 2
+fi
+read -r -a rkr_gates <<<"${RK_RELEASE_GATES:-}"
+(( ${#rkr_gates[@]} > 0 )) || rk_usage_die "the app sets no RK_RELEASE_GATES, the make targets every release runs"
+rkr_seen=" "
+for rkr_word in "${rkr_gates[@]}"; do
+  rk_gate_name "$rkr_word" || rk_usage_die "RK_RELEASE_GATES takes make targets, not '$rkr_word'"
+  [[ "$rkr_seen" != *" $rkr_word "* ]] || rk_usage_die "RK_RELEASE_GATES names $rkr_word twice"
+  rkr_seen+="$rkr_word "
+done
 RK_DISPLAY_NAME="${RK_DISPLAY_NAME:-$RK_TOOL}"
 RK_DESCRIPTION_NOUN="${RK_DESCRIPTION_NOUN:-$RK_DISPLAY_NAME}"
 rk_settings_check bin/release "$RK_ROOT" || exit 2
@@ -249,6 +270,7 @@ fi
 # The platform, the tools and the signing settings, refused here rather than
 # after the checks have run for minutes.
 command -v op >/dev/null || rk_die "the 1Password CLI (op) is not installed."
+command -v make >/dev/null || rk_die "'make' is not installed."
 "$RK_ROOT/bin/package" --preflight || exit 1
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rkr_dir/signing-env.sh"
@@ -286,29 +308,56 @@ fi
 if $rkr_reuse; then
   rk_say "Reusing the archive a dry run checked and built for ${rkr_head:0:12} (--fresh to redo)"
 else
-  # Passing checks can print a great deal to stderr, so their output is kept
-  # in a log shown only on failure. A failing check is fixed, never rerun past.
-  rk_say "Running every check"
-  rkr_check_log="$(mktemp "${TMPDIR:-/tmp}/$RK_TOOL-release-checks.XXXXXX")"
-  # Called bare in a subshell, so set -e holds inside: a failing command in
-  # rk_release_checks fails the release even when it isn't the last.
-  set +e
-  (set -e; rk_release_checks) > "$rkr_check_log" 2>&1
-  rkr_checked=$?
-  set -e
-  if (( rkr_checked != 0 )); then
-    tail -40 "$rkr_check_log" >&2
-    rk_die "a check failed; nothing was packaged. Fix it, then release again. Full log: $rkr_check_log"
+  # A gate that passed on this very commit, by its record, isn't run again;
+  # --fresh trusts none. bin/package says the toolchain the record must hold.
+  rkr_run=()
+  rkr_trusted=()
+  rkr_toolchain=""
+  $rkr_fresh || rkr_toolchain="$("$RK_ROOT/bin/package" --toolchain 2>/dev/null)" || rkr_toolchain=""
+  rkr_kit="$(rk_gate_kit "$rkr_dir")"
+  for rkr_word in "${rkr_gates[@]}"; do
+    if [[ -n "$rkr_toolchain" ]] && rk_gate_trusted "$rkr_word" "$rkr_head" "$rkr_kit" "$rkr_toolchain"; then
+      rkr_trusted+=("make $rkr_word")
+    else
+      rkr_run+=("$rkr_word")
+    fi
+  done
+  # Usage: rkr_join WORD...: the words, comma-separated.
+  rkr_join() { local IFS=,; printf '%s\n' "$*" | sed 's/,/, /g'; }
+  (( ${#rkr_trusted[@]} == 0 )) \
+    || rk_say "Already passed on this commit, so not run again: $(rkr_join "${rkr_trusted[@]}")"
+  if (( ${#rkr_run[@]} > 0 )); then
+    rkr_named=()
+    for rkr_word in "${rkr_run[@]}"; do rkr_named+=("make $rkr_word"); done
+    if (( ${#rkr_trusted[@]} == 0 )); then rkr_which="every check"; else rkr_which="every other check"; fi
+    rk_say "Running $rkr_which side by side: $(rkr_join "${rkr_named[@]}")"
+    # Passing checks can print a great deal to stderr, so each one's output is
+    # kept in a log shown only on failure. A failing check is fixed, never
+    # rerun past. Called bare, so set -e holds in each; the app's own rk_job,
+    # if any, is given back after.
+    rkr_logs="$(mktemp -d "${TMPDIR:-/tmp}/$RK_TOOL-release-checks.XXXXXX")"
+    rkr_app_job="$(declare -f rk_job || true)"
+    rk_job() { make --no-print-directory "$1"; }
+    set +e
+    rk_side_by_side "$rkr_logs" "${rkr_run[@]}" >&3
+    rkr_checked=$?
+    set -e
+    if [[ -n "$rkr_app_job" ]]; then eval "$rkr_app_job"; else unset -f rk_job; fi
+    (( rkr_checked == 0 )) || rk_die "a check failed; nothing was packaged. Fix it, then release again."
+    rm -rf "${rkr_logs:?}"
+    # A check that writes into the tree would make packaging refuse it, so name
+    # the file here rather than leave that refusal to explain itself.
+    [[ -z "$(git status --porcelain)" ]] \
+      || rk_die "the checks modified the working tree:"$'\n'"$(git status --short)"
   fi
-  rm -f "${rkr_check_log:?}"
-  # A check that writes into the tree would make packaging refuse it, so name
-  # the file here rather than leave that refusal to explain itself.
-  [[ -z "$(git status --porcelain)" ]] \
-    || rk_die "the checks modified the working tree:"$'\n'"$(git status --short)"
 
+  # The preflight has run: bin/package, this script's own child, skips it, and
+  # after --fresh trusts no record from before this run began.
+  rkr_since=0
+  ! $rkr_fresh || rkr_since="$rkr_began"
   rk_say "Packaging"
   rm -rf "${rkr_dist:?}"
-  "$RK_ROOT/bin/package" --sign op --out "$rkr_dist"
+  RK_RELEASE_RUN="$$ $rkr_since" "$RK_ROOT/bin/package" --sign op --out "$rkr_dist"
 fi
 
 # --- Verify, always: a reused archive is checked as hard as a new one -------

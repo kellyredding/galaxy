@@ -64,10 +64,12 @@
 #                        full-disk-access, recorded in the manifest for
 #                        releasekit-update --doctor (optional; unset, an
 #                        assembled installer's install.app.sh's)
+#   RK_PACKAGE_GATES     the app's checks before signing, make targets, run
+#                        beside the build; one a gate's record says passed on
+#                        this very commit isn't run again (gates.sh) (optional)
 #
 # and defines:
 #
-#   rk_checks   the app's gates before the build; a failure stops packaging
 #   rk_build    builds optimized, printing each artifact's path, one a line,
 #               and nothing else on stdout: a binary, or a .app bundle, which
 #               the core stamps with VERSION and the commit (rk_stamp_bundle)
@@ -85,15 +87,17 @@
 #                         binary_versions (RK_TOOL's is VERSION's, and a
 #                         helper has none); nothing leaves it out
 #
-# with the signing settings signing-env.sh lists. The checks and the build run
-# in this shell, with gh's GitHub sign-in lent to git (git-credentials.sh);
-# rk_say prints a step's line, rk_run_logged NAME COMMAND... keeps a step's
-# output in a log shown only when it fails, and RK_LOG_DIR holds those logs.
-# rk_say writes to file descriptor 3, which reaches the terminal from every
-# hook, a logged step's command or a hook whose output is captured too; a
-# command may write there itself (>&3). The app's root is RK_ROOT, by default
-# the folder above its bin/package; VERSION there holds X.Y.Z, and
-# releasekit.conf its choices (settings.sh).
+# with the signing settings signing-env.sh lists. The package gates, the build
+# and releasekit-update run side by side (side-by-side.sh), each a job with a
+# log of its own, the build's job running rk_build, all with gh's GitHub
+# sign-in lent to git (git-credentials.sh); rk_say prints a step's line,
+# rk_run_logged NAME COMMAND... keeps a step's output in a log shown only when
+# it fails, and RK_LOG_DIR holds those logs. rk_say writes to file descriptor
+# 3, which reaches the terminal from every hook and job, a logged step's
+# command or a hook whose output is captured too; a command may write there
+# itself (>&3). The app's root is RK_ROOT, by default the folder above its
+# bin/package; VERSION there holds X.Y.Z, and releasekit.conf its choices
+# (settings.sh).
 
 rkp_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -103,6 +107,10 @@ RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 . "$rkp_dir/artifacts.sh"
 # shellcheck source=SCRIPTDIR/git-credentials.sh
 . "$rkp_dir/git-credentials.sh"
+# shellcheck source=SCRIPTDIR/gates.sh
+. "$rkp_dir/gates.sh"
+# shellcheck source=SCRIPTDIR/side-by-side.sh
+. "$rkp_dir/side-by-side.sh"
 
 # A step's line goes where this script's own output goes, whatever a hook's
 # output is logged or captured into. Within rk_build, whose stdout is its list
@@ -122,6 +130,7 @@ one archive for install.sh: <out>/$RK_ASSET and its .sha256.
 
 Usage: bin/package [--local] [--sign op|adhoc] [--out DIR]
        bin/package --preflight
+       bin/package --toolchain
 
   --local      Allow uncommitted changes (for an update from a checkout).
                $signs Pass --sign adhoc to skip 1Password on purpose.
@@ -129,6 +138,8 @@ Usage: bin/package [--local] [--sign op|adhoc] [--out DIR]
   --out        Where to write the archive (default: dist/).
   --preflight  Check only that this machine can build a release (Apple
                Silicon, macOS, the tools), then stop. bin/release runs it first.
+  --toolchain  Print what the checks and build depend on beyond the commit,
+               which a gate's record holds, then stop.
 USAGE
 }
 
@@ -145,8 +156,22 @@ done
 rk_archs_named bin/package >/dev/null || exit 2
 read -r -a rkp_arch_words <<<"${RK_ARCHS:-arm64}"
 rkp_archs="${rkp_arch_words[*]}"
-for rkp_hook in rk_checks rk_build; do
-  declare -F "$rkp_hook" >/dev/null || { echo "bin/package: the app defines no $rkp_hook" >&2; exit 2; }
+declare -F rk_build >/dev/null || { echo "bin/package: the app defines no rk_build" >&2; exit 2; }
+# Forward only: the checks before the build are make targets now, run beside
+# it and trusted from a gate's record.
+if declare -F rk_checks >/dev/null; then
+  echo "bin/package: the app's checks before signing are make targets now, which bin/package runs beside the build." >&2
+  echo "    name them in RK_PACKAGE_GATES and remove rk_checks (README.md, \"A gate's record\")" >&2
+  exit 2
+fi
+read -r -a rkp_gates <<<"${RK_PACKAGE_GATES:-}"
+rkp_seen=" "
+for rkp_word in ${rkp_gates[@]+"${rkp_gates[@]}"}; do
+  rk_gate_name "$rkp_word" && [[ "$rkp_word" != build && "$rkp_word" != releasekit-update ]] \
+    || { echo "bin/package: RK_PACKAGE_GATES takes make targets other than build and releasekit-update, not '$rkp_word'" >&2; exit 2; }
+  [[ "$rkp_seen" != *" $rkp_word "* ]] \
+    || { echo "bin/package: RK_PACKAGE_GATES names $rkp_word twice" >&2; exit 2; }
+  rkp_seen+="$rkp_word "
 done
 RK_DISPLAY_NAME="${RK_DISPLAY_NAME:-$RK_TOOL}"
 RK_SIGNING_LABEL="${RK_SIGNING_LABEL:-$RK_DISPLAY_NAME}"
@@ -156,12 +181,14 @@ rkp_local_sign="$(rk_setting local_sign "$RK_ROOT")"
 
 rkp_local=false
 rkp_preflight=false
+rkp_toolchain_only=false
 rkp_sign=""
 rkp_out="$RK_ROOT/dist"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --local) rkp_local=true ;;
     --preflight) rkp_preflight=true ;;
+    --toolchain) rkp_toolchain_only=true ;;
     --sign) rkp_sign="${2:?--sign needs op or adhoc}"; shift ;;
     --out) rkp_out="${2:?--out needs a directory}"; shift ;;
     -h|--help) rkp_usage; exit 0 ;;
@@ -172,6 +199,24 @@ done
 [[ -z "$rkp_sign" || "$rkp_sign" == op || "$rkp_sign" == adhoc ]] \
   || { echo "bin/package: --sign takes op or adhoc, not '$rkp_sign'" >&2; exit 2; }
 [[ "$rkp_out" == /* ]] || rkp_out="$PWD/$rkp_out"
+if $rkp_toolchain_only; then
+  rk_gate_toolchain
+  exit 0
+fi
+# bin/release has run the preflight already when it started this very run, its
+# own child: RK_RELEASE_RUN holds its process id, and, after --fresh, the time
+# its run began, before which no gate's record is trusted. Anyone else's value,
+# a nested run's included, changes nothing.
+rkp_preflighted=false
+rkp_since=0
+if [[ -n "${RK_RELEASE_RUN:-}" ]]; then
+  read -r rkp_word rkp_since_word <<<"$RK_RELEASE_RUN" || true
+  if [[ "$rkp_word" == "$PPID" && "${rkp_since_word:-}" =~ ^[0-9]+$ ]]; then
+    rkp_preflighted=true
+    rkp_since="$rkp_since_word"
+  fi
+fi
+unset RK_RELEASE_RUN
 
 # The app's word lists, refused here rather than after the build.
 rkp_copies=()
@@ -247,38 +292,42 @@ fi
 
 # --- Preflight ---------------------------------------------------------------
 
-[[ "$(uname -m)" == "arm64" ]] || rk_die "$RK_DISPLAY_NAME releases are built on Apple Silicon (arm64) only."
-rkp_macos="$(sw_vers -productVersion)"
-rkp_build_macos="${RK_BUILD_MIN_MACOS:-$RK_MIN_MACOS}"
-(( ${rkp_macos%%.*} >= rkp_build_macos )) || rk_die "macOS $rkp_build_macos or later is required (this machine runs $rkp_macos)."
-rkp_more_tools=""
-! $rkp_update_helper || rkp_more_tools=swift
-[[ -z "${RK_XCODE_COMPONENTS:-}" ]] || rkp_more_tools+=" xcodebuild"
-[[ -z "${RK_ARCHS:-}" ]] || rkp_more_tools+=" vtool"
-# shellcheck disable=SC2086 # RK_TOOLS is a list of words
-for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
-  command -v "$rkp_cmd" >/dev/null || rk_die "'$rkp_cmd' is not installed."
-done
-# Each answer captured before it is matched: under pipefail, `| grep -q`
-# exits on its match, and xcodebuild dies of SIGPIPE writing the lines after.
-for rkp_component in ${RK_XCODE_COMPONENTS:-}; do
-  rkp_shown="$(xcodebuild -showComponent "$rkp_component" </dev/null 2>&1)" || rkp_shown=""
-  [[ "$rkp_shown" == *$'\n'"Status: installed"* || "$rkp_shown" == "Status: installed"* ]] \
-    || rk_die "this machine can't build $RK_DISPLAY_NAME: Xcode's $rkp_component component isn't installed. Run: xcodebuild -downloadComponent $rkp_component."
-done
-# Called bare in a subshell, so set -e holds inside the hook. The last line it
-# prints, on stdout or stderr, is its reason when it refuses.
-if declare -F rk_preflight >/dev/null; then
-  set +e
-  rkp_said="$(set -e; cd "$RK_ROOT"; rk_preflight 2>&1)"
-  rkp_status=$?
-  set -e
-  if (( rkp_status == 0 )); then
-    [[ -z "$rkp_said" ]] || printf '%s\n' "$rkp_said" >&2
-  else
-    rkp_reason="${rkp_said##*$'\n'}"
-    [[ "$rkp_said" != *$'\n'* ]] || printf '%s\n' "${rkp_said%$'\n'*}" >&2
-    rk_die "this machine can't build $RK_DISPLAY_NAME${rkp_reason:+: ${rkp_reason%.}}."
+# Once a release: skipped in the run bin/release started, which ran it first.
+if $rkp_preflight || ! $rkp_preflighted; then
+  [[ "$(uname -m)" == "arm64" ]] || rk_die "$RK_DISPLAY_NAME releases are built on Apple Silicon (arm64) only."
+  rkp_macos="$(sw_vers -productVersion)"
+  rkp_build_macos="${RK_BUILD_MIN_MACOS:-$RK_MIN_MACOS}"
+  (( ${rkp_macos%%.*} >= rkp_build_macos )) || rk_die "macOS $rkp_build_macos or later is required (this machine runs $rkp_macos)."
+  rkp_more_tools=""
+  ! $rkp_update_helper || rkp_more_tools=swift
+  [[ -z "${RK_XCODE_COMPONENTS:-}" ]] || rkp_more_tools+=" xcodebuild"
+  [[ -z "${RK_ARCHS:-}" ]] || rkp_more_tools+=" vtool"
+  (( ${#rkp_gates[@]} == 0 )) || rkp_more_tools+=" make"
+  # shellcheck disable=SC2086 # RK_TOOLS is a list of words
+  for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
+    command -v "$rkp_cmd" >/dev/null || rk_die "'$rkp_cmd' is not installed."
+  done
+  # Each answer captured before it is matched: under pipefail, `| grep -q`
+  # exits on its match, and xcodebuild dies of SIGPIPE writing the lines after.
+  for rkp_component in ${RK_XCODE_COMPONENTS:-}; do
+    rkp_shown="$(xcodebuild -showComponent "$rkp_component" </dev/null 2>&1)" || rkp_shown=""
+    [[ "$rkp_shown" == *$'\n'"Status: installed"* || "$rkp_shown" == "Status: installed"* ]] \
+      || rk_die "this machine can't build $RK_DISPLAY_NAME: Xcode's $rkp_component component isn't installed. Run: xcodebuild -downloadComponent $rkp_component."
+  done
+  # Called bare in a subshell, so set -e holds inside the hook. The last line it
+  # prints, on stdout or stderr, is its reason when it refuses.
+  if declare -F rk_preflight >/dev/null; then
+    set +e
+    rkp_said="$(set -e; cd "$RK_ROOT"; rk_preflight 2>&1)"
+    rkp_status=$?
+    set -e
+    if (( rkp_status == 0 )); then
+      [[ -z "$rkp_said" ]] || printf '%s\n' "$rkp_said" >&2
+    else
+      rkp_reason="${rkp_said##*$'\n'}"
+      [[ "$rkp_said" != *$'\n'* ]] || printf '%s\n' "${rkp_said%$'\n'*}" >&2
+      rk_die "this machine can't build $RK_DISPLAY_NAME${rkp_reason:+: ${rkp_reason%.}}."
+    fi
   fi
 fi
 $rkp_preflight && exit 0
@@ -288,6 +337,25 @@ rkp_dirty=false
 [[ -n "$(git status --porcelain)" ]] && rkp_dirty=true
 if ! $rkp_local && $rkp_dirty; then
   rk_die "the working tree has changes. Commit them, or use --local."
+fi
+# Which package gates passed on this very commit, by a gate's record (gates.sh),
+# read before anything is loaded that could change what the toolchain reads.
+# A tree with changes trusts none.
+rkp_gates_run=()
+rkp_gates_trusted=()
+if (( ${#rkp_gates[@]} > 0 )) && ! $rkp_dirty; then
+  rkp_head="$(git rev-parse HEAD)"
+  rkp_kit="$(rk_gate_kit "$rkp_dir")"
+  rkp_toolchain="$(rk_gate_toolchain)"
+  for rkp_word in "${rkp_gates[@]}"; do
+    if rk_gate_trusted "$rkp_word" "$rkp_head" "$rkp_kit" "$rkp_toolchain" "$rkp_since"; then
+      rkp_gates_trusted+=("make $rkp_word")
+    else
+      rkp_gates_run+=("$rkp_word")
+    fi
+  done
+else
+  rkp_gates_run=(${rkp_gates[@]+"${rkp_gates[@]}"})
 fi
 
 # Local builds sign with the release identity whenever op is installed, and
@@ -356,7 +424,7 @@ rk_say "Packaging $RK_DISPLAY_NAME $rkp_version ($rkp_built_from), signing: $rkp
 # Build tools are loud on stderr even when they succeed. Keep each step's
 # output in a log and show its tail only when the step fails.
 RK_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/$RK_TOOL-package.XXXXXX")"
-# shellcheck disable=SC2329 # called by the app's rk_checks and rk_build
+# shellcheck disable=SC2329 # called by the app's rk_build
 rk_run_logged() {
   local name="$1"; shift
   local log="$RK_LOG_DIR/$name.log"
@@ -365,26 +433,6 @@ rk_run_logged() {
     rk_die "$name failed; nothing was packaged or signed. Full log: $log"
   fi
 }
-
-# --- The app's checks, then its build -----------------------------------------
-
-rk_checks
-rkp_built="$RK_LOG_DIR/built"
-rkp_build_prints="  (rk_build prints each artifact's path, one a line, and nothing else on stdout.)"
-rk_build 3>&2 > "$rkp_built"
-rkp_binaries=()
-rkp_bundles=()
-while IFS= read -r rkp_line; do
-  [[ -n "$rkp_line" ]] || continue
-  if rk_is_bundle "$rkp_line"; then
-    rkp_bundles+=("$rkp_line")
-  elif [[ -x "$rkp_line" && -f "$rkp_line" ]]; then
-    rkp_binaries+=("$rkp_line")
-  else
-    rk_die "the app's build named $rkp_line, which is no built binary or .app bundle."$'\n'"$rkp_build_prints"
-  fi
-done < "$rkp_built"
-(( ${#rkp_binaries[@]} + ${#rkp_bundles[@]} > 0 )) || rk_die "the app's build named no binary or .app bundle."$'\n'"$rkp_build_prints"
 
 # ReleaseKit's update helper, from the vendored source beside these scripts:
 # the same in every app, built here so no app keeps a copy of its own, for the
@@ -440,11 +488,10 @@ rkp_update_folder() {
   mkdir -m 700 "$1" 2>/dev/null || true
   if rkp_update_private "$1"; then echo "$1"; else echo "$RK_LOG_DIR/releasekit-update"; fi
 }
-if $rkp_update_helper; then
-  for rkp_binary in ${rkp_binaries[@]+"${rkp_binaries[@]}"}; do
-    [[ "$(basename "$rkp_binary")" != releasekit-update ]] \
-      || rk_die "the app's build made a releasekit-update, which bin/package builds itself from ReleaseKit's source"
-  done
+rkp_update_bin="$RK_LOG_DIR/helper/releasekit-update"
+# The helper's build, a job beside the app's: into rkp_update_bin, or a
+# failure saying why. Usage: rkp_update_job
+rkp_update_job() {
   rk_say "Building ReleaseKit's releasekit-update"
   rkp_update_pkg="$(cd "$rkp_dir/.." && pwd)"
   rkp_update_log="$RK_LOG_DIR/releasekit-update.log"
@@ -463,10 +510,9 @@ if $rkp_update_helper; then
   fi
   if ! $rkp_update_built; then
     [[ -z "$rkp_update_why" ]] || rk_die "$rkp_update_why"
-    tail -40 "$rkp_update_log" >&2
-    rk_die "releasekit-update failed; nothing was packaged or signed. Full log: $rkp_update_log"
+    cat "$rkp_update_log" >&2
+    rk_die "swift couldn't build releasekit-update; its log: $rkp_update_log"
   fi
-  rkp_update_bin="$RK_LOG_DIR/helper/releasekit-update"
   mkdir -p "$RK_LOG_DIR/helper"
   # One slice as it is: lipo would wrap it in a universal header.
   if (( ${#rkp_update_slices[@]} == 1 )); then
@@ -475,6 +521,63 @@ if $rkp_update_helper; then
     lipo -create -output "$rkp_update_bin" "${rkp_update_slices[@]}" \
       || rk_die "lipo couldn't join releasekit-update's slices into one binary"
   fi
+}
+
+# --- The package gates, the build and releasekit-update, side by side --------
+
+# Usage: rkp_join WORD...: the words, comma-separated.
+rkp_join() { local IFS=,; printf '%s\n' "$*" | sed 's/,/, /g'; }
+(( ${#rkp_gates_trusted[@]} == 0 )) \
+  || rk_say "Already passed on this commit, so not run again: $(rkp_join "${rkp_gates_trusted[@]}")"
+rkp_jobs=()
+for rkp_word in ${rkp_gates_run[@]+"${rkp_gates_run[@]}"}; do rkp_jobs+=("make $rkp_word"); done
+(( ${#rkp_jobs[@]} == 0 )) || rk_say "Checking beside the build: $(rkp_join "${rkp_jobs[@]}")"
+rkp_jobs=(${rkp_gates_run[@]+"${rkp_gates_run[@]}"} build)
+! $rkp_update_helper || rkp_jobs+=(releasekit-update)
+rkp_built="$RK_LOG_DIR/built"
+mkdir -p "$RK_LOG_DIR/jobs"
+# The app's own rk_job, for a run of its own inside rk_build, is put back in
+# the build's job and here once the run ends.
+rkp_app_job="$(declare -f rk_job || true)"
+rkp_own_job() { if [[ -n "$rkp_app_job" ]]; then eval "$rkp_app_job"; else unset -f rk_job; fi; }
+rk_job() {
+  case "$1" in
+    build) rkp_own_job; rk_build >"$rkp_built" ;;
+    releasekit-update) rkp_update_job ;;
+    *) make --no-print-directory "$1" ;;
+  esac
+}
+# Called bare, so set -e holds in every job; the first failure stops the rest,
+# and nothing is staged or signed unless every one passed.
+set +e
+rk_side_by_side --stop-on-failure "$RK_LOG_DIR/jobs" "${rkp_jobs[@]}" >&3
+rkp_status=$?
+set -e
+rkp_own_job
+if (( rkp_status != 0 )); then
+  (( ${#RK_FAILED[@]} > 0 )) || rk_die "the checks and the build couldn't run; nothing was packaged or signed."
+  rk_die "$(rkp_join "${RK_FAILED[@]}") failed; nothing was packaged or signed."
+fi
+
+rkp_build_prints="  (rk_build prints each artifact's path, one a line, and nothing else on stdout.)"
+rkp_binaries=()
+rkp_bundles=()
+while IFS= read -r rkp_line; do
+  [[ -n "$rkp_line" ]] || continue
+  if rk_is_bundle "$rkp_line"; then
+    rkp_bundles+=("$rkp_line")
+  elif [[ -x "$rkp_line" && -f "$rkp_line" ]]; then
+    rkp_binaries+=("$rkp_line")
+  else
+    rk_die "the app's build named $rkp_line, which is no built binary or .app bundle."$'\n'"$rkp_build_prints"
+  fi
+done < "$rkp_built"
+(( ${#rkp_binaries[@]} + ${#rkp_bundles[@]} > 0 )) || rk_die "the app's build named no binary or .app bundle."$'\n'"$rkp_build_prints"
+if $rkp_update_helper; then
+  for rkp_binary in ${rkp_binaries[@]+"${rkp_binaries[@]}"}; do
+    [[ "$(basename "$rkp_binary")" != releasekit-update ]] \
+      || rk_die "the app's build made a releasekit-update, which bin/package builds itself from ReleaseKit's source"
+  done
   rkp_binaries+=("$rkp_update_bin")
 fi
 

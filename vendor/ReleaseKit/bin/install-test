@@ -4,9 +4,9 @@
 # runs the vendored test/installer on that archive with the app's install.sh
 # and the sandbox flag, --certificate and --authority when install.app.sh
 # names RK_CERTIFICATE (and RK_IDENTITY), then the app's own arguments
-# (--expect, --absent, --keep, --version-cmd). gh's sign-in is lent
-# to the build through the real home, as bin/package lends it. Fails, however
-# it ends, when this machine's keychain search list changed.
+# (--expect, --absent, --keep, --version-cmd, --helper, --retired). gh's
+# sign-in is lent to the build through the real home, as bin/package lends it.
+# Fails, however it ends, when this machine's keychain search list changed.
 #
 #   vendor/ReleaseKit/bin/install-test [INSTALLER-TEST ARG...]
 #

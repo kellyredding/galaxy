@@ -4,8 +4,9 @@
 # package-core.sh, in a scratch repository whose tool builds, app build and
 # smoke checks are stand-ins, with stand-ins for Xcode's, Crystal's and GitHub's
 # commands first on PATH; codesign is the real one, signing ad hoc. Checks that
-# the project is generated once, every build runs side by side and is reported
-# with its time, a failed tool build, smoke check or app build stops the run,
+# the sweep runs beside the build, the project is generated once, every build
+# runs side by side and is reported with its time, a failed sweep, tool build,
+# smoke check or app build stops the run,
 # naming it, before anything is staged or signed, each tool's version comes
 # from its shard, and a signing
 # with the release identity tells A+'s key source what is signed, its refusal
@@ -49,7 +50,13 @@ for t in "${tools[@]}"; do
   mkdir -p "$r/tools/$t"
   printf '.PHONY: build\nbuild:\n\t@"$(TP_STUB)" build-%s\n' "$t" >"$r/tools/$t/Makefile"
 done
-# Shaped as the real one is: both builds depend on generate.
+# Shaped as the real ones are: the package's gate at the root, and both builds
+# depending on generate.
+cat >"$r/Makefile" <<'EOF'
+.PHONY: app-sweep
+app-sweep:
+	@$(MAKE) -C GalaxyApp sweep
+EOF
 cat >"$r/GalaxyApp/Makefile" <<'EOF'
 .PHONY: generate sweep smoke-release release
 generate:
@@ -227,15 +234,25 @@ tp_called() { grep -q -- "^$1" "$tmp/d/calls"; }
 tp_not_called() { ! tp_called "$1"; }
 tp_no_archive() { [ ! -e "$tmp/dist/galaxy-darwin.tar.gz" ]; }
 tp_reported() { grep -qE -- "^    $1 $2 in [0-9]+ s" "$tmp/out"; }
+# Usage: tp_line first|last PATTERN: the number of the first or last call
+# matching PATTERN, 0 when none does.
+tp_line() {
+  local lines
+  lines="$(grep -nE -- "$2" "$tmp/d/calls" | cut -d: -f1)"
+  [ -n "$lines" ] || { echo 0; return; }
+  if [ "$1" = first ]; then echo "$lines" | sed -n 1p; else echo "$lines" | sed -n '$p'; fi
+}
 tp_all_passed() {
   local t
   for t in "${tools[@]}"; do tp_reported "build-$t" passed || return 1; done
   tp_reported smoke-release passed && tp_reported build-app passed
 }
 
-# Nothing staged (shards reads each tool's version), checked (otool) or signed.
+# Nothing staged (shards reads each tool's version), checked (otool, but for
+# the -l that reads the helper's slices beside the build) or signed.
 tp_stopped_before_staging() {
-  tp_not_called shards && tp_not_called otool && tp_not_called codesign && tp_no_archive
+  tp_not_called shards && ! grep -E '^otool ' "$tmp/d/calls" | grep -qv '^otool -l ' \
+    && tp_not_called codesign && tp_no_archive
 }
 
 echo "package"
@@ -243,14 +260,16 @@ echo "package"
 tp_package TP_BARRIER="$builds"
 tp_check "packages when every build passes" test "$status" = 0
 tp_check "packages when every build passes: writes the archive" test -s "$tmp/dist/galaxy-darwin.tar.gz"
-tp_check "sweeps the app before any build" test "$(head -1 "$tmp/d/calls")" = sweep
+tp_check "sweeps the app beside the build" \
+  eval 'tp_called sweep && tp_says "==> Checking beside the build: make app-sweep"'
 tp_check "generates the project once" test "$(grep -c '^generate$' "$tmp/d/calls")" = 1
-tp_check "generates the project before any build" test "$(sed -n 2p "$tmp/d/calls")" = generate
+tp_check "generates the project before any build" \
+  test "$(grep -n '^generate$' "$tmp/d/calls" | cut -d: -f1)" -lt "$(tp_line first '^(build-|smoke-release)')"
 tp_check "runs the smoke checks built as the app ships" tp_called smoke-release
 tp_check "runs all $builds builds side by side" test ! -e "$tmp/d/alone"
 tp_check "reports every build passed, with its time" tp_all_passed
 tp_check "stages and signs only after every build" \
-  test "$(grep -n '^shards' "$tmp/d/calls" | head -1 | cut -d: -f1)" -gt "$((builds + 2))"
+  test "$(tp_line first '^shards')" -gt "$(tp_line last '^(build-|smoke-release)')"
 tp_check "signs" tp_called "codesign --force"
 tp_check "calls no build tool itself" \
   test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node|op) ' "$tmp/d/calls" || true)"
@@ -281,8 +300,10 @@ tp_check "stops when a build is killed by a signal: names it" tp_says ": build-t
 tp_check "stops when a build is killed by a signal: before staging or signing" tp_stopped_before_staging
 
 tp_package TP_FAIL=sweep
-tp_check "stops when the sweep fails, before any build" \
-  eval 'test "$status" != 0 && tp_says "sweep failed; nothing was packaged or signed" && tp_not_called generate'
+tp_check "stops when the sweep fails" \
+  eval 'test "$status" != 0 && tp_says "app-sweep failed; nothing was packaged or signed."'
+tp_check "stops when the sweep fails: shows its log" tp_says "sweep: the stand-in fails on purpose"
+tp_check "stops when the sweep fails: before staging or signing" tp_stopped_before_staging
 
 # With the release identity: A+'s key source is told the version and commit it
 # signs, and its refusal's status passes through bin/package unchanged.
