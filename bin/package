@@ -102,16 +102,13 @@ rk_build() {
   echo "$stage/Galaxy.app"
 }
 
-# install.sh reads archs and min_macos to refuse a Mac the archive can't run
-# on; galaxy doctor reads tools.
+# galaxy doctor reads tools. ReleaseKit writes archs and min_macos itself.
 rk_manifest_fields() {
   local t line="" sep=""
   for t in "${GX_TOOLS[@]}"; do
     line+="$sep\"$(gx_tool_binary "$t")\": \"$(shards version "tools/$t")\""
     sep=", "
   done
-  echo "\"archs\": \"$GALAXY_ARCHS\""
-  echo "\"min_macos\": \"$GALAXY_MIN_MACOS\""
   echo "\"tools\": {$line}"
 }
 

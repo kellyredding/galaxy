@@ -18,7 +18,10 @@
 #                        is self-signed" (optional; default RK_DISPLAY_NAME)
 #   RK_REPO              owner/name on GitHub
 #   RK_ASSET             the archive's name, as bin/package writes it
-#   RK_IDENTITY          the signing identity's common name
+#   RK_IDENTITY          the signing identity's common name, its pin
+#                        RK_RELEASE_SHA1 or the certificate RK_CERTIFICATE
+#                        (signing-env.sh), which an assembled install.sh must
+#                        pin too, if it pins
 #   RK_BINARY_ID_PREFIX  each binary is signed as RK_BINARY_ID_PREFIX.<its name>
 #   RK_MIN_MACOS         the oldest macOS release it runs on, for the notes
 #   RK_ARCHS             the architectures it runs on, for the notes: arm64,
@@ -30,6 +33,9 @@
 #                        message (optional; rk_approve may set it)
 #   RK_APPROVAL_NAMES    the names words approving a release must use, comma-
 #                        separated (optional; default RK_TOOL; approval.sh)
+#   RK_APPROVAL_SOURCE_PATH  where an installed approval source lives, whose
+#                        file defines rk_app_option and rk_approve
+#                        (optional; approval-source-load.sh)
 #   RK_BINARY_COPIES, RK_STAGED_PATHS, RK_ALLOWED_LIBRARY_ROOTS, RK_ENTITLEMENTS
 #                        as bin/package takes them (package-core.sh)
 #
@@ -70,15 +76,14 @@ rkr_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$rkr_dir/artifacts.sh"
 # shellcheck source=SCRIPTDIR/approval.sh
 . "$rkr_dir/approval.sh"
+# shellcheck source=SCRIPTDIR/approval-source-load.sh
+. "$rkr_dir/approval-source-load.sh"
 
 # A step's line goes where this script's own output goes, whatever a hook's
 # output is logged or captured into.
 exec 3>&1
 rk_say() { printf '==> %s\n' "$*" >&3; }
 rk_die() { printf 'bin/release: %s\n' "$*" >&2; exit 1; }
-# As rk_die, then the app's tip for the refusal, if it has one (settings.sh).
-# Usage: rk_die_tip NAME MESSAGE
-rk_die_tip() { local tip="$1"; shift; printf 'bin/release: %s\n' "$*" >&2; rk_tip "$tip"; exit 1; }
 rk_usage_die() { echo "bin/release: $*" >&2; exit 2; }
 
 rkr_usage() {
@@ -112,6 +117,13 @@ USAGE
     echo
     printf '%s\n' "$RK_HELP"
   fi
+  # An approval source's own help, in a subshell under set -e, never in a ||.
+  if declare -F rk_approval_help >/dev/null; then
+    echo
+    set +e
+    (set -e; rk_approval_help)
+    set -e
+  fi
 }
 
 set -euo pipefail
@@ -125,6 +137,9 @@ RK_DESCRIPTION_NOUN="${RK_DESCRIPTION_NOUN:-$RK_DISPLAY_NAME}"
 rk_settings_check bin/release "$RK_ROOT" || exit 2
 rkr_archs="$(rk_archs_named bin/release)" || exit 2
 rkr_fetch="$(rk_setting fetch "$RK_ROOT")"
+# An installed approval source, once what its guard asks for is defined and
+# before the options, so its rk_app_option takes them.
+rk_approval_source_load || true
 
 dry_run=false
 rkr_fresh=false
@@ -155,11 +170,20 @@ RK_RECORD_LINE="${RK_RECORD_LINE:-}"
 
 # --- The app's approval, before anything else ---------------------------------
 
+# An app that names an approval source has said its releases need one: none
+# loaded refuses a real release, and a dry run, needing none, goes on.
+case "${RK_APPROVAL_SOURCE_STATE:-}" in
+  missing|writable|old)
+    if ! $dry_run; then
+      echo "bin/release: no approval source could be loaded, so nothing can approve this release; a dry run needs none." >&2
+      exit 1
+    fi ;;
+esac
 # Called bare, not in an if or a ||, so set -e holds inside the hook too; the
 # trap says why the run ended however the hook ends it.
 if declare -F rk_approve >/dev/null; then
   rkr_approving=true
-  trap '$rkr_approving && { echo "bin/release: not approved; nothing was tagged or published." >&2; rk_tip NOT_APPROVED; }' EXIT
+  trap '$rkr_approving && { echo "bin/release: not approved; nothing was tagged or published." >&2; }' EXIT
   rk_approve "$dry_run" "$RK_TOOL" "$version"
   rkr_approving=false
   trap - EXIT
@@ -175,21 +199,22 @@ if [[ -n "${RK_VERSION_CHECK:-}" ]]; then
 fi
 rkr_main="${RK_RELEASE_BRANCH:-main}"
 rkr_branch="$(git rev-parse --abbrev-ref HEAD)"
-[[ "$rkr_branch" == "$rkr_main" ]] || rk_die_tip NOT_ON_MAIN "releases are made from $rkr_main (currently on $rkr_branch)."
-[[ -z "$(git status --porcelain)" ]] || rk_die_tip DIRTY_TREE "the working tree has changes."
+[[ "$rkr_branch" == "$rkr_main" ]] \
+  || rk_die "releases are made from $rkr_main (currently on $rkr_branch). Merge into $rkr_main, then release from it."
+[[ -z "$(git status --porcelain)" ]] || rk_die "the working tree has changes. Commit them, then release again."
 git fetch -q origin "$rkr_main" --tags
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse "origin/$rkr_main")" ]] \
-  || rk_die_tip NOT_PUSHED "$rkr_main is not origin/$rkr_main. Pull, or push what is unpushed, and release again."
+  || rk_die "$rkr_main is not origin/$rkr_main. Pull, or push what is unpushed, and release again."
 [[ -s "$release_notes" ]] \
-  || rk_die_tip NO_NOTES "$release_notes is missing. Write the notes with the version bump, and release once they are on $rkr_main."
-gh auth status >/dev/null 2>&1 || rk_die_tip GH_SIGNED_OUT "gh is not signed in. Run: gh auth login"
+  || rk_die "$release_notes is missing. Write the notes with the version bump, and release once they are on $rkr_main."
+gh auth status >/dev/null 2>&1 || rk_die "gh is not signed in. Run: gh auth login"
 
 # --- What an earlier run of this version already did ------------------------
 
 rkr_head="$(git rev-parse HEAD)"
 rkr_tag_commit="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
 if [[ -n "$rkr_tag_commit" && "$rkr_tag_commit" != "$rkr_head" ]]; then
-  rk_die_tip TAG_EXISTS "$tag already exists at ${rkr_tag_commit:0:12}, not this commit (${rkr_head:0:12}). Bump VERSION first."
+  rk_die "$tag already exists at ${rkr_tag_commit:0:12}, not this commit (${rkr_head:0:12}). Bump VERSION first."
 fi
 rkr_tag_pushed=false
 if [[ -n "$rkr_tag_commit" ]] && git ls-remote --exit-code -q --tags origin "refs/tags/$tag" >/dev/null; then
@@ -217,12 +242,19 @@ fi
 
 # The platform, the tools and the signing settings, refused here rather than
 # after the checks have run for minutes.
-command -v op >/dev/null || rk_die_tip MISSING_TOOL "the 1Password CLI (op) is not installed."
+command -v op >/dev/null || rk_die "the 1Password CLI (op) is not installed."
 "$RK_ROOT/bin/package" --preflight || exit 1
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rkr_dir/signing-env.sh"
 rk_require_signing_env bin/release
 rk_require_pin bin/release
+# The installer's pin and the release's, named in two places bin/check can't
+# both read, held to one certificate before anything slow.
+if [[ "$(rk_setting installer "$RK_ROOT")" == assembled ]]; then
+  rkr_installer_pin="$(rk_install_app_pin bin/release "$RK_ROOT")" || exit 2
+  [[ -z "$rkr_installer_pin" || "$rkr_installer_pin" == "$RK_RELEASE_SHA1" ]] \
+    || rk_die "install.sh pins certificate SHA-1 $rkr_installer_pin, but this release is signed and verified against $RK_RELEASE_SHA1 ($RK_PIN_WHERE): point both at one certificate, then run vendor/ReleaseKit/bin/assemble."
+fi
 
 rk_say "Releasing $RK_DISPLAY_NAME $version"
 if [[ -n "$rkr_tag_commit" ]]; then
@@ -260,7 +292,7 @@ else
   set -e
   if (( rkr_checked != 0 )); then
     tail -40 "$rkr_check_log" >&2
-    rk_die_tip CHECK_FAILED "a check failed; nothing was packaged. Fix it, then release again. Full log: $rkr_check_log"
+    rk_die "a check failed; nothing was packaged. Fix it, then release again. Full log: $rkr_check_log"
   fi
   rm -f "${rkr_check_log:?}"
   # A check that writes into the tree would make packaging refuse it, so name
@@ -288,6 +320,7 @@ rkr_manifest="$(cat "$rkr_pkg/manifest.json")"
 [[ "$rkr_manifest" == *"\"commit\": \"${rkr_head:0:12}\""* ]] \
   || rk_die "the archive was not built from ${rkr_head:0:12}; run with --fresh"
 [[ -x "$rkr_pkg/bin/$RK_TOOL" ]] || rk_die "the archive holds no bin/$RK_TOOL"
+rk_check_program_list bin/release "$rkr_pkg"
 rkr_have="$("$rkr_pkg/bin/$RK_TOOL" --version </dev/null)"
 [[ "$rkr_have" == "$RK_TOOL $version" ]] || rk_die "$RK_TOOL reports '$rkr_have', not '$RK_TOOL $version'"
 
@@ -326,8 +359,41 @@ for rkr_binary in "${rkr_binaries[@]}"; do
   done
   rk_check_libraries "$rkr_binary"
   rk_check_archs "$rkr_binary"
+  rk_check_min_macos "$rkr_binary"
   rk_check_signed pinned "$rkr_binary" binary "$RK_BINARY_ID_PREFIX.$rkr_id_name" "$rkr_name"
 done
+
+# What the archive runs on, as RK_ARCHS and RK_MIN_MACOS say, and each binary
+# its manifest gives a version, asked for it.
+read -r -a rkr_arch_words <<<"${RK_ARCHS:-arm64}"
+rkr_want_archs="${rkr_arch_words[*]}"
+rkr_field() { sed -n "s/^  \"$1\": \"\([^\"]*\)\",\{0,1\}\$/\1/p" <<<"$rkr_manifest"; }
+[[ "$(rkr_field archs)" == "$rkr_want_archs" ]] \
+  || rk_die "the manifest says the archive runs on '$(rkr_field archs)', but RK_ARCHS says '$rkr_want_archs'"
+[[ "$(rkr_field min_macos)" == "$RK_MIN_MACOS" ]] \
+  || rk_die "the manifest says the archive needs macOS '$(rkr_field min_macos)', but RK_MIN_MACOS says $RK_MIN_MACOS"
+# The pin an install's doctor holds each signer to.
+[[ "$(rkr_field certificate_sha1)" == "$RK_RELEASE_SHA1" ]] \
+  || rk_die "the manifest records the certificate '$(rkr_field certificate_sha1)', but this release is pinned to $RK_RELEASE_SHA1"
+rkr_versions="$(sed -n 's/^  "binary_versions": {\(.*\)},\{0,1\}$/\1/p' <<<"$rkr_manifest")"
+[[ -n "$rkr_versions" || "$rkr_manifest" == *$'\n  "binary_versions": {}'* ]] \
+  || rk_die "the manifest holds no binary_versions"
+while [[ "$rkr_versions" =~ ^\"([^\"]+)\":\ \"([^\"]+)\"(,\ )?(.*)$ ]]; do
+  rkr_name="${BASH_REMATCH[1]}"
+  rkr_listed="${BASH_REMATCH[2]}"
+  rkr_versions="${BASH_REMATCH[4]}"
+  [[ -x "$rkr_pkg/bin/$rkr_name" && "$rkr_name" != */* ]] \
+    || rk_die "the manifest gives bin/$rkr_name a version, but the archive holds no bin/$rkr_name"
+  if [[ "$rkr_name" == "$RK_TOOL" ]]; then
+    [[ "$rkr_listed" == "$version" ]] || rk_die "the manifest says $RK_TOOL is $rkr_listed, but VERSION says $version"
+    continue
+  fi
+  rkr_reported="$("$rkr_pkg/bin/$rkr_name" --version </dev/null 2>/dev/null || true)"
+  rkr_reported="${rkr_reported%%$'\n'*}"
+  rkr_reported="${rkr_reported##* }"
+  [[ "$rkr_reported" == "$rkr_listed" ]] || rk_die "bin/$rkr_name reports ${rkr_reported:-nothing}, but the manifest says $rkr_listed"
+done
+[[ -z "$rkr_versions" ]] || rk_die "the manifest's binary_versions isn't one \"NAME\": \"X.Y.Z\" a binary"
 
 # Each bundle: as the manifest records it (its checksum, version and
 # identifier), at VERSION, its libraries, and its whole signature, nested code
@@ -345,14 +411,15 @@ while IFS= read -r rkr_line; do
   rk_is_bundle "$rkr_bundle" || rk_die "the manifest records $rkr_name, which the archive doesn't hold"
   [[ "$(rk_artifact_sha256 "$rkr_bundle")" == "$rkr_sum" ]] || rk_die "$rkr_name's checksum is not the manifest's"
   rkr_plist="$rkr_bundle/Contents/Info.plist"
-  [[ "$rkr_bundle_version" == "$version" && "$(rk_plist_value "$rkr_plist" CFBundleShortVersionString)" == "$version" ]] \
-    || rk_die "$rkr_name is not version $version"
+  [[ "$rkr_bundle_version" == "$version" ]] || rk_die "$rkr_name is not version $version"
+  rk_check_bundle_stamp "$rkr_bundle" "$version" "${rkr_head:0:12}"
   [[ "$(rk_plist_value "$rkr_plist" CFBundleIdentifier)" == "$rkr_id" ]] \
     || rk_die "$rkr_name's CFBundleIdentifier is not the manifest's $rkr_id"
   [[ "$rkr_id" == "$RK_BINARY_ID_PREFIX" || "$rkr_id" == "$RK_BINARY_ID_PREFIX".* ]] \
     || rk_die "$rkr_name's identifier, $rkr_id, is not $RK_BINARY_ID_PREFIX or under it"
   rk_check_libraries "$rkr_bundle"
   rk_check_archs "$rkr_bundle"
+  rk_check_min_macos "$rkr_bundle"
   rk_check_bundle_signed pinned "$rkr_bundle" "$rkr_id"
 done < <(sed -n '/^  "bundles": \[$/,/^  \]$/p' <<<"$rkr_manifest")
 for rkr_bundle in "$rkr_pkg"/*.app; do

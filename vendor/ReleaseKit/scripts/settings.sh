@@ -37,12 +37,51 @@ rk_archs_named() {
   printf '%s' "$named"
 }
 
-# The app's own advice after a refusal: RK_TIP_<NAME>, when the app sets it,
-# printed as it is on stderr, after the refusal's lines. README.md, "Tips",
-# lists each NAME and the refusals that take it. Usage: rk_tip NAME
-rk_tip() {
-  local tip="RK_TIP_$1"
-  [[ -z "${!tip:-}" ]] || printf '%s\n' "${!tip}" >&2
+# The SHA-1 of the DER certificate FILE, upper case without colons: what the
+# installer and verification hash a signature's extracted certificate to.
+# Returns 1, printing nothing, when FILE isn't one.
+# Usage: rk_certificate_sha1 FILE
+rk_certificate_sha1() {
+  [[ -f "$1" ]] || return 1
+  /usr/bin/openssl x509 -inform DER -noout -in "$1" >/dev/null 2>&1 || return 1
+  shasum -a 1 "$1" | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]'
+}
+
+# NAME's value as the install.app.sh of the app at ROOT sets it, read by
+# sourcing that file alone in a shell of nothing else, its output discarded;
+# nothing without the file or the name. So install.app.sh sets names and
+# defines hooks, and runs nothing else at its top level.
+# Usage: rk_install_app_value ROOT NAME
+rk_install_app_value() {
+  [[ -f "$1/install.app.sh" ]] || return 0
+  # shellcheck disable=SC2016 # expanded by the shell it starts
+  env -i HOME="${HOME:-}" PATH=/usr/bin:/bin bash -c 'set +eu; . "$1" >/dev/null 2>&1; printf "%s" "${!2-}"' \
+    _ "$1/install.app.sh" "$2"
+}
+
+# The pin the installer of the app at ROOT holds: the SHA-1 of the certificate
+# its install.app.sh names in RK_CERTIFICATE, under ROOT, or its
+# RK_RELEASE_SHA1; nothing when it pins nothing. Returns 2, saying why on
+# stderr as WHO, when it names both, a path outside ROOT, a file that isn't
+# there or one that isn't a DER certificate. Usage: rk_install_app_pin WHO ROOT
+rk_install_app_pin() {
+  local who="$1" root="$2" certificate sha1
+  certificate="$(rk_install_app_value "$root" RK_CERTIFICATE)"
+  sha1="$(rk_install_app_value "$root" RK_RELEASE_SHA1)"
+  if [[ -z "$certificate" ]]; then printf '%s' "$sha1"; return 0; fi
+  if [[ -n "$sha1" ]]; then
+    echo "$who: install.app.sh sets both RK_CERTIFICATE and RK_RELEASE_SHA1: keep RK_CERTIFICATE alone, and bin/assemble writes its SHA-1." >&2
+    return 2
+  fi
+  if [[ "$certificate" == /* || "/$certificate/" == */../* ]]; then
+    echo "$who: install.app.sh's RK_CERTIFICATE is $certificate: it takes a path under the app's root." >&2
+    return 2
+  fi
+  if [[ ! -f "$root/$certificate" ]]; then
+    echo "$who: install.app.sh's RK_CERTIFICATE names $certificate, which isn't there." >&2
+    return 2
+  fi
+  rk_certificate_sha1 "$root/$certificate" || { echo "$who: $certificate isn't a DER certificate." >&2; return 2; }
 }
 
 # The conf file of the app at ROOT, or nothing without a ROOT.

@@ -9,11 +9,14 @@
 #
 #   . "$root/vendor/ReleaseKit/scripts/signing-identity" "$@"
 #
-# Usage: bin/signing-identity create|show
+# Usage: bin/signing-identity create|show|pin
 #
 #   create  Make the identity and store it in 1Password. Refuses if it exists.
-#           Prints the item to set the item variable to, and the SHA-1 to pin.
+#           Prints the item to set the item variable to, and the SHA-1 to pin;
+#           with RK_CERTIFICATE, writes the certificate there, DER, to commit.
 #   show    Print its SHA-1, read from 1Password.
+#   pin     Print the pinned SHA-1, RK_RELEASE_SHA1's or RK_CERTIFICATE's,
+#           needing neither op nor the two variables.
 #
 # Run it from a real terminal: 1Password's approval does not reach a shell
 # without one, such as an agent's.
@@ -31,11 +34,12 @@ rksi_usage() {
 Manages the self-signed identity that signs ${RK_DISPLAY_NAME:-$RK_TOOL}'s releases, "$RK_IDENTITY".
 It lives only in 1Password; nothing is kept in a keychain or on disk.
 
-Usage: bin/signing-identity create|show
+Usage: bin/signing-identity create|show|pin
 
   create  Make the identity and store it in 1Password. Refuses if it exists.
           Prints the item to set $RK_SIGNING_OP_ITEM_VAR to, and the SHA-1 to pin.
   show    Print its SHA-1, read from 1Password.
+  pin     Print the SHA-1 this app pins, from its settings, with no 1Password.
 
 Two variables, set in your own shell profile, never in a repository:
 
@@ -51,7 +55,7 @@ USAGE
 }
 
 case "${1:-}" in
-  create|show) ;;
+  create|show|pin) ;;
   -h|--help) rksi_usage; exit 0 ;;
   *) rksi_usage; exit 2 ;;
 esac
@@ -60,6 +64,21 @@ rksi_die() { printf 'bin/signing-identity: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rksi_dir/signing-env.sh"
+RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+# The pin, for an enrolment line or a test, from the app's settings alone.
+if [[ "$1" == pin ]]; then
+  rk_require_pin bin/signing-identity
+  printf '%s\n' "$RK_RELEASE_SHA1"
+  exit 0
+fi
+# A certificate already at RK_CERTIFICATE pins the identity the app has.
+rksi_certificate=""
+if [[ "$1" == create && -n "${RK_CERTIFICATE:-}" ]]; then
+  rksi_certificate="$RK_CERTIFICATE"
+  [[ "$rksi_certificate" == /* ]] || rksi_certificate="$RK_ROOT/$rksi_certificate"
+  [[ ! -e "$rksi_certificate" ]] \
+    || rksi_die "the certificate $RK_CERTIFICATE is already there, pinning the identity this app has. A new identity would have macOS treat every release as a new program, announcing its background items again."
+fi
 rk_require_signing_account bin/signing-identity || exit 2
 rksi_account="$(rk_signing_account)"
 rksi_title="$RK_IDENTITY"
@@ -115,7 +134,13 @@ case "$1" in
     echo
     echo "Next:"
     echo "  1. In your shell profile: export $RK_SIGNING_OP_ITEM_VAR='op://$rksi_vault/$rksi_title'"
-    echo "  2. Pin it as $RK_PIN_WHERE, in a commit: $rksi_sha1"
+    if [[ -n "$rksi_certificate" ]]; then
+      mkdir -p "$(dirname "$rksi_certificate")"
+      /usr/bin/openssl x509 -in "$rksi_work/cert.pem" -outform DER -out "$rksi_certificate"
+      echo "  2. Commit $RK_CERTIFICATE, the certificate it pins: $rksi_sha1"
+    else
+      echo "  2. Pin it as $RK_PIN_WHERE, in a commit: $rksi_sha1"
+    fi
     ;;
   show)
     rk_wait_for_op bin/signing-identity || exit 1

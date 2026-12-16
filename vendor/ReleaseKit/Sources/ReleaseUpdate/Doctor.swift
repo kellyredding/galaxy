@@ -1,0 +1,392 @@
+import CryptoKit
+import Foundation
+import Security
+
+/// What `releasekit-update --doctor` is told beyond what the install record
+/// holds: where the app's bundles install, and a certificate to hold each
+/// signer to in place of the record's pin.
+public struct DoctorOptions: Equatable {
+    /// RK_APPS_DIR, where each bundle installs; ~/Applications when nil.
+    public var appsDirectory: String?
+    /// A certificate's SHA-1 to hold each signer to; nil holds each to the
+    /// pin the install record holds (`certificate_sha1`, which bin/package
+    /// writes when it signs with the release identity), and with none there,
+    /// as for an ad hoc build, reports each signer without holding it to one.
+    public var certificateSHA1: String?
+
+    public init(appsDirectory: String? = nil, certificateSHA1: String? = nil) {
+        self.appsDirectory = appsDirectory
+        self.certificateSHA1 = certificateSHA1
+    }
+
+    /// The words after `--doctor`: `--apps-dir DIR` and `--certificate-sha1 SHA1`.
+    public static func parse(_ words: [String]) throws -> DoctorOptions {
+        var options = DoctorOptions()
+        var rest = words[...]
+        while let word = rest.popFirst() {
+            switch word {
+            case "--apps-dir":
+                guard let value = rest.popFirst(), !value.isEmpty else {
+                    throw UpdateUsageError("--apps-dir needs a folder")
+                }
+                options.appsDirectory = value
+            case "--certificate-sha1":
+                guard let value = rest.popFirst(), Doctor.isSHA1(value) else {
+                    throw UpdateUsageError("--certificate-sha1 needs a certificate's SHA-1, 40 hex digits")
+                }
+                options.certificateSHA1 = value.uppercased()
+            default:
+                throw UpdateUsageError("Unknown doctor option '\(word)'")
+            }
+        }
+        return options
+    }
+}
+
+/// One finding of the install check: ok, or off and why, in plain words.
+public struct DoctorFinding: Equatable, CustomStringConvertible {
+    public var ok: Bool
+    public var text: String
+
+    public var description: String { (ok ? "ok   " : "off  ") + text }
+
+    static func ok(_ text: String) -> DoctorFinding { DoctorFinding(ok: true, text: text) }
+    static func off(_ text: String) -> DoctorFinding { DoctorFinding(ok: false, text: text) }
+}
+
+/// `releasekit-update --doctor`: ReleaseKit's install check, the same in every
+/// app, which an app's own doctor runs before its own checks. It reads the
+/// install record beside the helper's bin folder and reports, one line each:
+/// the record; each binary against the record's checksum; each binary's
+/// `--version` against the record's version for it; each bundle's stamp
+/// against the record's version and commit; each signature, and its signer
+/// against the record's pin (`--certificate-sha1` in its place); each
+/// privacy grant the record says the bundles hold, against the privacy log;
+/// and, for each bundle, its registration with Launch Services at its
+/// installed path, and, only when it is registered there, every other copy
+/// Launch Services knows by its identifier, unregistering each an Xcode
+/// build left. It changes nothing else. Exit 0 when all are ok, 1 when one is off, 2 for words it doesn't
+/// take.
+public enum Doctor {
+    static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+        + "LaunchServices.framework/Support/lsregister"
+
+    public static func run(executable: URL, arguments: [String], home: String,
+                           runner: UpdateRunner = ProcessUpdateRunner(),
+                           console: UpdateConsole = .standard) async -> Int32 {
+        let options: DoctorOptions
+        do {
+            options = try DoctorOptions.parse(arguments)
+        } catch {
+            console.err("\(UpdateHelper.name): \(error)")
+            console.err("usage: \(UpdateHelper.name) --doctor [--apps-dir DIR] [--certificate-sha1 SHA1]")
+            return 2
+        }
+        let findings = await check(executable: executable, options: options, home: home, runner: runner)
+        for finding in findings { console.out("\(finding)") }
+        let off = findings.filter { !$0.ok }.count
+        console.out(off == 0 ? "All \(findings.count) checks are ok." : "\(off) of \(findings.count) checks are off.")
+        return off == 0 ? 0 : 1
+    }
+
+    /// Every finding, in order. The record's own finding is first; when it is
+    /// off, it is the only one.
+    public static func check(executable: URL, options: DoctorOptions, home: String,
+                             runner: UpdateRunner, privacyLog: String = Doctor.privacyLog()) async -> [DoctorFinding] {
+        let recordURL = UpdateHelper.record(besideExecutable: executable)
+        let bin = executable.resolvingSymlinksInPath().deletingLastPathComponent()
+        guard let data = FileManager.default.contents(atPath: recordURL.path) else {
+            return [.off("the install record: there is none at \(recordURL.path); install the app again")]
+        }
+        guard let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = record["version"] as? String, let commit = record["commit"] as? String else {
+            return [.off("the install record at \(recordURL.path) isn't one ReleaseKit wrote; install the app again")]
+        }
+        let dirty = (record["dirty"] as? Bool) == true
+        var findings: [DoctorFinding] = [
+            .ok("the install record: \(recordURL.path), \(version) (\(commit)\(dirty ? ", uncommitted changes" : ""))"),
+        ]
+        // The pin each signer is held to: the option's, else the record's.
+        var pin = options.certificateSHA1
+        if pin == nil, let recorded = record["certificate_sha1"] {
+            if let text = recorded as? String, isSHA1(text) {
+                pin = text.uppercased()
+            } else {
+                findings.append(.off("the install record's certificate_sha1 isn't a certificate's SHA-1,"
+                    + " so no signer can be held to it; install the app again"))
+            }
+        }
+        let sums = binarySums(record)
+        for (name, sum) in sums {
+            findings.append(binaryFinding(name: name, sum: sum, at: bin.appendingPathComponent(name)))
+        }
+        let versions = (record["binary_versions"] as? [String: String]) ?? [:]
+        for name in versions.keys.sorted() {
+            findings.append(await versionFinding(name: name, version: versions[name] ?? "",
+                                                 at: bin.appendingPathComponent(name), runner: runner))
+        }
+        let apps = URL(fileURLWithPath: options.appsDirectory ?? "\(home)/Applications")
+        let bundles = (record["bundles"] as? [[String: Any]]) ?? []
+        var installedBundles: [(name: String, identifier: String, url: URL)] = []
+        for bundle in bundles {
+            guard let name = bundle["name"] as? String, let identifier = bundle["identifier"] as? String else { continue }
+            let url = apps.appendingPathComponent(name)
+            let finding = bundleFinding(name: name, identifier: identifier, at: url, version: version, commit: commit)
+            findings.append(finding)
+            if finding.ok { installedBundles.append((name, identifier, url)) }
+        }
+        for (name, _) in sums where FileManager.default.fileExists(atPath: bin.appendingPathComponent(name).path) {
+            findings.append(await signerFinding(name: "bin/\(name)", at: bin.appendingPathComponent(name),
+                                                bundle: false, pin: pin, runner: runner))
+        }
+        for bundle in installedBundles {
+            findings.append(await signerFinding(name: bundle.name, at: bundle.url, bundle: true,
+                                                pin: pin, runner: runner))
+        }
+        let grants = ((record["privacy_grants"] as? String) ?? "").split(separator: " ").map(String.init)
+        for bundle in installedBundles {
+            for grant in grants {
+                findings.append(await privacyFinding(grant: grant, name: bundle.name, identifier: bundle.identifier,
+                                                     at: bundle.url, log: privacyLog, runner: runner))
+            }
+        }
+        if !installedBundles.isEmpty {
+            let tool = runner.which("lsregister") ?? lsregister
+            let dump = try? await runner.ask([tool, "-dump"])
+            if let dump, dump.status == 0 {
+                let registered = registeredBundles(String(decoding: dump.stdout, as: UTF8.self))
+                for bundle in installedBundles {
+                    let registration = registrationFinding(name: bundle.name, installed: bundle.url,
+                                                           registered: registered)
+                    findings.append(registration)
+                    // Launch Services is the user's, not HOME's: an install it
+                    // doesn't know at its own path, as in a sandboxed HOME, isn't
+                    // the one it opens, so no copy is unregistered or named.
+                    guard registration.ok else { continue }
+                    // An Xcode build's copy shares the identifier, and Spotlight
+                    // and open -a can pick it: it is unregistered, and said.
+                    let here = bundle.url.resolvingSymlinksInPath().path
+                    let builds = Set(registered
+                        .filter { $0.identifier == bundle.identifier && isXcodeBuild($0.path)
+                            && URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path != here }
+                        .map(\.path)).sorted()
+                    for path in builds {
+                        let done = try? await runner.ask([tool, "-u", path])
+                        findings.append(done?.status == 0
+                            ? .ok("Launch Services: unregistered \(path), an Xcode build's copy of \(bundle.identifier)")
+                            : .off("Launch Services: \(path), an Xcode build's copy of \(bundle.identifier),"
+                                + " couldn't be unregistered; remove it, or run lsregister -u on it"))
+                    }
+                    findings.append(launchServicesFinding(identifier: bundle.identifier, installed: bundle.url,
+                                                          registered: registered.filter { !builds.contains($0.path) }))
+                }
+            } else {
+                findings.append(.off("Launch Services: lsregister -dump failed, so other copies of the app can't be looked for"))
+            }
+        }
+        return findings
+    }
+
+    /// The record's binary checksums, name and SHA-256, in its order.
+    static func binarySums(_ record: [String: Any]) -> [(String, String)] {
+        if let all = record["binaries_sha256"] as? String {
+            return all.split(separator: " ").compactMap { pair in
+                let parts = pair.split(separator: ":", maxSplits: 1)
+                return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+            }
+        }
+        if let one = record["binary_sha256"] as? String,
+           let versions = record["binary_versions"] as? [String: String], versions.count == 1, let name = versions.keys.first {
+            return [(name, one)]
+        }
+        return []
+    }
+
+    /// A certificate's SHA-1: 40 hex digits, either case.
+    static func isSHA1(_ text: String) -> Bool {
+        text.count == 40 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
+    static func sha256(of url: URL) -> String? {
+        guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func binaryFinding(name: String, sum: String, at url: URL) -> DoctorFinding {
+        guard let have = sha256(of: url) else {
+            return .off("bin/\(name): not installed at \(url.path); install the app again")
+        }
+        guard have == sum else {
+            return .off("bin/\(name): changed since it was installed (its SHA-256 isn't the record's); install the app again")
+        }
+        return .ok("bin/\(name): the build the record names")
+    }
+
+    static func versionFinding(name: String, version: String, at url: URL,
+                               runner: UpdateRunner) async -> DoctorFinding {
+        guard FileManager.default.isExecutableFile(atPath: url.path) else {
+            return .off("bin/\(name) --version: no program to ask at \(url.path)")
+        }
+        guard let answer = try? await runner.ask([url.path, "--version"]) else {
+            return .off("bin/\(name) --version: it couldn't be run")
+        }
+        let said = String(decoding: answer.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = said.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).map(String.init)
+        guard answer.status == 0, words.contains(version) else {
+            return .off("bin/\(name) --version says '\(said)', not the record's \(version)")
+        }
+        return .ok("bin/\(name) --version: \(version), as the record says")
+    }
+
+    static func bundleFinding(name: String, identifier: String, at url: URL,
+                              version: String, commit: String) -> DoctorFinding {
+        let plistURL = url.appendingPathComponent("Contents/Info.plist")
+        guard let data = FileManager.default.contents(atPath: plistURL.path),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return .off("\(name): not installed at \(url.path); install the app again")
+        }
+        let have = ["CFBundleShortVersionString", "CFBundleVersion", "RKBuildCommit"]
+            .map { (plist[$0] as? String) ?? "none" }
+        guard (plist["CFBundleIdentifier"] as? String) == identifier else {
+            return .off("\(name) at \(url.path) isn't the record's \(identifier); install the app again")
+        }
+        guard have == [version, version, commit] else {
+            return .off("\(name) is stamped \(have[0]), \(have[1]) (\(have[2])), not the record's \(version) (\(commit));"
+                + " install the app again")
+        }
+        return .ok("\(name): stamped \(version) (\(commit)), as the record says")
+    }
+
+    static func signerFinding(name: String, at url: URL, bundle: Bool, pin: String?,
+                              runner: UpdateRunner) async -> DoctorFinding {
+        let verify = ["codesign", "--verify", "--strict"] + (bundle ? ["--deep"] : []) + [url.path]
+        guard let verified = try? await runner.ask(verify), verified.status == 0 else {
+            return .off("\(name): its signature doesn't verify; install the app again")
+        }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("releasekit-doctor-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try? await runner.ask(["codesign", "-d", "--extract-certificates=\(folder.path)/cert", url.path])
+        guard let certificate = FileManager.default.contents(atPath: folder.appendingPathComponent("cert0").path) else {
+            if let pin {
+                return .off("\(name): signed ad hoc, not with the pinned certificate \(pin)")
+            }
+            return .ok("\(name): signed ad hoc; no pinned certificate to hold it to")
+        }
+        let sha1 = Insecure.SHA1.hash(data: certificate).map { String(format: "%02X", $0) }.joined()
+        var signer = "certificate \(sha1)"
+        if let parsed = SecCertificateCreateWithData(nil, certificate as CFData),
+           let summary = SecCertificateCopySubjectSummary(parsed) as String? {
+            signer = "\(summary) (certificate \(sha1))"
+        }
+        guard let pin else { return .ok("\(name): signed by \(signer); no pinned certificate to hold it to") }
+        guard sha1 == pin else { return .off("\(name): signed by \(signer), not the pinned certificate \(pin)") }
+        return .ok("\(name): signed by \(signer), the pinned certificate")
+    }
+
+    /// What reads the privacy log: /usr/bin/log, or RK_PRIVACY_LOG in its
+    /// place, for ReleaseKit's own tests alone, as the installer reads it.
+    public static func privacyLog() -> String {
+        let stand = ProcessInfo.processInfo.environment["RK_PRIVACY_LOG"] ?? ""
+        return stand.isEmpty ? "/usr/bin/log" : stand
+    }
+
+    /// The privacy grants the doctor knows, as `RK_PRIVACY_GRANTS` words: the
+    /// privacy service macOS logs a failed match for, and its pane's name.
+    static let privacyGrants = ["full-disk-access": (service: "kTCCServiceSystemPolicyAllFiles", pane: "Full Disk Access")]
+
+    /// A grant the record says the bundle holds, read as the installer reads
+    /// it: macOS's privacy service, tccd, logs each failed match of a grant to
+    /// a bundle's signature, in a log read without any prompt. Off when the
+    /// last half hour shows one, saying where to renew it; the grant itself is
+    /// never touched.
+    static func privacyFinding(grant: String, name: String, identifier: String, at url: URL, log: String,
+                               runner: UpdateRunner) async -> DoctorFinding {
+        guard let known = privacyGrants[grant] else {
+            return .off("the install record names a privacy grant ReleaseKit doesn't know, \(grant); install the app again")
+        }
+        let shown = name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+        guard identifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+            return .off("\(known.pane) for \(shown): its identifier, \(identifier), can't be looked for in the privacy log")
+        }
+        let failed = "Failed to match existing code requirement for subject \(identifier) and service \(known.service)"
+        let argv = [log, "show", "--last", "30m", "--style", "compact",
+                    "--predicate", "process == \"tccd\" AND eventMessage CONTAINS \"\(failed)\""]
+        guard let answer = try? await runner.ask(argv), answer.status == 0 else {
+            return .off("\(known.pane) for \(shown): the privacy log couldn't be read, so a stale grant can't be looked for")
+        }
+        guard !String(decoding: answer.stdout, as: UTF8.self).contains(failed) else {
+            return .off("\(known.pane) for \(shown) is stale: macOS no longer matches it to \(shown)'s signature."
+                + " Renew it in System Settings › Privacy & Security › \(known.pane): remove \(shown),"
+                + " add \(url.path) back, and switch it on")
+        }
+        return .ok("\(known.pane) for \(shown): no failed match in the privacy log's last half hour")
+    }
+
+    /// Each bundle Launch Services knows from `lsregister -dump`: its path
+    /// and identifier.
+    static func registeredBundles(_ dump: String) -> [(path: String, identifier: String)] {
+        var found: [(path: String, identifier: String)] = []
+        var path: String?
+        var identifier: String?
+        var inBundle = false
+        func value(_ line: Substring, after key: String) -> String {
+            let text = line.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+            guard let open = text.range(of: " (0x", options: .backwards), text.hasSuffix(")") else { return text }
+            return String(text[..<open.lowerBound])
+        }
+        func close() {
+            if inBundle, let path, let identifier { found.append((path, identifier)) }
+        }
+        for line in dump.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("----") {
+                close()
+                path = nil
+                identifier = nil
+                inBundle = false
+            } else if line.hasPrefix("bundle id:") {
+                inBundle = true
+            } else if line.hasPrefix("path:"), path == nil {
+                path = value(line, after: "path:")
+            } else if line.hasPrefix("identifier:"), identifier == nil {
+                identifier = value(line, after: "identifier:")
+            }
+        }
+        close()
+        return found
+    }
+
+    /// A copy an Xcode development build left registered: under DerivedData,
+    /// or in a build folder's products.
+    static func isXcodeBuild(_ path: String) -> Bool {
+        path.contains("/DerivedData/") || path.contains("/Build/Products/")
+    }
+
+    /// Whether Launch Services knows the installed bundle at its own path:
+    /// without that, Spotlight and open -a find no copy, or another.
+    static func registrationFinding(name: String, installed: URL,
+                                    registered: [(path: String, identifier: String)]) -> DoctorFinding {
+        let here = installed.resolvingSymlinksInPath().path
+        guard registered.contains(where: { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path == here }) else {
+            return .off("Launch Services: \(name) isn't registered at \(installed.path), so Spotlight and open -a"
+                + " may not find it, and no other copy is unregistered or named; open it once, or run lsregister -f"
+                + " on it")
+        }
+        return .ok("Launch Services: \(name) is registered at \(installed.path)")
+    }
+
+    static func launchServicesFinding(identifier: String, installed: URL,
+                                      registered: [(path: String, identifier: String)]) -> DoctorFinding {
+        let here = installed.resolvingSymlinksInPath().path
+        let others = registered
+            .filter { $0.identifier == identifier && URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path != here }
+            .map(\.path)
+        let unique = Array(Set(others)).sorted()
+        guard unique.isEmpty else {
+            return .off("Launch Services knows other copies of \(identifier), which open in its place:"
+                + " \(unique.joined(separator: ", ")); remove each, or unregister it with lsregister -u")
+        }
+        return .ok("Launch Services: no other copy of \(identifier)")
+    }
+}

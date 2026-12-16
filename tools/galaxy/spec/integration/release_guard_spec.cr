@@ -8,7 +8,7 @@ private AGENT_REFUSAL = "bin/release: a release is Kelly's: no agent runs bin/re
                         "On his word to a project's lead, its worker runs it relayed: bin/release --relayed-by LEAD " \
                         "--message m-… --words \"his words\", or --relayed-by LEAD --decision d-… (bin/release --help).\n" \
                         "bin/release: not approved; nothing was tagged or published.\n"
-private OFF_MAIN = "bin/release: releases are made from main (currently on spec).\n"
+private OFF_MAIN = "bin/release: releases are made from main (currently on spec). Merge into main, then release from it.\n"
 
 private def real_keychain_list : String
   output = IO::Memory.new

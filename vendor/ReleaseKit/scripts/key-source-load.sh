@@ -20,16 +20,20 @@
 #
 # What the loader decided is in RK_KEY_SOURCE_STATE: own (the app defines
 # one of the four functions itself), none (no path), missing (nothing at the
-# path), writable (its group or anyone may write it, so it isn't sourced),
+# path), writable (another user could change it: its group or anyone may
+# write it or a folder above it, or it or a folder above it is another user's
+# than this one's and root's; it isn't sourced),
 # old (the file lacks a function this ReleaseKit needs, or failed),
 # no-command (its command is neither on PATH nor in ~/.local/bin) or ready.
 
+# shellcheck source=SCRIPTDIR/source-file.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/source-file.sh"
+
 # Loads the key source RK_KEY_SOURCE_PATH names, once: called again, or in a
 # subshell after, it returns what it returned before, saying nothing. Returns
-# 0 only when the state is ready. Says one line on stderr when the file is
-# writable by others, too old or its command missing, and nothing otherwise;
-# never exits.
-# Usage: rk_key_source_load
+# 0 only when the state is ready. Says one line on stderr when another user
+# could change the file, it is too old or its command missing, and nothing
+# otherwise; never exits. Usage: rk_key_source_load
 rk_key_source_load() {
   case "${RK_KEY_SOURCE_STATE:-}" in
     ready) return 0 ;;
@@ -46,20 +50,17 @@ rk_key_source_load() {
   done
   RK_KEY_SOURCE_STATE=none
   [[ -n "${RK_KEY_SOURCE_PATH:-}" ]] || return 1
-  local rkk_file="" rkk_entry rkk_command rkk_loaded=false rkk_nounset=false
+  local rkk_file="" rkk_command rkk_loaded=false rkk_nounset=false
   local rkk_name="${RK_KEY_SOURCE_NAME-}" rkk_name_set="${RK_KEY_SOURCE_NAME+set}"
   local rkk_was_command="${RK_KEY_SOURCE_COMMAND-}" rkk_was_command_set="${RK_KEY_SOURCE_COMMAND+set}"
-  while IFS= read -r -d : rkk_entry; do
-    if [[ -n "$rkk_entry" && -f "$rkk_entry" ]]; then rkk_file="$rkk_entry"; break; fi
-  done <<<"$RK_KEY_SOURCE_PATH:"
-  if [[ -z "$rkk_file" ]]; then
+  if ! rkk_file="$(rk_source_first "$RK_KEY_SOURCE_PATH")"; then
     RK_KEY_SOURCE_STATE=missing
     return 1
   fi
   # Sourced into the shell that reads the release key, so never a file
   # another user could have changed, as ssh refuses such a key.
-  if rk_key_source_writable "$rkk_file"; then
-    rk_key_source_say_writable "$rkk_file"
+  if rk_source_unsafe "$rkk_file"; then
+    rk_source_say_unsafe "Signing at this machine" "key source" "$rkk_file"
     RK_KEY_SOURCE_STATE=writable
     return 1
   fi
@@ -82,17 +83,11 @@ rk_key_source_load() {
     return 1
   fi
   rkk_command="${RK_KEY_SOURCE_COMMAND:-}"
-  if [[ -n "$rkk_command" ]] && ! type -P "$rkk_command" >/dev/null; then
-    if [[ -n "${HOME:-}" && -x "$HOME/.local/bin/$rkk_command" ]]; then
-      # Last, never first: the command isn't on PATH, so it is found all the
-      # same, and nothing else in that folder shadows a tool already on PATH.
-      PATH="${PATH:+$PATH:}$HOME/.local/bin"
-    else
-      rk_key_source_unload
-      rk_key_source_say_no_command "$rkk_file" "$rkk_command"
-      RK_KEY_SOURCE_STATE=no-command
-      return 1
-    fi
+  if [[ -n "$rkk_command" ]] && ! rk_source_command "$rkk_command"; then
+    rk_key_source_unload
+    rk_key_source_say_no_command "$rkk_file" "$rkk_command"
+    RK_KEY_SOURCE_STATE=no-command
+    return 1
   fi
   RK_KEY_SOURCE_STATE=ready
   return 0
@@ -107,29 +102,7 @@ rk_key_source_unload() {
 }
 
 # FILE, with a leading HOME as ~. Usage: rk_key_source_shown FILE
-rk_key_source_shown() {
-  if [[ -n "${HOME:-}" && "$1" == "$HOME"/* ]]; then
-    printf '%s' "~${1#"$HOME"}"
-  else
-    printf '%s' "$1"
-  fi
-}
-
-# Succeeds when FILE (or what a link names) may be written by its group or by
-# anyone. Usage: rk_key_source_writable FILE
-rk_key_source_writable() {
-  local rkk_mode
-  rkk_mode="$(ls -lLd -- "$1" 2>/dev/null)" || return 1
-  rkk_mode="${rkk_mode%% *}"
-  [[ "${rkk_mode:5:1}" == w || "${rkk_mode:8:1}" == w ]]
-}
-
-# Usage: rk_key_source_say_writable FILE
-rk_key_source_say_writable() {
-  local rkk_shown
-  rkk_shown="$(rk_key_source_shown "$1")"
-  echo "Signing at this machine: the key source at $rkk_shown can be changed by users other than its owner, so it wasn't loaded; to load it, run: chmod go-w $rkk_shown" >&2
-}
+rk_key_source_shown() { rk_source_shown "$1"; }
 
 # Usage: rk_key_source_say_too_old FILE
 rk_key_source_say_too_old() {

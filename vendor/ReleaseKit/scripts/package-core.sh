@@ -24,6 +24,9 @@
 #                        RK_MIN_MACOS)
 #   RK_TOOLS             the commands its checks and build need, beyond the
 #                        core's own (optional)
+#   RK_XCODE_COMPONENTS  Xcode's components its build needs, each refused in
+#                        the preflight unless xcodebuild -showComponent says
+#                        it is installed (optional)
 #   RK_DISPLAY_NAME      its name in messages (optional; default RK_TOOL)
 #   RK_SIGNING_LABEL     what is signed, to whoever approves the signing
 #                        (optional; default RK_DISPLAY_NAME)
@@ -53,13 +56,17 @@
 #     RK_UPDATE_MARKERS         files that make a checkout the app's (default
 #                               "bin/package install.sh")
 #                        Any other helper is a binary the app's rk_build makes.
+#   RK_PRIVACY_GRANTS    the privacy grants its bundles hold, words:
+#                        full-disk-access, recorded in the manifest for
+#                        releasekit-update --doctor (optional; unset, an
+#                        assembled installer's install.app.sh's)
 #
 # and defines:
 #
 #   rk_checks   the app's gates before the build; a failure stops packaging
 #   rk_build    builds optimized, printing each artifact's path, one a line,
-#               and nothing else on stdout: a binary, or a .app bundle whose
-#               CFBundleShortVersionString is VERSION's
+#               and nothing else on stdout: a binary, or a .app bundle, which
+#               the core stamps with VERSION and the commit (rk_stamp_bundle)
 #
 # and, optionally:
 #
@@ -69,6 +76,10 @@
 #   rk_manifest_fields VERSION
 #                         prints manifest fields of the app's own, one a line,
 #                         each "key": <one line of JSON>
+#   rk_binary_version NAME
+#                         prints bin/NAME's version, X.Y.Z, for the manifest's
+#                         binary_versions (RK_TOOL's is VERSION's, and a
+#                         helper has none); nothing leaves it out
 #
 # with the signing settings signing-env.sh lists. The checks and the build run
 # in this shell, with gh's GitHub sign-in lent to git (git-credentials.sh);
@@ -95,9 +106,6 @@ RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 exec 3>&1
 rk_say() { printf '==> %s\n' "$*" >&3; }
 rk_die() { printf 'bin/package: %s\n' "$*" >&2; exit 1; }
-# As rk_die, then the app's tip for the refusal, if it has one (settings.sh).
-# Usage: rk_die_tip NAME MESSAGE
-rk_die_tip() { local tip="$1"; shift; printf 'bin/package: %s\n' "$*" >&2; rk_tip "$tip"; exit 1; }
 
 rkp_usage() {
   local signs="Signs with the release identity when op is installed or a
@@ -125,6 +133,11 @@ set -euo pipefail
 for rkp_setting in RK_TOOL RK_ASSET RK_BINARY_ID_PREFIX RK_MIN_MACOS; do
   [[ -n "${!rkp_setting:-}" ]] || { echo "bin/package: the app sets no $rkp_setting" >&2; exit 2; }
 done
+[[ "$RK_MIN_MACOS" =~ ^[0-9]+$ ]] \
+  || { echo "bin/package: RK_MIN_MACOS takes a whole major version, such as 15, not '$RK_MIN_MACOS'" >&2; exit 2; }
+rk_archs_named bin/package >/dev/null || exit 2
+read -r -a rkp_arch_words <<<"${RK_ARCHS:-arm64}"
+rkp_archs="${rkp_arch_words[*]}"
 for rkp_hook in rk_checks rk_build; do
   declare -F "$rkp_hook" >/dev/null || { echo "bin/package: the app defines no $rkp_hook" >&2; exit 2; }
 done
@@ -170,6 +183,25 @@ for rkp_word in ${RK_STAGED_PATHS:-}; do
   rkp_staged_paths+=("$rkp_word")
 done
 rk_entitlements_check bin/package || exit 2
+for rkp_word in ${RK_XCODE_COMPONENTS:-}; do
+  [[ "$rkp_word" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || { echo "bin/package: RK_XCODE_COMPONENTS takes the names of Xcode's components, not '$rkp_word'" >&2; exit 2; }
+done
+# The privacy grants the app's bundles hold, for the install record, where
+# releasekit-update --doctor reads them: as bin/package sees RK_PRIVACY_GRANTS,
+# else, unset there, as an assembled installer's install.app.sh sets it.
+if [[ -n "${RK_PRIVACY_GRANTS+set}" ]]; then
+  rkp_grants="$RK_PRIVACY_GRANTS"
+elif [[ "$(rk_setting installer "$RK_ROOT")" == assembled ]]; then
+  rkp_grants="$(rk_install_app_value "$RK_ROOT" RK_PRIVACY_GRANTS)"
+else
+  rkp_grants=""
+fi
+read -r -a rkp_grant_words <<<"$rkp_grants"
+for rkp_word in ${rkp_grant_words[@]+"${rkp_grant_words[@]}"}; do
+  [[ "$rkp_word" == full-disk-access ]] \
+    || { echo "bin/package: RK_PRIVACY_GRANTS takes full-disk-access, not '$rkp_word'" >&2; exit 2; }
+done
 rkp_helpers=()
 rkp_update_helper=false
 for rkp_word in ${RK_HELPERS:-}; do
@@ -195,8 +227,6 @@ if $rkp_update_helper; then
   rkp_one_line RK_UPDATE_MARKERS "$rkp_update_markers"
   [[ "${RK_UPDATE_INSTALLS//$'\n'/}" != *[[:cntrl:]]* ]] \
     || { echo "bin/package: RK_UPDATE_INSTALLS holds a control character other than a newline" >&2; exit 2; }
-  [[ "$RK_MIN_MACOS" =~ ^[0-9]+$ ]] \
-    || { echo "bin/package: RK_MIN_MACOS is a major version of macOS, such as 15, not '$RK_MIN_MACOS'" >&2; exit 2; }
   (( 10#$RK_MIN_MACOS >= 14 )) \
     || { echo "bin/package: releasekit-update runs on macOS 14 or later, but RK_MIN_MACOS is $RK_MIN_MACOS" >&2; exit 2; }
   # Built for each architecture the app runs on, once each.
@@ -210,15 +240,24 @@ fi
 
 # --- Preflight ---------------------------------------------------------------
 
-[[ "$(uname -m)" == "arm64" ]] || rk_die_tip CANT_BUILD "$RK_DISPLAY_NAME releases are built on Apple Silicon (arm64) only."
+[[ "$(uname -m)" == "arm64" ]] || rk_die "$RK_DISPLAY_NAME releases are built on Apple Silicon (arm64) only."
 rkp_macos="$(sw_vers -productVersion)"
 rkp_build_macos="${RK_BUILD_MIN_MACOS:-$RK_MIN_MACOS}"
-(( ${rkp_macos%%.*} >= rkp_build_macos )) || rk_die_tip CANT_BUILD "macOS $rkp_build_macos or later is required (this machine runs $rkp_macos)."
+(( ${rkp_macos%%.*} >= rkp_build_macos )) || rk_die "macOS $rkp_build_macos or later is required (this machine runs $rkp_macos)."
 rkp_more_tools=""
 ! $rkp_update_helper || rkp_more_tools=swift
+[[ -z "${RK_XCODE_COMPONENTS:-}" ]] || rkp_more_tools+=" xcodebuild"
+[[ -z "${RK_ARCHS:-}" ]] || rkp_more_tools+=" vtool"
 # shellcheck disable=SC2086 # RK_TOOLS is a list of words
 for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
-  command -v "$rkp_cmd" >/dev/null || rk_die_tip MISSING_TOOL "'$rkp_cmd' is not installed."
+  command -v "$rkp_cmd" >/dev/null || rk_die "'$rkp_cmd' is not installed."
+done
+# Each answer captured before it is matched: under pipefail, `| grep -q`
+# exits on its match, and xcodebuild dies of SIGPIPE writing the lines after.
+for rkp_component in ${RK_XCODE_COMPONENTS:-}; do
+  rkp_shown="$(xcodebuild -showComponent "$rkp_component" </dev/null 2>&1)" || rkp_shown=""
+  [[ "$rkp_shown" == *$'\n'"Status: installed"* || "$rkp_shown" == "Status: installed"* ]] \
+    || rk_die "this machine can't build $RK_DISPLAY_NAME: Xcode's $rkp_component component isn't installed. Run: xcodebuild -downloadComponent $rkp_component."
 done
 # Called bare in a subshell, so set -e holds inside the hook. The last line it
 # prints, on stdout or stderr, is its reason when it refuses.
@@ -232,7 +271,7 @@ if declare -F rk_preflight >/dev/null; then
   else
     rkp_reason="${rkp_said##*$'\n'}"
     [[ "$rkp_said" != *$'\n'* ]] || printf '%s\n' "${rkp_said%$'\n'*}" >&2
-    rk_die_tip CANT_BUILD "this machine can't build $RK_DISPLAY_NAME${rkp_reason:+: ${rkp_reason%.}}."
+    rk_die "this machine can't build $RK_DISPLAY_NAME${rkp_reason:+: ${rkp_reason%.}}."
   fi
 fi
 $rkp_preflight && exit 0
@@ -241,7 +280,7 @@ cd "$RK_ROOT"
 rkp_dirty=false
 [[ -n "$(git status --porcelain)" ]] && rkp_dirty=true
 if ! $rkp_local && $rkp_dirty; then
-  rk_die_tip DIRTY_TREE "the working tree has changes. Commit them, or use --local."
+  rk_die "the working tree has changes. Commit them, or use --local."
 fi
 
 # Local builds sign with the release identity whenever op is installed, and
@@ -267,11 +306,15 @@ if [[ "$rkp_sign" == "op" ]]; then
   . "$rkp_dir/signing-env.sh"
   rk_key_source_load || true
 fi
+# An ad hoc build installs nowhere a pinned install.sh runs, but the installer test.
+rkp_adhoc_note=""
+if [[ "$(rk_setting installer "$RK_ROOT")" == assembled && -n "$(rk_install_app_pin bin/package "$RK_ROOT" 2>/dev/null || true)" ]]; then
+  rkp_adhoc_note=" (a pinned install.sh refuses it; make install-test passes it)"
+fi
 if $rkp_local && [[ "$rkp_local_sign" == op && "$rkp_sign" == op ]] \
    && ! command -v op >/dev/null && ! declare -F rk_key_source >/dev/null; then
   echo "bin/package: local_sign=op signs a local build with the release identity, and the 1Password CLI (op) is not installed." >&2
-  echo "To build without it: bin/package --local --sign adhoc" >&2
-  rk_tip MISSING_TOOL
+  echo "To build without it: bin/package --local --sign adhoc$rkp_adhoc_note" >&2
   exit 1
 fi
 if ! $rkp_local && [[ "$rkp_sign" != "op" ]]; then
@@ -284,9 +327,12 @@ if [[ "$rkp_sign" == "op" ]]; then
   (rk_require_signing_env bin/package) || rkp_ready=false
   (rk_require_pin bin/package) || rkp_ready=false
   if ! $rkp_ready; then
-    $rkp_local && echo "To build without them: bin/package --local --sign adhoc" >&2
+    $rkp_local && echo "To build without them: bin/package --local --sign adhoc$rkp_adhoc_note" >&2
     exit 2
   fi
+  # Again in this shell, now that it passes, for the pin the manifest records:
+  # with RK_CERTIFICATE, the certificate's SHA-1.
+  rk_require_pin bin/package
 fi
 
 rkp_version="$(tr -d '[:space:]' < VERSION)"
@@ -309,7 +355,7 @@ rk_run_logged() {
   local log="$RK_LOG_DIR/$name.log"
   if ! "$@" > "$log" 2>&1; then
     tail -40 "$log" >&2
-    rk_die_tip CHECK_FAILED "$name failed; nothing was packaged or signed. Full log: $log"
+    rk_die "$name failed; nothing was packaged or signed. Full log: $log"
   fi
 }
 
@@ -411,7 +457,7 @@ if $rkp_update_helper; then
   if ! $rkp_update_built; then
     [[ -z "$rkp_update_why" ]] || rk_die "$rkp_update_why"
     tail -40 "$rkp_update_log" >&2
-    rk_die_tip CHECK_FAILED "releasekit-update failed; nothing was packaged or signed. Full log: $rkp_update_log"
+    rk_die "releasekit-update failed; nothing was packaged or signed. Full log: $rkp_update_log"
   fi
   rkp_update_bin="$RK_LOG_DIR/helper/releasekit-update"
   mkdir -p "$RK_LOG_DIR/helper"
@@ -434,9 +480,6 @@ for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
   rkp_exe="$(rk_plist_value "$rkp_plist" CFBundleExecutable)"
   rk_is_macho "$rkp_bundle/Contents/MacOS/$rkp_exe" \
     || rk_die "$rkp_name's CFBundleExecutable, '$rkp_exe', is no Mach-O file in Contents/MacOS"
-  rkp_bundle_version="$(rk_plist_value "$rkp_plist" CFBundleShortVersionString)"
-  [[ "$rkp_bundle_version" == "$rkp_version" ]] \
-    || rk_die "$rkp_name's CFBundleShortVersionString is '$rkp_bundle_version', but VERSION says $rkp_version. Bump both."
   rkp_bundle_id="$(rk_plist_value "$rkp_plist" CFBundleIdentifier)"
   [[ "$rkp_bundle_id" == "$RK_BINARY_ID_PREFIX" || "$rkp_bundle_id" == "$RK_BINARY_ID_PREFIX".* ]] \
     || rk_die "$rkp_name's CFBundleIdentifier, '$rkp_bundle_id', is not $RK_BINARY_ID_PREFIX or under it"
@@ -467,6 +510,8 @@ for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
   rkp_name="$(basename "$rkp_bundle")"
   [[ ! -e "$rkp_stage/$rkp_name" ]] || rk_die "the app's build made two bundles named $rkp_name"
   ditto "$rkp_bundle" "$rkp_stage/$rkp_name"
+  # The staged copy is stamped, never the build's own, before it is signed.
+  rk_stamp_bundle "$rkp_stage/$rkp_name" "$rkp_version" "$rkp_commit"
   rkp_staged+=("$rkp_stage/$rkp_name")
 done
 for rkp_copy in ${rkp_copies[@]+"${rkp_copies[@]}"}; do
@@ -487,9 +532,16 @@ for rkp_path in ${rkp_staged_paths[@]+"${rkp_staged_paths[@]}"}; do
   ditto "$RK_ROOT/$rkp_src" "$rkp_stage/$rkp_dest"
 done
 
+# The build's programs and the installer's, held to each other before anything
+# is signed: one alone in either would never install.
+rkp_copy_names=()
+for rkp_copy in ${rkp_copies[@]+"${rkp_copies[@]}"}; do rkp_copy_names+=("${rkp_copy%%=*}"); done
+rk_check_program_list bin/package "$rkp_stage" ${rkp_copy_names[@]+"${rkp_copy_names[@]}"}
+
 for rkp_artifact in "${rkp_staged[@]}"; do
   rk_check_libraries "$rkp_artifact"
   rk_check_archs "$rkp_artifact"
+  rk_check_min_macos "$rkp_artifact"
 done
 
 rk_say "Signing $RK_SIGNING_PROGRESS_LABEL ($rkp_sign)"
@@ -507,7 +559,6 @@ set -e
 # The signing's status passes through unchanged, the key source's codes too.
 if (( rkp_status != 0 )); then
   printf 'bin/package: signing failed\n' >&2
-  rk_tip SIGNING_FAILED
   exit "$rkp_status"
 fi
 
@@ -519,6 +570,7 @@ done
 rkp_how=identity
 [[ "$rkp_sign" == op ]] || rkp_how=adhoc
 rkp_sums=()
+rkp_versions=()
 for rkp_binary in "$rkp_stage"/bin/*; do
   [[ -f "$rkp_binary" ]] || continue
   rkp_name="$(basename "$rkp_binary")"
@@ -528,12 +580,28 @@ for rkp_binary in "$rkp_stage"/bin/*; do
   done
   rk_check_signed "$rkp_how" "$rkp_binary" binary "$RK_BINARY_ID_PREFIX.$rkp_id_name" "$rkp_name"
   rkp_sums+=("$rkp_name:$(rk_artifact_sha256 "$rkp_binary")")
+  # Each binary's version: RK_TOOL's is VERSION's; another's is what the app's
+  # rk_binary_version prints, in a subshell under set -e; a helper has none.
+  rkp_binary_version=""
+  if [[ "$rkp_name" == "$RK_TOOL" ]]; then
+    rkp_binary_version="$rkp_version"
+  elif [[ " ${rkp_helpers[*]-} " != *" $rkp_name "* ]] && declare -F rk_binary_version >/dev/null; then
+    set +e
+    rkp_binary_version="$(set -e; rk_binary_version "$rkp_name")"
+    rkp_status=$?
+    set -e
+    (( rkp_status == 0 )) || rk_die "the app's version for bin/$rkp_name couldn't be read; nothing was packaged."
+    [[ -z "$rkp_binary_version" || "$rkp_binary_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] \
+      || rk_die "the app's version for bin/$rkp_name is '$rkp_binary_version', not a version like 1.2.3."
+  fi
+  [[ -z "$rkp_binary_version" ]] || rkp_versions+=("\"$rkp_name\": \"$rkp_binary_version\"")
 done
 rkp_bundle_lines=()
 for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
   rkp_name="$(basename "$rkp_bundle")"
   rkp_bundle_id="$(rk_plist_value "$rkp_stage/$rkp_name/Contents/Info.plist" CFBundleIdentifier)"
   rk_check_bundle_signed "$rkp_how" "$rkp_stage/$rkp_name" "$rkp_bundle_id"
+  rk_check_bundle_stamp "$rkp_stage/$rkp_name" "$rkp_version" "$rkp_commit"
   rkp_bundle_lines+=("$(printf '{"name": "%s", "identifier": "%s", "version": "%s", "sha256": "%s"}' \
     "$rkp_name" "$rkp_bundle_id" "$rkp_version" "$(rk_artifact_sha256 "$rkp_stage/$rkp_name")")")
 done
@@ -551,7 +619,7 @@ if declare -F rk_manifest_fields >/dev/null; then
     [[ "$rkp_line" =~ ^\"([A-Za-z0-9_.-]+)\":\ .+$ ]] \
       || rk_die "the app's manifest fields hold '$rkp_line', not \"key\": <one line of JSON>"
     case "${BASH_REMATCH[1]}" in
-      version|commit|dirty|built_at|signing|binary_sha256|binaries_sha256|bundles|update)
+      version|commit|dirty|built_at|signing|certificate_sha1|binary_sha256|binaries_sha256|archs|min_macos|binary_versions|privacy_grants|bundles|update)
         rk_die "the app's manifest fields hold \"${BASH_REMATCH[1]}\", which is the manifest's own field" ;;
     esac
     rkp_fields+=("${rkp_line%,}")
@@ -569,11 +637,25 @@ rkp_manifest_lines=(
   "\"built_at\": \"$rkp_built_at\""
   "\"signing\": \"$rkp_sign\""
 )
+# The release certificate's pin, which signing held the identity to, so an
+# install's doctor holds each signer to it; an ad hoc build records none.
+# shellcheck disable=SC2031 # set in this shell too, by rk_require_pin above
+[[ "$rkp_sign" != op ]] || rkp_manifest_lines+=("\"certificate_sha1\": \"$RK_RELEASE_SHA1\"")
 if (( ${#rkp_sums[@]} == 1 )); then
   rkp_manifest_lines+=("\"binary_sha256\": \"${rkp_sums[0]#*:}\"")
 elif (( ${#rkp_sums[@]} > 1 )); then
   rkp_manifest_lines+=("\"binaries_sha256\": \"${rkp_sums[*]}\"")
 fi
+# What the archive runs on, as strings of one line, which the installer reads;
+# and each binary's version, by name, whenever bin/ holds the main binary.
+rkp_manifest_lines+=("\"archs\": \"$rkp_archs\"" "\"min_macos\": \"$RK_MIN_MACOS\"")
+if [[ -f "$rkp_stage/bin/$RK_TOOL" ]]; then
+  rkp_joined=""
+  for rkp_entry in ${rkp_versions[@]+"${rkp_versions[@]}"}; do rkp_joined+="${rkp_joined:+, }$rkp_entry"; done
+  rkp_manifest_lines+=("\"binary_versions\": {$rkp_joined}")
+fi
+# The privacy grants the bundles hold, words in one string, when there are any.
+(( ${#rkp_grant_words[@]} == 0 )) || rkp_manifest_lines+=("\"privacy_grants\": \"${rkp_grant_words[*]}\"")
 # releasekit-update's settings, read back from the install record, which is
 # this manifest's copy; checked as one line above, but for installs' newlines.
 if $rkp_update_helper; then

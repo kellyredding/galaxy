@@ -65,10 +65,6 @@ rk_verify() {
     have="$("$pkg/bin/$name" --version </dev/null | awk '{print $NF}' || true)"
     [[ -n "$want" && "$have" == "$want" ]] || { echo "$name reports $have, manifest says ${want:-nothing}"; return 1; }
   done
-  [[ "$manifest" == *"\"archs\": \"$GALAXY_ARCHS\""* ]] \
-    || { echo "manifest does not say it runs on $GALAXY_ARCHS"; return 1; }
-  [[ "$manifest" == *"\"min_macos\": \"$GALAXY_MIN_MACOS\""* ]] \
-    || { echo "manifest does not say it needs macOS $GALAXY_MIN_MACOS"; return 1; }
   problem="$(gx_check_universal "$pkg")" || { echo "$problem"; return 1; }
   echo "    ${#GX_TOOLS[@]} tools at the manifest's versions, all for $GALAXY_ARCHS on macOS $GALAXY_MIN_MACOS or later"
 }

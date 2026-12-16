@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Runs a command, reading the user's keychain search list before and after
+# it, and fails when the list changed or no longer names the login keychain.
+# It only reads the list (/usr/bin/security list-keychains -d user), never
+# sets it, and puts nothing back: a test that changed it is to be found, and
+# the list put right by hand. An app's Makefile wraps its signing tests in it.
+#
+#   vendor/ReleaseKit/bin/keychain-list-guard COMMAND [ARG...]
+#
+# Exits with the command's status when the list is as it was, 1 when it
+# isn't, and 2 for usage.
+set -euo pipefail
+
+[[ $# -gt 0 ]] || { echo "usage: keychain-list-guard COMMAND [ARG...]" >&2; exit 2; }
+
+# RK_GUARD_SECURITY stands in for it in ReleaseKit's own tests alone.
+klg_security="${RK_GUARD_SECURITY:-/usr/bin/security}"
+klg_login="$HOME/Library/Keychains/login.keychain-db"
+if [[ ! -x "$klg_security" ]]; then
+  echo "keychain-list-guard: there's no $klg_security, so the keychain search list isn't watched" >&2
+  exec "$@"
+fi
+
+klg_before="$("$klg_security" list-keychains -d user)"
+klg_status=0
+"$@" || klg_status=$?
+klg_after="$("$klg_security" list-keychains -d user)"
+
+klg_bad=false
+if [[ "$klg_after" != "$klg_before" ]]; then
+  klg_bad=true
+  echo "keychain-list-guard: the keychain search list changed while $* ran." >&2
+fi
+if [[ "$klg_after" != *"\"$klg_login\""* ]]; then
+  klg_bad=true
+  echo "keychain-list-guard: the keychain search list doesn't name $klg_login after $* ran." >&2
+fi
+if $klg_bad; then
+  printf 'Before:\n%s\nAfter:\n%s\nNothing was changed back: put the list right by hand.\n' "$klg_before" "$klg_after" >&2
+  exit 1
+fi
+exit "$klg_status"

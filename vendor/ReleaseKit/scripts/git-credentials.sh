@@ -69,7 +69,6 @@ rk_git_credentials_from_gh() {
   helper="!HOME='${real//\'/$q}' gh auth git-credential"
   if ! HOME="$real" gh auth status >/dev/null 2>&1; then
     echo "$1: gh is not signed in; the build borrows gh's GitHub sign-in to fetch packages. Run: gh auth login" >&2
-    [ -z "${RK_TIP_GH_SIGNED_OUT:-}" ] || printf '%s\n' "$RK_TIP_GH_SIGNED_OUT" >&2
     return 1
   fi
   n=$((10#$n))

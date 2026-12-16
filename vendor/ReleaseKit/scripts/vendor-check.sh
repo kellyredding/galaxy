@@ -39,9 +39,21 @@ fi
 # VERSION's first line is the tag, its second the tag's commit.
 rkv_tag() { head -1 "$rkv_vendor/VERSION" 2>/dev/null | tr -d '[:space:]'; }
 
-# The assembly: a header, then the app's fetch setting, install.app.sh and
-# install-core.sh, each less its shebang, inside one { … }.
-# Usage: rkv_assemble > FILE
+# The line the assembly holds the pin in, from install.app.sh's
+# RK_CERTIFICATE: the downloaded install.sh runs wherever it is piped in, so
+# it never reads the file, where a file planted beside it would be the pin.
+# Nothing without one; exits 1, saying why, for one the assembly can't take.
+# Usage: rkv_pin_line
+rkv_pin_line() {
+  local certificate sha1
+  certificate="$(rk_install_app_value "$rkv_app" RK_CERTIFICATE)"
+  sha1="$(rk_install_app_pin vendor-check "$rkv_app")" || exit 1
+  [[ -z "$certificate" ]] || printf "RK_RELEASE_SHA1=%s   # the SHA-1 of install.app.sh's RK_CERTIFICATE, %s\n" "$sha1" "$certificate"
+}
+
+# The assembly: a header, then the app's fetch setting, its pin when
+# install.app.sh names a certificate, install.app.sh and install-core.sh, each
+# less its shebang, inside one { … }. Usage: rkv_assemble PIN-LINE > FILE
 rkv_assemble() {
   local tag
   tag="$(rkv_tag)"
@@ -53,6 +65,7 @@ rkv_assemble() {
     '# other edit.' \
     '{' \
     "rki_fetch=$(rk_setting fetch "$rkv_app")   # releasekit.conf's fetch"
+  [[ -z "$1" ]] || printf '%s\n' "$1"
   sed '1{/^#!/d;}' "$rkv_app/install.app.sh"
   sed '1{/^#!/d;}' "$rkv_vendor/scripts/install-core.sh"
   printf '}\n'
@@ -67,7 +80,8 @@ rkv_need_app_half() {
 case "$rkv_mode" in
   assemble)
     rkv_need_app_half
-    rkv_assemble > "$rkv_app/install.sh.new"
+    rkv_pin="$(rkv_pin_line)" || exit 1
+    rkv_assemble "$rkv_pin" > "$rkv_app/install.sh.new"
     chmod 755 "$rkv_app/install.sh.new"
     mv -f "$rkv_app/install.sh.new" "$rkv_app/install.sh"
     echo "vendor-check: wrote install.sh"
@@ -99,7 +113,16 @@ case "$rkv_mode" in
     elif [[ "$rkv_installer" == assembled ]]; then
       if [[ ! -f "$rkv_app/install.app.sh" ]]; then
         rkv_failures+=("install.app.sh is missing: an assembled install.sh is made from it")
-      elif [[ ! -f "$rkv_app/install.sh" ]] || ! cmp -s <(rkv_assemble) "$rkv_app/install.sh"; then
+      elif ! rkv_pin="$(rkv_pin_line 2>"$rkv_found")"; then
+        rkv_failures+=("$(sed 's/^vendor-check: //' "$rkv_found")")
+      elif [[ ! -f "$rkv_app/install.sh" ]] || ! cmp -s <(rkv_assemble "$rkv_pin") "$rkv_app/install.sh"; then
+        # The pin named first, when it is what differs.
+        rkv_held="$(sed -n '1,8{s/^RK_RELEASE_SHA1=\([^ ]*\) .*/\1/p;}' "$rkv_app/install.sh" 2>/dev/null || true)"
+        rkv_want="${rkv_pin#RK_RELEASE_SHA1=}"
+        rkv_want="${rkv_want%% *}"
+        if [[ "$rkv_held" != "$rkv_want" ]]; then
+          rkv_failures+=("install.sh pins certificate SHA-1 ${rkv_held:-none}, but install.app.sh's RK_CERTIFICATE, $(rk_install_app_value "$rkv_app" RK_CERTIFICATE), is ${rkv_want:-none}: run vendor/ReleaseKit/bin/assemble")
+        fi
         rkv_failures+=("install.sh differs from its assembly of install.app.sh and install-core.sh: edit install.app.sh, then run vendor/ReleaseKit/bin/assemble")
       fi
     fi

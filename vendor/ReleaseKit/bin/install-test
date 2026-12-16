@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# The app's installer test, the same in every app: packages the app's checkout
+# ad hoc, as bin/package --local --sign adhoc does, in a sandbox HOME, then
+# runs the vendored test/installer on that archive with the app's install.sh
+# and the sandbox flag, --certificate and --authority when install.app.sh
+# names RK_CERTIFICATE (and RK_IDENTITY), then the app's own arguments
+# (--expect, --absent, --keep, --version-cmd). gh's sign-in is lent
+# to the build through the real home, as bin/package lends it. Fails, however
+# it ends, when this machine's keychain search list changed.
+#
+#   vendor/ReleaseKit/bin/install-test [INSTALLER-TEST ARG...]
+#
+# Exits with the installer test's status, or the package script's when that
+# fails.
+set -euo pipefail
+
+rkit_vendored="$(cd "$(dirname "$0")/.." && pwd)"
+rkit_app="$(cd "$rkit_vendored/../.." && pwd)"
+# shellcheck source=SCRIPTDIR/../scripts/sandbox-home.sh
+. "$rkit_vendored/scripts/sandbox-home.sh"
+# shellcheck source=SCRIPTDIR/../scripts/settings.sh
+. "$rkit_vendored/scripts/settings.sh"
+
+[[ -x "$rkit_app/bin/package" ]] || { echo "install-test: $rkit_app has no bin/package" >&2; exit 2; }
+[[ -f "$rkit_app/install.sh" ]] || { echo "install-test: $rkit_app has no install.sh" >&2; exit 2; }
+
+rkit_tmp="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-install-test.XXXXXX")"
+trap 'rm -rf "${rkit_tmp:?}"; rk_sandbox_guard' EXIT
+rk_sandbox_home "$rkit_tmp/home"
+"$rkit_app/bin/package" --local --sign adhoc --out "$rkit_tmp/dist"
+
+rkit_archives=()
+for rkit_archive in "$rkit_tmp"/dist/*.tar.gz; do
+  [[ ! -f "$rkit_archive" ]] || rkit_archives+=("$rkit_archive")
+done
+(( ${#rkit_archives[@]} == 1 )) \
+  || { echo "install-test: bin/package wrote ${#rkit_archives[@]} archives, not one" >&2; exit 1; }
+
+# An installer pinned to the app's certificate passes the ad hoc archive when
+# the installer test shows every signature as that certificate's, by its name.
+rkit_pinned=()
+rkit_certificate="$(rk_install_app_value "$rkit_app" RK_CERTIFICATE)"
+rkit_identity="$(rk_install_app_value "$rkit_app" RK_IDENTITY)"
+if [[ -n "$rkit_certificate" ]]; then
+  rkit_pinned=(--certificate "$rkit_app/$rkit_certificate")
+  [[ -z "$rkit_identity" ]] || rkit_pinned+=(--authority "$rkit_identity")
+fi
+"$rkit_vendored/test/installer" --install-sh "$rkit_app/install.sh" --archive "${rkit_archives[0]}" \
+  --pass --no-register ${rkit_pinned[@]+"${rkit_pinned[@]}"} "$@"

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# The guard on a developer install: an app's own install from a checkout (its
+# Makefile's install target, say) runs it first, before anything builds. When
+# an agent runs the install (CLAUDECODE set, as Claude Code sets it in every
+# shell it runs), it refuses one whose destinations reach the live installed
+# copy, the one every running copy of the app uses; an install into scratch or
+# sandboxed folders goes on. Run by anyone else, it allows everything and says
+# nothing.
+#
+#   vendor/ReleaseKit/scripts/install-guard [--live PATH]... [--writes-home] NAME DEST...
+#
+#   NAME           what is being installed, for the refusal's line
+#   DEST           each folder the install writes into: its bin folder, the
+#                  folder it links into, where a bundle goes
+#   --live PATH    a folder of the live install (the app's RK_ROOT_DIR, an
+#                  installed bundle), once for each; ~/.local/bin, where every
+#                  app's binaries are linked, always is one. A path under HOME,
+#                  written ~/... or in full, is live under HOME, whatever HOME
+#                  is, and under this account's own home too, so a sandboxed
+#                  HOME hides no destination spelled out as the real one
+#   --writes-home  the install also writes under HOME (a setup step of its
+#                  own, say): refused while HOME is this account's own home
+#
+# A destination is refused when it is a live folder, is inside one, or holds
+# one, links and .. resolved as far as the path exists. Exits 0 to go on, 1
+# refused, 2 for words it doesn't take. RK_REAL_HOME, when set, stands in for
+# this account's own home, for ReleaseKit's own tests alone; no app sets it.
+
+set -euo pipefail
+set -f
+
+rkig_usage() {
+  [[ -z "${1:-}" ]] || echo "install-guard: $1" >&2
+  echo "usage: install-guard [--live PATH]... [--writes-home] NAME DEST..." >&2
+  exit 2
+}
+
+rkig_lives=()
+rkig_writes_home=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --live) [[ $# -ge 2 && -n "$2" ]] || rkig_usage "--live takes a folder"; rkig_lives+=("$2"); shift 2 ;;
+    --writes-home) rkig_writes_home=true; shift ;;
+    --) shift; break ;;
+    -*) rkig_usage "unknown option '$1'" ;;
+    *) break ;;
+  esac
+done
+[[ $# -ge 2 ]] || rkig_usage "takes what is installed, then each folder it writes into"
+rkig_name="$1"
+shift
+for rkig_dest in "$@"; do
+  [[ -n "$rkig_dest" ]] || rkig_usage "an empty destination (is a setting unset?)"
+done
+
+# Claude Code marks every shell it runs; a person's own terminal isn't marked.
+[[ -n "${CLAUDECODE:-}" ]] || exit 0
+
+# This account's own home, from the password database through bash's ~name for
+# the name id -un gives, never from HOME. Only a name of these characters is
+# expanded, so eval runs nothing else, and never one that starts with - or is
+# all digits, which bash reads as another folder.
+rkig_account="${RK_REAL_HOME:-}"
+if [[ -z "$rkig_account" ]]; then
+  rkig_user="$(id -un 2>/dev/null)" || rkig_user=""
+  case "$rkig_user" in
+    '' | -* | *[!A-Za-z0-9._-]*) ;;
+    *[!0-9]*) eval "rkig_account=~$rkig_user" ;;
+  esac
+fi
+[[ "$rkig_account" == /* && -d "$rkig_account" ]] || rkig_account=""
+
+# PATH as the filesystem sees it: ~ for HOME, a relative path from here, links
+# resolved as far as it exists, and the rest, which the install would make,
+# with . and .. taken by hand. Usage: rkig_resolve PATH
+rkig_resolve() {
+  local path="$1" out=/ part next IFS=/
+  # shellcheck disable=SC2088 # a literal ~, as a Makefile passes it
+  case "$path" in
+    "~") path="$HOME" ;;
+    "~/"*) path="$HOME/${path#"~/"}" ;;
+    /*) ;;
+    *) path="$PWD/$path" ;;
+  esac
+  for part in $path; do
+    case "$part" in
+      "" | .) ;;
+      ..) out="$(dirname "$out")" ;;
+      *)
+        out="${out%/}/$part"
+        if [[ -d "$out" ]] && next="$(cd -P "$out" 2>/dev/null && pwd -P)"; then out="$next"; fi
+        ;;
+    esac
+  done
+  printf '%s\n' "$out"
+}
+
+# Each live folder, resolved, once: one under HOME under this account's own
+# home too.
+rkig_homes=("$HOME")
+[[ -z "$rkig_account" ]] || rkig_homes+=("$rkig_account")
+rkig_live=()
+# shellcheck disable=SC2088 # the ~ the guard expands
+for rkig_given in "~/.local/bin" ${rkig_lives[@]+"${rkig_lives[@]}"}; do
+  rkig_spellings=("$rkig_given")
+  rkig_rest=""
+  case "$rkig_given" in
+    "~" | "$HOME") rkig_rest=. ;;
+    "~/"*) rkig_rest="${rkig_given#"~/"}" ;;
+    "$HOME"/*) rkig_rest="${rkig_given#"$HOME"/}" ;;
+  esac
+  if [[ -n "$rkig_rest" ]]; then
+    rkig_spellings=()
+    for rkig_home in "${rkig_homes[@]}"; do rkig_spellings+=("$rkig_home/$rkig_rest"); done
+  fi
+  for rkig_spelling in "${rkig_spellings[@]}"; do
+    rkig_resolved="$(rkig_resolve "$rkig_spelling")"
+    [[ " ${rkig_live[*]-} " == *" $rkig_resolved "* ]] || rkig_live+=("$rkig_resolved")
+  done
+done
+
+rkig_problems=()
+for rkig_dest in "$@"; do
+  rkig_d="$(rkig_resolve "$rkig_dest")"
+  for rkig_l in "${rkig_live[@]}"; do
+    if [[ "$rkig_d" == "$rkig_l" ]]; then
+      rkig_problems+=("$rkig_dest is the live install at $rkig_l")
+    elif [[ "$rkig_d" == "$rkig_l"/* ]]; then
+      rkig_problems+=("$rkig_dest is inside the live install at $rkig_l")
+    elif [[ "$rkig_d" == / || "$rkig_l" == "$rkig_d"/* ]]; then
+      rkig_problems+=("$rkig_dest holds the live install at $rkig_l")
+    fi
+  done
+done
+if $rkig_writes_home \
+  && { [[ -z "$rkig_account" ]] || [[ "$(rkig_resolve "$HOME")" == "$(rkig_resolve "$rkig_account")" ]]; }; then
+  rkig_problems+=("HOME is $HOME, this account's own home, and the install writes under it")
+fi
+
+(( ${#rkig_problems[@]} > 0 )) || exit 0
+{
+  echo "install-guard: an agent can't install $rkig_name over its live install:"
+  printf '  - %s\n' "${rkig_problems[@]}"
+  echo "Every running copy uses the live install. Install the checkout through its update command's --local instead, or point every destination (and HOME, for an install that writes under it) at scratch folders."
+} >&2
+exit 1

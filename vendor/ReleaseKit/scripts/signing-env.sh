@@ -11,6 +11,8 @@
 #                              item, op://VAULT/ITEM
 #   RK_RELEASE_SHA1            the identity's certificate SHA-1, upper case
 #                              without colons; empty until the identity exists
+#   RK_CERTIFICATE             in its place, the certificate itself, a DER file
+#                              under the app's root, whose SHA-1 is the pin
 #   RK_IDENTITY                the identity's common name
 #
 # and, optionally:
@@ -18,7 +20,8 @@
 #   RK_SIGNING_NAME            the signing's name, passed to the key source hook
 #                              (default: RK_TOOL)
 #   RK_PIN_WHERE               where the app keeps its pin, for messages
-#                              (default: RK_RELEASE_SHA1 in the app's settings)
+#                              (default: the certificate RK_CERTIFICATE, or
+#                              RK_RELEASE_SHA1 in the app's settings)
 #   RK_KEY_SOURCE_PATH         where an installed key source lives, whose file
 #                              defines the hook below (key-source-load.sh)
 #   RK_KEY_SOURCE_NAME         what the key source hook is called in messages
@@ -59,7 +62,13 @@
 #       it itself when its own fetch gives up.
 
 RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
-[[ -n "${RK_PIN_WHERE:-}" ]] || RK_PIN_WHERE="RK_RELEASE_SHA1 in the app's settings"
+if [[ -z "${RK_PIN_WHERE:-}" && -n "${RK_CERTIFICATE:-}" ]]; then
+  RK_PIN_WHERE="the certificate $RK_CERTIFICATE"
+elif [[ -z "${RK_PIN_WHERE:-}" ]]; then
+  RK_PIN_WHERE="RK_RELEASE_SHA1 in the app's settings"
+fi
+# shellcheck source=SCRIPTDIR/settings.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/settings.sh"
 
 # The 1Password wait itself (rk_op_ask and its helpers), which reads only its
 # own RK_OP_ names: each caller below maps the app's settings onto them in
@@ -242,10 +251,29 @@ rk_require_signing_env() {
   (( ok )) || exit 2
 }
 
-# Exits 2 unless RK_RELEASE_SHA1 holds a SHA-1, saying how to set it.
-# Usage: rk_require_pin <the caller's name, for its messages>
+# Exits 2 unless RK_RELEASE_SHA1 holds a SHA-1, saying how to set it. With
+# RK_CERTIFICATE, a DER file under RK_ROOT (or here, for sign.sh alone), it
+# sets RK_RELEASE_SHA1 to its SHA-1, and refuses an RK_RELEASE_SHA1 the app
+# set beside it. Usage: rk_require_pin <the caller's name, for its messages>
 rk_require_pin() {
-  local who="$1"
+  local who="$1" certificate sha1
+  if [[ -n "${RK_CERTIFICATE:-}" ]]; then
+    certificate="$RK_CERTIFICATE"
+    [[ "$certificate" == /* ]] || certificate="${RK_ROOT:-$PWD}/$certificate"
+    if [[ ! -f "$certificate" ]]; then
+      echo "$who: no signing identity is pinned: the certificate $RK_CERTIFICATE isn't there." >&2
+    elif ! sha1="$(rk_certificate_sha1 "$certificate")"; then
+      echo "$who: the certificate $RK_CERTIFICATE isn't a DER certificate." >&2
+    elif [[ -n "${RK_RELEASE_SHA1:-}" && "$RK_RELEASE_SHA1" != "${rks_derived_pin:-}" ]]; then
+      echo "$who: the app sets both RK_CERTIFICATE ($RK_CERTIFICATE) and RK_RELEASE_SHA1 ($RK_RELEASE_SHA1): keep RK_CERTIFICATE alone, whose SHA-1 is the pin." >&2
+      exit 2
+    else
+      RK_RELEASE_SHA1="$sha1" rks_derived_pin="$sha1"
+      return 0
+    fi
+    echo "  Run bin/signing-identity create the first time, which writes it, or extract it from anything a release signed (README.md, \"Adopting ReleaseKit\", step 10); commit it." >&2
+    exit 2
+  fi
   [[ "${RK_RELEASE_SHA1:-}" =~ ^[0-9A-F]{40}$ ]] && return 0
   if [[ -z "${RK_RELEASE_SHA1:-}" ]]; then
     echo "$who: no signing identity is pinned: $RK_PIN_WHERE is empty." >&2

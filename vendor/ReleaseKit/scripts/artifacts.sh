@@ -22,6 +22,32 @@ rk_is_macho() {
 # A key's value in a property list, or nothing. Usage: rk_plist_value PLIST KEY
 rk_plist_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true; }
 
+# The key of a bundle's Info.plist that holds the commit it was built from.
+RK_BUILD_COMMIT_KEY=RKBuildCommit
+
+# Writes the build's stamp into BUNDLE's Info.plist, before it is signed:
+# CFBundleShortVersionString and CFBundleVersion VERSION, RKBuildCommit COMMIT.
+# Usage: rk_stamp_bundle BUNDLE VERSION COMMIT
+rk_stamp_bundle() {
+  local plist="$1/Contents/Info.plist" key value
+  for key in CFBundleShortVersionString CFBundleVersion "$RK_BUILD_COMMIT_KEY"; do
+    value="$2"
+    [[ "$key" != "$RK_BUILD_COMMIT_KEY" ]] || value="$3"
+    /usr/libexec/PlistBuddy -c "Set :$key $value" "$plist" >/dev/null 2>&1 \
+      || /usr/libexec/PlistBuddy -c "Add :$key string $value" "$plist" >/dev/null \
+      || rk_die "${1##*/}'s Info.plist couldn't be stamped with $key"
+  done
+}
+
+# Refuses BUNDLE unless its Info.plist holds the stamp rk_stamp_bundle writes
+# for VERSION and COMMIT. Usage: rk_check_bundle_stamp BUNDLE VERSION COMMIT
+rk_check_bundle_stamp() {
+  local plist="$1/Contents/Info.plist" have
+  have="$(rk_plist_value "$plist" CFBundleShortVersionString) $(rk_plist_value "$plist" CFBundleVersion) $(rk_plist_value "$plist" "$RK_BUILD_COMMIT_KEY")"
+  [[ "$have" == "$2 $2 $3" ]] \
+    || rk_die "${1##*/} is stamped '$have' (CFBundleShortVersionString, CFBundleVersion, $RK_BUILD_COMMIT_KEY), not '$2 $2 $3'"
+}
+
 # Every Mach-O file inside BUNDLE, its main executable too, one a line.
 rk_bundle_macho() {
   local path
@@ -127,6 +153,89 @@ rk_check_archs() {
         || rk_die "${file##*/} has no $arch slice, though RK_ARCHS says it runs on $arch (it holds: $(lipo -archs "$file" 2>/dev/null || echo none))"
     done
   done < <(if [[ -d "$1" ]]; then rk_bundle_macho "$1"; else printf '%s\n' "$1"; fi)
+}
+
+# Succeeds when version FIRST is newer than SECOND, compared a part at a time
+# as numbers, a missing part 0: 15.0 and 15 are equal, 15.10 is newer than
+# 15.9. Usage: rk_version_newer FIRST SECOND
+rk_version_newer() {
+  local first="$1" second="$2" a b
+  while [[ -n "$first" || -n "$second" ]]; do
+    a="${first%%.*}" b="${second%%.*}"
+    a="${a:-0}" b="${b:-0}"
+    if (( 10#$a > 10#$b )); then return 0; fi
+    if (( 10#$a < 10#$b )); then return 1; fi
+    if [[ "$first" == *.* ]]; then first="${first#*.}"; else first=""; fi
+    if [[ "$second" == *.* ]]; then second="${second#*.}"; else second=""; fi
+  done
+  return 1
+}
+
+# Refuses, naming it, a slice of a Mach-O file of ARTIFACT built for a newer
+# macOS than RK_MIN_MACOS, and a bundle whose LSMinimumSystemVersion is newer:
+# an older floor runs, so it is never an exact match. Checked with RK_ARCHS,
+# as rk_check_archs is. Usage: rk_check_min_macos ARTIFACT
+rk_check_min_macos() {
+  [[ -n "${RK_ARCHS:-}" ]] || return 0
+  local file arch built minos floor
+  while IFS= read -r file; do
+    for arch in $(lipo -archs "$file" 2>/dev/null); do
+      built="$(vtool -arch "$arch" -show-build "$file" 2>/dev/null || true)"
+      while IFS= read -r minos; do
+        [[ -n "$minos" ]] || continue
+        if rk_version_newer "$minos" "$RK_MIN_MACOS"; then
+          rk_die "${file##*/} ($arch) is built for macOS $minos, newer than RK_MIN_MACOS $RK_MIN_MACOS"
+        fi
+      done < <(awk '$1 == "cmd" { cmd = $2; platform = "" }
+                    $1 == "platform" { platform = $2 }
+                    cmd == "LC_BUILD_VERSION" && platform == "MACOS" && $1 == "minos" { print $2 }
+                    cmd == "LC_VERSION_MIN_MACOSX" && $1 == "version" { print $2 }' <<<"$built")
+    done
+  done < <(if [[ -d "$1" ]]; then rk_bundle_macho "$1"; else printf '%s\n' "$1"; fi)
+  [[ -d "$1" ]] || return 0
+  floor="$(rk_plist_value "$1/Contents/Info.plist" LSMinimumSystemVersion)"
+  if [[ -n "$floor" ]] && rk_version_newer "$floor" "$RK_MIN_MACOS"; then
+    rk_die "${1##*/}'s LSMinimumSystemVersion is $floor, newer than RK_MIN_MACOS $RK_MIN_MACOS"
+  fi
+}
+
+# Refuses, as WHO, naming each, a bin/ in DIR whose programs aren't the ones
+# an assembled installer installs, RK_BINARIES (RK_TOOL by default) and
+# RK_HELPERS, read from RK_ROOT's install.app.sh: one the build made and no
+# install would put in place, or one named that the build didn't make. MORE
+# are names bin/ will hold beyond DIR's (copies made after signing).
+# Usage: rk_check_program_list WHO DIR [MORE]...
+rk_check_program_list() {
+  local who="$1" dir="$2" tool binaries helpers name made=() bad=false
+  shift 2
+  [[ "$(rk_setting installer "${RK_ROOT:-}")" == assembled && -f "${RK_ROOT:-}/install.app.sh" ]] || return 0
+  tool="$(rk_install_app_value "$RK_ROOT" RK_TOOL)"
+  binaries="$(rk_install_app_value "$RK_ROOT" RK_BINARIES)"
+  binaries="${binaries:-$tool}"
+  helpers="$(rk_install_app_value "$RK_ROOT" RK_HELPERS)"
+  for name in "$dir"/bin/*; do
+    if [[ -e "$name" ]]; then made+=("${name##*/}"); fi
+  done
+  made+=("$@")
+  for name in ${made[@]+"${made[@]}"}; do
+    if [[ " $binaries $helpers " != *" $name "* ]]; then
+      echo "$who: the build made bin/$name, which install.app.sh names in neither RK_BINARIES nor RK_HELPERS, so no install would put it in place." >&2
+      bad=true
+    fi
+  done
+  for name in $binaries; do
+    if [[ " ${made[*]-} " != *" $name "* ]]; then
+      echo "$who: install.app.sh names $name in RK_BINARIES, but the build made no bin/$name, so every install would refuse the archive." >&2
+      bad=true
+    fi
+  done
+  for name in $helpers; do
+    if [[ " ${made[*]-} " != *" $name "* ]]; then
+      echo "$who: install.app.sh names $name in RK_HELPERS, but the build made no bin/$name." >&2
+      bad=true
+    fi
+  done
+  if $bad; then exit 1; fi
 }
 
 # Whether the app's hardened_runtime setting asks for it on KIND, binary or
