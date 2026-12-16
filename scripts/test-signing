@@ -9,7 +9,7 @@
 # it takes; that
 # through it the phone's file and password sign and the card hears how it
 # ended; that op signed out ends in ReleaseKit's words alone; and that
-# either way an identity other than the one certificates/galaxy-release.der pins signs
+# either way an identity other than the one certificates/release.der pins signs
 # nothing, the keychain search list ending as it began.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
@@ -48,7 +48,7 @@ echo "signing"
 TSG_PIN="$("$root/bin/signing-identity" pin)"
 [ -n "$TSG_PIN" ] || { echo "signing: bin/signing-identity pins no certificate" >&2; exit 1; }
 TSG_OTHER=0123456789ABCDEF0123456789ABCDEF01234567
-TSG_WHERE="the certificate certificates/galaxy-release.der"
+TSG_WHERE="the certificate certificates/release.der"
 
 # --- Stand-ins ---------------------------------------------------------------
 

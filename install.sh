@@ -5,7 +5,7 @@
 # other edit.
 {
 rki_fetch=curl   # releasekit.conf's fetch
-RK_RELEASE_SHA1=71C7DBBBF17C1A4AE4D2973A4864334691DB172A   # the SHA-1 of install.app.sh's RK_CERTIFICATE, certificates/galaxy-release.der
+RK_RELEASE_SHA1=71C7DBBBF17C1A4AE4D2973A4864334691DB172A   # the SHA-1 of install.app.sh's RK_CERTIFICATE, certificates/release.der
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # read by ReleaseKit's install-core.sh and cores
 # Galaxy's names and hooks for ReleaseKit's installer: vendor/ReleaseKit/bin/assemble
@@ -23,7 +23,7 @@ RK_BINARIES="galaxy galaxy-statusline galaxy-ledger galaxy-artifacts galaxy-time
 RK_HELPERS="releasekit-update"
 RK_LAUNCH_SERVICES=true
 RK_PRIVACY_GRANTS="full-disk-access"
-RK_CERTIFICATE="certificates/galaxy-release.der"
+RK_CERTIFICATE="certificates/release.der"
 RK_IDENTITY="Galaxy Release Signing"
 # The tools read their root from GALAXY_DIR, which the specs point at a sandbox.
 RK_ROOT_VAR="GALAXY_DIR"

@@ -115,7 +115,7 @@ describe "the signing scripts" do
     end
   end
 
-  # create refuses first while certificates/galaxy-release.der pins the identity.
+  # create refuses first while certificates/release.der pins the identity.
   it "signing-identity exits 2 naming an unset or empty account, or an item that isn't op://VAULT/ITEM" do
     ["show"].each do |command|
       code, stdout, stderr = run_script("bin/signing-identity", [command], {} of String => String)

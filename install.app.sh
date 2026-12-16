@@ -15,7 +15,7 @@ RK_BINARIES="galaxy galaxy-statusline galaxy-ledger galaxy-artifacts galaxy-time
 RK_HELPERS="releasekit-update"
 RK_LAUNCH_SERVICES=true
 RK_PRIVACY_GRANTS="full-disk-access"
-RK_CERTIFICATE="certificates/galaxy-release.der"
+RK_CERTIFICATE="certificates/release.der"
 RK_IDENTITY="Galaxy Release Signing"
 # The tools read their root from GALAXY_DIR, which the specs point at a sandbox.
 RK_ROOT_VAR="GALAXY_DIR"

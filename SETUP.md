@@ -75,7 +75,7 @@ without either, or without the two variables that say where the identity is
 ([The signing identity](#the-signing-identity)), the build refuses. macOS
 keys an app's privacy permissions to its signature, so a build signed any
 other way loses them, and `install.sh` refuses an archive holding anything
-not signed with the certificate in `certificates/galaxy-release.der`.
+not signed with the certificate in `certificates/release.der`.
 `make install-test` runs the installer on an ad hoc archive in a sandboxed
 `HOME`, giving ReleaseKit's installer test that certificate.
 
@@ -250,7 +250,7 @@ bin/signing-identity create   # first time only; refuses if it exists
 
 Every release must be signed with the same identity: macOS keys privacy
 permissions to it, so a new one makes every user grant them again. Its
-certificate, public, is `certificates/galaxy-release.der`, which
+certificate, public, is `certificates/release.der`, which
 `RK_CERTIFICATE` in `install.app.sh` names: packaging pins its SHA-1, and
 `install.sh`, which runs on its own when downloaded, carries the same pin.
 `make install-test` gives ReleaseKit's installer test that certificate so an

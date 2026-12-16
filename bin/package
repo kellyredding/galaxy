@@ -13,7 +13,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$root/bin/lib/app.sh"
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/side-by-side.sh
 . "$root/vendor/ReleaseKit/scripts/side-by-side.sh"
-RK_TOOLS="make xcodegen ast-grep crystal shards node"
+RK_TOOLS="xcodegen ast-grep crystal shards node jq"
 # SwiftTerm has a shader.
 RK_XCODE_COMPONENTS="MetalToolchain"
 
