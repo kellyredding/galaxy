@@ -19,11 +19,11 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source-path=SCRIPTDIR source=lib/signing-sandbox.sh
-. "$root/scripts/lib/signing-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/sandbox-home.sh
+. "$root/vendor/ReleaseKit/scripts/sandbox-home.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-package.XXXXXX")"
-trap 'rm -rf "${tmp:?}"; gx_exit_guard' EXIT
-gx_sandbox_home "$tmp/sandbox-home"
+trap 'rm -rf "${tmp:?}"; rk_sandbox_guard' EXIT
+rk_sandbox_home "$tmp/sandbox-home"
 unset MAKEFLAGS MFLAGS MAKELEVEL RK_KEY_SOURCE_PATH GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \

@@ -144,10 +144,10 @@ galaxy-dev:
 
 # Its specs run the signing scripts, so inside the guard (see signing-test).
 galaxy-test:
-	./scripts/keychain-list-guard $(MAKE) -C tools/galaxy test
+	vendor/ReleaseKit/bin/keychain-list-guard $(MAKE) -C tools/galaxy test
 
 galaxy-check:
-	./scripts/keychain-list-guard $(MAKE) -C tools/galaxy check
+	vendor/ReleaseKit/bin/keychain-list-guard $(MAKE) -C tools/galaxy check
 
 galaxy-install:
 	$(MAKE) -C tools/galaxy install
@@ -205,22 +205,22 @@ hooks-test:
 	./scripts/test-hooks
 
 # Every test that runs signing code sets HOME to a sandbox of its own and runs
-# inside scripts/keychain-list-guard, which fails it if the user's keychain
-# search list changed meanwhile.
+# inside ReleaseKit's keychain-list-guard, which fails it if the user's
+# keychain search list changed meanwhile.
 
 # bin/package and bin/release with stand-in builds and checks: what runs side
 # by side, that a failure stops them before staging, signing or packaging, and
-# that an agent releases only on Kelly's word naming Galaxy.
+# that a real release needs an approval source.
 package-test:
-	./scripts/keychain-list-guard ./scripts/test-package
+	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-package
 
 release-test:
-	./scripts/keychain-list-guard ./scripts/test-release
+	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-release
 
 # bin/lib/sign-app.sh with and without A+'s key source, against stand-ins:
 # only the pinned identity signs.
 signing-test:
-	./scripts/keychain-list-guard ./scripts/test-signing
+	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-signing
 
 # releasekit-check, install-test and forwarder-test, as in every app.
 include vendor/ReleaseKit/releasekit.mk
@@ -242,5 +242,5 @@ TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 #
 # Deliberately not wired into `all`, which is a build target.
 check: audit scripts-check
-	./scripts/keychain-list-guard scripts/checks $(TOOLS)
+	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(TOOLS)
 	$(MAKE) forwarder-test

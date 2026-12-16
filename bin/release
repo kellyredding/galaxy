@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Releases Galaxy over ReleaseKit's release-core.sh (vendor/ReleaseKit), which
 # says how it is run (bin/release --help). Galaxy's own part: its checks, make
-# check beside make app-check; its approval, Kelly's word relayed by a
-# project's lead (bin/lib/relay.sh); and its own check of the archive, its
-# static linking.
+# check beside make app-check; where A+ installs the approval source; and its
+# own check of the archive, its static linking.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,26 +15,11 @@ RK_VERSION_CHECK="tools/galaxy/shard.yml"
 # The name Kelly's word must hold as a word of its own: galaxy, not galaxy-x.
 # shellcheck disable=SC2034 # read by ReleaseKit's approval.sh
 RK_APPROVAL_NAMES="galaxy"
-# shellcheck source-path=SCRIPTDIR source=lib/relay.sh
-. "$root/bin/lib/relay.sh"
+# shellcheck disable=SC2034 # read by ReleaseKit's approval-source-load.sh
+RK_APPROVAL_SOURCE_PATH="${RK_APPROVAL_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/approval-source.sh}}"
 
-RK_HELP="An agent runs it only relayed, on Kelly's word to a project's lead, which the
-installed a-plus CLI's records must show before anything is tagged or
-published (--dry-run needs no word):
-
-  --relayed-by LEAD --message m-… --words \"…\"
-              His message in LEAD's chat, from the last 30 minutes, naming
-              Galaxy and holding the words (case, spacing and quote style
-              aside); the words name Galaxy too.
-  --relayed-by LEAD --decision d-…
-              His own answer, approve or edit, from the last 24 hours, to
-              the release-notes approval for this version in LEAD's project:
-              a decision tagged release, whose question asks to approve the
-              release notes for Galaxy and names the version.
-
-A relayed release says so at the end of its description and in its tag.
-Signing goes through A+'s installed key source when A+ is installed
-(SETUP.md)."
+RK_HELP="Signing goes through A+'s installed key source, and approval through its
+installed approval source, when A+ is installed (SETUP.md)."
 
 # Side by side: they share no folder, the tools' builds being under tools/ and
 # the app's in GalaxyApp/build. Passing checks print a great deal to stderr

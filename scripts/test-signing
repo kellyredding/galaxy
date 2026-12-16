@@ -4,9 +4,9 @@
 # vendored sign.sh, with a stand-in for A+'s key-source.sh and stand-in op,
 # a-plus, security and codesign first on PATH. Checks that without A+ it signs
 # with 1Password at this machine; that ReleaseKit loads the key source from
-# where A+ installs it, before A+'s older signing-route.sh, and finds a-plus in
-# ~/.local/bin when PATH lacks it, saying so when it can't use the key source or
-# finds only the older file; that the key source names the way it takes; that
+# where A+ installs it, and finds a-plus in ~/.local/bin when PATH lacks it,
+# saying so when it can't use the key source; that the key source names the way
+# it takes; that
 # through it the phone's file and password sign and the card hears how it
 # ended; that op signed out ends in Galaxy's advice to relaunch it; and that
 # either way an identity other than the one certificates/galaxy-release.der pins signs
@@ -21,11 +21,11 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source-path=SCRIPTDIR source=lib/signing-sandbox.sh
-. "$root/scripts/lib/signing-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/sandbox-home.sh
+. "$root/vendor/ReleaseKit/scripts/sandbox-home.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-signing.XXXXXX")"
-trap 'rm -rf "${tmp:?}"; gx_exit_guard' EXIT
-gx_sandbox_home "$tmp/sandbox-home"
+trap 'rm -rf "${tmp:?}"; rk_sandbox_guard' EXIT
+rk_sandbox_home "$tmp/sandbox-home"
 
 passed=0
 failed=0
@@ -165,14 +165,6 @@ rk_key_done() {
   a-plus "${args[@]}" || true
 }
 EOF
-# The signing-route.sh an A+ from before key-source.sh installs: the key source
-# hook without the slots ReleaseKit 0.4.0 needs.
-cat >"$tmp/signing-route.sh" <<'EOF'
-# shellcheck shell=bash
-ap_rk_key_source() { echo "old route asked" >>"$TSG_DIR/calls"; return 1; }
-declare -F rk_key_source >/dev/null || rk_key_source() { ap_rk_key_source "$@"; }
-declare -F rk_key_done >/dev/null || rk_key_done() { :; }
-EOF
 
 # --- sign-app.sh -------------------------------------------------------------
 
@@ -182,16 +174,16 @@ EOF
 # never seen. TSG_APLUS puts the stand-in a-plus on PATH (path, the default),
 # only in HOME's .local/bin (home), or nowhere (none); PATH holds only the
 # system's own commands besides. TSG_LIB is the file RK_KEY_SOURCE_PATH names
-# (default the stand-in); installed, both, old and uninstalled leave that
-# unset, so Galaxy's own path is used, with A+'s key-source.sh, both it and
-# the older signing-route.sh, only the older one, or nothing where A+ installs
-# them. Its exit status goes to $status, its output to $tmp/out, every
+# (default the stand-in); installed and uninstalled leave that unset, so
+# Galaxy's own path is used, with A+'s key-source.sh or nothing where A+
+# installs it. Its exit status goes to $status, its output to $tmp/out, every
 # stand-in's call to $tmp/d/calls.
 status=0
 tsg_sign() {
   local path="$tmp/bin:/usr/bin:/bin" lib="${TSG_LIB:-$tmp/key-source.sh}" vars=() aplus_lib="$tmp/d/.a-plus/lib"
   rm -rf "${tmp:?}/d"
-  gx_make_home "$tmp/d"
+  mkdir -p "$tmp/d/Library/Preferences" "$tmp/d/Library/Keychains"
+  : >"$tmp/d/Library/Keychains/login.keychain-db"
   : >"$tmp/d/calls"
   printf '%s\n' "$tmp/d/Library/Keychains/login.keychain-db" >"$tmp/d/list"
   case "${TSG_APLUS:-path}" in
@@ -200,8 +192,6 @@ tsg_sign() {
   esac
   case "$lib" in
     installed) mkdir -p "$aplus_lib" && cp "$tmp/key-source.sh" "$aplus_lib/" ;;
-    both) mkdir -p "$aplus_lib" && cp "$tmp/key-source.sh" "$tmp/signing-route.sh" "$aplus_lib/" ;;
-    old) mkdir -p "$aplus_lib" && cp "$tmp/signing-route.sh" "$aplus_lib/" ;;
     uninstalled) ;;
     *) vars+=("RK_KEY_SOURCE_PATH=$lib") ;;
   esac
@@ -284,13 +274,13 @@ tsg_check "a key source but no a-plus: says why it signs at this machine" \
   tsg_says "Signing at this machine: the key source at $tmp/key-source.sh needs a-plus, which isn't on PATH or in ~/.local/bin"
 tsg_check "a key source but no a-plus: names no way" tsg_silent_on "$TSG_WAY_LINE"
 
-# Where A+ installs it, under HOME, the older file after it.
+# Where A+ installs it, under HOME.
 tsg_key_source_path() {
   env -i HOME="$1" PATH=/usr/bin:/bin ${2:+RK_KEY_SOURCE_PATH="$2"} /bin/bash -c \
     '. "$1/bin/lib/signing-env.sh" && printf "%s\n" "$RK_KEY_SOURCE_PATH"' _ "$root"
 }
-tsg_check "the key source path is HOME's .a-plus/lib/key-source.sh, then the older signing-route.sh" \
-  test "$(tsg_key_source_path "$tmp/home-lib")" = "$tmp/home-lib/.a-plus/lib/key-source.sh:$tmp/home-lib/.a-plus/lib/signing-route.sh"
+tsg_check "the key source path is HOME's .a-plus/lib/key-source.sh" \
+  test "$(tsg_key_source_path "$tmp/home-lib")" = "$tmp/home-lib/.a-plus/lib/key-source.sh"
 tsg_check "RK_KEY_SOURCE_PATH set before it wins" \
   test "$(tsg_key_source_path "$tmp/home-lib" "$tmp/elsewhere.sh")" = "$tmp/elsewhere.sh"
 
@@ -299,19 +289,6 @@ tsg_check "A+'s key source not installed: signs at this machine without it" \
   eval 'test "$status" = 0 && tsg_never "^source " && tsg_never "^a-plus " && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
 tsg_check "A+'s key source not installed: says nothing of A+ or a key source" \
   eval 'tsg_silent_on "A+" && tsg_silent_on "key source"'
-
-TSG_LIB=old tsg_sign "ok"
-tsg_check "only A+'s older signing-route.sh installed: signs at this machine" \
-  eval 'test "$status" = 0 && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
-tsg_check "only A+'s older signing-route.sh installed: says it is older than Galaxy's signing" \
-  tsg_says "Signing at this machine: the key source at ~/.a-plus/lib/signing-route.sh is older than Galaxy's signing; install it again"
-tsg_check "only A+'s older signing-route.sh installed: never asks it, nor names a way" \
-  eval 'tsg_never "^old route asked" && tsg_silent_on "$TSG_WAY_LINE"'
-
-TSG_LIB=both tsg_sign "ok"
-tsg_check "both of A+'s files installed: takes key-source.sh" \
-  eval 'test "$status" = 0 && tsg_calls "^source galaxy-mac-release|" 1 && tsg_never "^old route asked" && tsg_signed_with "$TSG_PIN"'
-tsg_check "both of A+'s files installed: says nothing of the older one" tsg_silent_on "signing-route.sh"
 
 TSG_LIB=installed tsg_sign "ok"
 tsg_check "A+'s key source installed: takes it" \

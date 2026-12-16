@@ -20,7 +20,7 @@
   # What the 1Password prompt and the phone's Sign card call it.
   RK_SIGNING_LABEL="Galaxy.app"
   RK_SIGNING_PROGRESS_LABEL="Galaxy.app and the tools"
-  RK_KEY_SOURCE_PATH="${RK_KEY_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/key-source.sh:$HOME/.a-plus/lib/signing-route.sh}}"
+  RK_KEY_SOURCE_PATH="${RK_KEY_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/key-source.sh}}"
 }
 
 # MEASURED: op run from a Galaxy whose bundle was just replaced fails at once
