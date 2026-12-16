@@ -5,8 +5,9 @@
 # smoke checks are stand-ins, with stand-ins for Xcode's, Crystal's and GitHub's
 # commands first on PATH; codesign is the real one, signing ad hoc. Checks that
 # the sweep runs beside the build, the project is generated once, every build
-# runs side by side and is reported with its time, a failed sweep, tool build,
-# smoke check or app build stops the run,
+# runs side by side and is reported with its time, the smoke checks run only
+# once every build has ended, a failed sweep, tool build, smoke check or app
+# build stops the run,
 # naming it, before anything is staged or signed, each tool's version comes
 # from its shard, and a signing
 # with the release identity tells A+'s key source what is signed, its refusal
@@ -34,7 +35,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 # The tools bin/package builds, read from Galaxy's names so the two can't drift apart.
 read -r -a tools <<<"$(sed -n 's/^GX_TOOLS=(\(.*\))$/\1/p' "$root/bin/lib/app.sh")"
 [ "${#tools[@]}" -gt 0 ] || { echo "test-package: no GX_TOOLS=(...) in bin/lib/app.sh" >&2; exit 1; }
-builds=$((${#tools[@]} + 2))
+# Every tool and the app; the smoke checks run after them, on their own.
+builds=$((${#tools[@]} + 1))
 
 # --- The scratch repository ------------------------------------------------
 
@@ -75,9 +77,9 @@ git -C "$r" commit --quiet -m "test(package): start"
 # One stand-in build step, run from its own folder as make runs it: records
 # itself in $TP_DIR/calls, fails when named in TP_FAIL, dies of SIGTERM when
 # named in TP_KILL, and leaves behind what the real step would, its binaries
-# copies of /usr/bin/true so codesign signs them. With TP_BARRIER=N it waits
-# (up to 20 s) until N steps have started, noting in $TP_DIR/alone any that
-# gave up, so steps run one after another show there.
+# copies of /usr/bin/true so codesign signs them, then records "ended NAME".
+# With TP_BARRIER=N it waits (up to 20 s) until N steps have started, noting in
+# $TP_DIR/alone any that gave up, so steps run one after another show there.
 cat >"$tmp/stub" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -120,6 +122,7 @@ PLIST
     cp /usr/bin/true "build/$bin"
     ;;
 esac
+echo "ended $name" >>"$TP_DIR/calls"
 EOF
 chmod +x "$tmp/stub"
 
@@ -267,6 +270,8 @@ tp_check "generates the project before any build" \
   test "$(grep -n '^generate$' "$tmp/d/calls" | cut -d: -f1)" -lt "$(tp_line first '^(build-|smoke-release)')"
 tp_check "runs the smoke checks built as the app ships" tp_called smoke-release
 tp_check "runs all $builds builds side by side" test ! -e "$tmp/d/alone"
+tp_check "runs the smoke checks only once every build has ended" \
+  test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended build-')"
 tp_check "reports every build passed, with its time" tp_all_passed
 tp_check "stages and signs only after every build" \
   test "$(tp_line first '^shards')" -gt "$(tp_line last '^(build-|smoke-release)')"
@@ -288,6 +293,8 @@ for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the 
   tp_check "stops when $label fails: reports it failed, with its time" tp_reported "$step" FAILED
   tp_check "stops when $label fails: shows its log" tp_says "$step: the stand-in fails on purpose"
   tp_check "stops when $label fails: before staging or signing" tp_stopped_before_staging
+  [ "$step" = smoke-release ] \
+    || tp_check "stops when $label fails: runs no smoke checks" tp_not_called smoke-release
 done
 
 tp_package TP_FAIL="build-diff build-app"

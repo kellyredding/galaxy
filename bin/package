@@ -2,9 +2,10 @@
 # Packages Galaxy over ReleaseKit's package-core.sh (vendor/ReleaseKit), which
 # writes the one archive install.sh installs and says how it is run
 # (bin/package --help). Galaxy's own part: the sweep for the shapes Swift
-# miscompiles, run beside the build; every tool, the smoke checks built Release
-# with the compiler canary, and Galaxy.app built Release, all side by side, for
-# Apple Silicon and Intel; and the manifest field galaxy doctor reads.
+# miscompiles, run beside the build; every tool and Galaxy.app built Release,
+# side by side, for Apple Silicon and Intel, then the smoke checks built Release
+# with the compiler canary, on their own; and the manifest field galaxy doctor
+# reads.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,7 +23,7 @@ RK_XCODE_COMPONENTS="MetalToolchain"
 # shellcheck disable=SC2034 # read by ReleaseKit's package-core.sh
 RK_PACKAGE_GATES="app-sweep"
 
-# One build, run side by side with the rest by ReleaseKit's runner. The kit
+# One build, or the smoke checks, run by ReleaseKit's runner. The kit
 # puts it back inside the build's job, where rk_build runs it.
 # shellcheck disable=SC2329 # called by ReleaseKit's side-by-side.sh
 rk_job() {
@@ -33,28 +34,34 @@ rk_job() {
   esac
 }
 
-# Builds side by side and prints each artifact's path: every tool's binary and
-# Galaxy.app.
+# Builds side by side, then runs the smoke checks, and prints each artifact's
+# path: every tool's binary and Galaxy.app.
 rk_build() {
   local builds=() b t stage="$RK_LOG_DIR/stage" problem
 
   # The smoke checks and the app build each generate the same project file, so
-  # it is generated once here and neither regenerates it (make -o) while the
-  # other builds from it.
+  # it is generated once here and neither regenerates it (make -o).
   rk_say "Generating the Xcode project"
   rk_run_logged generate make -C GalaxyApp generate
 
-  # Debug-built smoke checks can pass code the optimizer then breaks, so every
-  # package runs them as the app ships. Each build has folders of its own, and
-  # nothing is staged or signed unless every one passed.
+  # Each build has folders of its own, and nothing is staged or signed unless
+  # every one passed.
   for t in "${GX_TOOLS[@]}"; do builds+=("build-$t"); done
-  builds+=(smoke-release build-app)
+  builds+=(build-app)
 
-  # Called bare, so a failed build ends the package here, before anything is
-  # staged or signed. Its stdout is this hook's list of artifacts, so its lines
-  # go where rk_say's do.
-  rk_say "Building ${#GX_TOOLS[@]} tools, the smoke checks (Release) and Galaxy.app (Release) side by side"
+  # Called bare, so a failed build ends the package here, before the smoke
+  # checks or anything is staged or signed. Its stdout is this hook's list of
+  # artifacts, so its lines go where rk_say's do.
+  rk_say "Building ${#GX_TOOLS[@]} tools and Galaxy.app (Release) side by side"
   rk_side_by_side "$RK_LOG_DIR" "${builds[@]}" >&3
+
+  # Debug-built smoke checks can pass code the optimizer then breaks, so every
+  # package runs them as the app ships. Their stall checks time a spinning
+  # thread's CPU against the clock, so they need a free core: they run once the
+  # builds have ended, never beside them. Through the same runner, called bare,
+  # for its report and, on a failure, its log's FAIL lines.
+  rk_say "Running the smoke checks (Release) on their own"
+  rk_side_by_side "$RK_LOG_DIR" smoke-release >&3
   # The canary only warns while this Swift is affected, so its lines show on a pass.
   sed -n '/^canary:/,$p' "$RK_LOG_DIR/smoke-release.log" | sed 's/^/  /' >&3
 
