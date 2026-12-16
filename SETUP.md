@@ -86,9 +86,10 @@ Underneath, that is `bin/package --local`, which writes
 `galaxy-darwin.tar.gz`, and `install.sh --from` that archive. `galaxy update`
 hands both, and every other update, to ReleaseKit's `releasekit-update`, which
 `bin/package` builds into every archive and `install.sh` puts beside `galaxy`
-in `~/.claude/galaxy/bin`, never linked onto `PATH`. `galaxy doctor` runs the
-same helper's install check (`releasekit-update --doctor`), then checks
-Galaxy's backups.
+in `~/.claude/galaxy/bin`, never linked onto `PATH`. `galaxy doctor` runs on
+demand, never after an install: it runs the same helper's install check
+(`releasekit-update --doctor`), then checks Galaxy's backups. The installer
+checks what matters at the end of an install itself.
 
 `install.sh` is ReleaseKit's installer, assembled from Galaxy's names and
 hooks in `install.app.sh` by `vendor/ReleaseKit/bin/assemble`. Change

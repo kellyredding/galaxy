@@ -26,10 +26,11 @@ builds share, at the same path. MEASURED: it held across a relaunch.
 
 A grant made for an earlier signing identity goes stale without saying so. The
 Full Disk Access switch reads off while Files & Folders still lists Full Disk
-Access under Galaxy, and the prompt returns on every launch. `galaxy doctor`
-reports one from the last half hour, through ReleaseKit's install check
-(`releasekit-update --doctor`), and so does the end of every install. The
-privacy log names it, and reading the log prompts for nothing:
+Access under Galaxy, and the prompt returns on every launch. The installer
+reports one from the last half hour at the end of every install, and so does
+`galaxy doctor`, run on demand, through ReleaseKit's install check
+(`releasekit-update --doctor`). The privacy log names it, and reading the log
+prompts for nothing:
 
 ```bash
 log show --last 10m --style compact --predicate \

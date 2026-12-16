@@ -35,12 +35,6 @@ rk_before_record() {
   done
   rk_step "Set up skills and hooks"
 }
-
-# shellcheck disable=SC2329 # ReleaseKit's hook, called by install-core.sh
-rk_after_install() {
-  $RK_REGISTER || return 0
-  "$RK_ROOT_DIR/bin/galaxy" doctor </dev/null
-}
 # shellcheck disable=SC2154,SC2034 # the app's settings, and what its hook reads
 # The installer's core. bin/vendor assembles an app's install.sh from its
 # install.app.sh and this file, in that order, inside one { … }, so bash reads

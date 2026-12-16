@@ -27,9 +27,3 @@ rk_before_record() {
   done
   rk_step "Set up skills and hooks"
 }
-
-# shellcheck disable=SC2329 # ReleaseKit's hook, called by install-core.sh
-rk_after_install() {
-  $RK_REGISTER || return 0
-  "$RK_ROOT_DIR/bin/galaxy" doctor </dev/null
-}
