@@ -54,9 +54,10 @@ galaxy update --local
 That builds every CLI tool and a Release Galaxy.app from your working tree,
 uncommitted changes included, and installs them the way a release is
 installed: the tools into `~/.claude/galaxy/bin` (linked into
-`~/.local/bin`), the app into `~/Applications/Galaxy.app`. A running Galaxy
-keeps running; restart it to switch. `galaxy update` puts you back on the
-latest release, and `galaxy update help` lists the rest.
+`~/.local/bin`), the app into `~/Applications/Galaxy.app`. A Galaxy still
+running the build from before must be restarted now, as the install's last
+line says. `galaxy update` puts you back on the latest release, and
+`galaxy update help` lists the rest.
 
 A tool's own `make install` (or `make <tool>-install` from the root) copies an
 unsigned dev build into those same places instead, and the ledger, artifacts,
