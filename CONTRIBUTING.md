@@ -107,8 +107,9 @@ paths it was built from. Keep binaries out of the tree.
 
 3. Update the root Makefile to include the new tool
 
-4. Add the tool to the root README.md and to `TOOLS` in `bin/package`, and to
-   `SETUP_TOOLS` in `install.sh` if its `install` subcommand sets anything up
+4. Add the tool to the root README.md, to `GX_TOOLS` in `bin/lib/app.sh` and
+   `RK_BINARIES` in `install.app.sh`, and to `rk_before_record` there if its
+   `install` subcommand sets anything up; then run `vendor/ReleaseKit/bin/assemble`
 
 ## Release Process
 

@@ -9,10 +9,8 @@
 # finds only the older file; that the key source names the way it takes; that
 # through it the phone's file and password sign and the card hears how it
 # ended; that op signed out ends in Galaxy's advice to relaunch it; and that
-# either way an identity other than the one GX_MAC_RELEASE_SHA1 pins signs
-# nothing, the keychain search list ending as it began. Then checks the
-# committed certificate is the pinned one, and runs install.sh on stand-in
-# archives, which it must refuse unless the app's certificate is the pinned one.
+# either way an identity other than the one certificates/galaxy-release.der pins signs
+# nothing, the keychain search list ending as it began.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
 # fails if this machine's keychain search list changed while it ran. No real
@@ -45,16 +43,12 @@ tsg_check() {
 
 echo "signing"
 
-# --- The pin, in its three places ---------------------------------------------
+# --- The pin -------------------------------------------------------------------
 
-TSG_PIN="$(sed -n 's/^GX_MAC_RELEASE_SHA1="\([0-9A-F]\{40\}\)"$/\1/p' "$root/bin/lib/signing-env.sh")"
-TSG_INSTALL_PIN="$(sed -n 's/^IDENTITY_SHA1="\([0-9A-F]\{40\}\)"$/\1/p' "$root/install.sh")"
-TSG_DER_SHA1="$(/usr/bin/shasum -a 1 "$root/certificates/galaxy-release.der" | cut -d' ' -f1 | tr a-f A-F)"
-[ -n "$TSG_PIN" ] || { echo "signing: no GX_MAC_RELEASE_SHA1 pinned in bin/lib/signing-env.sh" >&2; exit 1; }
-tsg_check "install.sh pins the identity signing-env.sh pins" test "$TSG_INSTALL_PIN" = "$TSG_PIN"
-tsg_check "certificates/galaxy-release.der is the pinned certificate" test "$TSG_DER_SHA1" = "$TSG_PIN"
+TSG_PIN="$("$root/bin/signing-identity" pin)"
+[ -n "$TSG_PIN" ] || { echo "signing: bin/signing-identity pins no certificate" >&2; exit 1; }
 TSG_OTHER=0123456789ABCDEF0123456789ABCDEF01234567
-TSG_WHERE="GX_MAC_RELEASE_SHA1 in bin/lib/signing-env.sh"
+TSG_WHERE="the certificate certificates/galaxy-release.der"
 
 # --- Stand-ins ---------------------------------------------------------------
 
@@ -406,62 +400,6 @@ for tsg_case in "declined:3:Nothing was signed: the phone declined." \
   tsg_check "phone $tsg_name: no op, no keychain, no signing, no report" \
     eval 'tsg_never "^op " && tsg_never "^security create-keychain" && tsg_never "^codesign " && tsg_never "^a-plus signing done"'
 done
-
-# --- install.sh --------------------------------------------------------------
-
-# An archive as bin/package writes it, with a stand-in galaxy. The stand-in
-# codesign vouches for the app by name and writes TSG_CERT as its certificate,
-# whose SHA-1 the stand-in shasum reports as the pin when it is "the pinned
-# certificate", and computes for real otherwise.
-pkg="$tmp/archive/galaxy"
-mkdir -p "$pkg/bin" "$pkg/Galaxy.app/Contents" "$tmp/install"
-tsg_command "$pkg/bin/galaxy" 'exit 0'
-cat >"$pkg/manifest.json" <<'EOF'
-{
-  "version": "0.0.0",
-  "commit": "abc123def456",
-  "dirty": false,
-  "built_at": "2030-01-01T00:00:00Z",
-  "signing": "op",
-  "archs": "arm64 x86_64",
-  "min_macos": "15.0",
-  "tools": {
-    "galaxy": "0.0.0"
-  }
-}
-EOF
-tar -czf "$tmp/galaxy-darwin.tar.gz" -C "$tmp/archive" galaxy
-tsg_command "$tmp/install/codesign" '
-case "$2" in --extract-certificates=*) [ -n "${TSG_CERT:-}" ] && printf "%s" "$TSG_CERT" >"${2#--extract-certificates=}0" ;; esac
-printf "Executable=x\nAuthority=Galaxy Release Signing\nTeamIdentifier=not set\n" >&2'
-tsg_command "$tmp/install/shasum" '
-if [ "$1 $2" = "-a 1" ] && [ "$(cat "$3")" = "the pinned certificate" ]; then
-  echo "$(echo "$TSG_PIN" | tr A-F a-f)  $3"
-else
-  exec /usr/bin/shasum "$@"
-fi'
-
-tsg_install() {
-  rm -rf "${tmp:?}/home"
-  gx_make_home "$tmp/home"
-  status=0
-  env -i "$@" PATH="$tmp/install:/usr/bin:/bin" HOME="$tmp/home" TMPDIR="$tmp/t" TSG_PIN="$TSG_PIN" \
-    /bin/bash "$root/install.sh" --from "$tmp/galaxy-darwin.tar.gz" --no-register >"$tmp/out" 2>&1 || status=$?
-}
-tsg_installed() { [ -d "$tmp/home/Applications/Galaxy.app" ]; }
-
-tsg_install TSG_CERT="the pinned certificate"
-tsg_check "install.sh, the pinned certificate: installs" eval 'test "$status" = 0 && tsg_installed'
-
-tsg_install TSG_CERT="another certificate of the same name"
-tsg_check "install.sh, another certificate of that name: refused" test "$status" = 1
-tsg_check "install.sh, another certificate of that name: says why" \
-  tsg_says "whose SHA-1 is $(printf 'another certificate of the same name' | /usr/bin/shasum -a 1 | cut -d' ' -f1 | tr a-f A-F), not $TSG_PIN"
-tsg_check "install.sh, another certificate of that name: installs nothing" eval '! tsg_installed'
-
-tsg_install TSG_CERT=
-tsg_check "install.sh, no certificate: refused, installing nothing" \
-  eval 'test "$status" = 1 && tsg_says "whose SHA-1 is unreadable" && ! tsg_installed'
 
 echo "signing: $passed passed, $failed failed"
 [ "$failed" = 0 ]

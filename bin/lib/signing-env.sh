@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Galaxy's signing settings for ReleaseKit's cores (vendor/ReleaseKit): where
-# the release identity lives in 1Password, the pin every signing checks
-# against, the advice only Galaxy can give when 1Password fails, and where A+
-# installs the key source ReleaseKit loads. Sourced by bin/lib/app.sh. Two
+# the release identity lives in 1Password, the advice only Galaxy can give when
+# 1Password fails, and where A+ installs the key source ReleaseKit loads. The
+# pin is the certificate install.app.sh names. Sourced by bin/lib/app.sh. Two
 # variables name the identity, set in the maintainer's own shell profile,
 # never in this repository, and neither has a default:
 #
@@ -11,18 +11,8 @@
 #   GALAXY_SIGNING_OP_ITEM     the identity's item, op://VAULT/ITEM, as
 #                              bin/signing-identity create stores it
 
-# The release identity's ("Galaxy Release Signing") certificate SHA-1, upper
-# case without colons, as `security find-identity` prints it. It is public,
-# and Galaxy's Full Disk Access is tied to it: signing refuses any other
-# identity, and install.sh keeps a copy of it (scripts/test-signing checks the
-# two match). Its certificate is committed as certificates/galaxy-release.der.
-GX_MAC_RELEASE_SHA1="71C7DBBBF17C1A4AE4D2973A4864334691DB172A"
-
 # shellcheck disable=SC2034 # read by ReleaseKit's signing-env.sh and sign.sh
 {
-  RK_IDENTITY="Galaxy Release Signing"
-  RK_RELEASE_SHA1="$GX_MAC_RELEASE_SHA1"
-  RK_PIN_WHERE="GX_MAC_RELEASE_SHA1 in bin/lib/signing-env.sh"
   RK_SIGNING_OP_ACCOUNT_VAR=GALAXY_SIGNING_OP_ACCOUNT
   RK_SIGNING_OP_ITEM_VAR=GALAXY_SIGNING_OP_ITEM
   # The signing's name in A+'s signing bundle (a-plus signing keys enroll).

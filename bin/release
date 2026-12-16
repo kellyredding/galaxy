@@ -2,8 +2,8 @@
 # Releases Galaxy over ReleaseKit's release-core.sh (vendor/ReleaseKit), which
 # says how it is run (bin/release --help). Galaxy's own part: its checks, make
 # check beside make app-check; its approval, Kelly's word relayed by a
-# project's lead (bin/lib/relay.sh); and its own checks of the archive, every
-# tool's version and both architectures.
+# project's lead (bin/lib/relay.sh); and its own check of the archive, its
+# static linking.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,22 +51,11 @@ rk_release_checks() {
   rm -rf "${logs:?}"
 }
 
-# What ReleaseKit's verification leaves to Galaxy: each other tool's version,
-# as the manifest records it, and what install.sh trusts the manifest for.
+# What ReleaseKit's verification leaves to Galaxy: its static linking.
 rk_verify() {
-  local pkg="$1" manifest tools t name want have problem
-  manifest="$(cat "$pkg/manifest.json")"
-  tools="$(sed -n 's/^  "tools": {\(.*\)},\{0,1\}$/\1/p' <<<"$manifest")"
-  [[ -n "$tools" ]] || { echo "the manifest records no tools"; return 1; }
-  for t in "${GX_TOOLS[@]}"; do
-    name="$(gx_tool_binary "$t")"
-    want=""
-    [[ "$tools" =~ \"$name\":\ \"([^\"]+)\" ]] && want="${BASH_REMATCH[1]}"
-    have="$("$pkg/bin/$name" --version </dev/null | awk '{print $NF}' || true)"
-    [[ -n "$want" && "$have" == "$want" ]] || { echo "$name reports $have, manifest says ${want:-nothing}"; return 1; }
-  done
-  problem="$(gx_check_universal "$pkg")" || { echo "$problem"; return 1; }
-  echo "    ${#GX_TOOLS[@]} tools at the manifest's versions, all for $GALAXY_ARCHS on macOS $GALAXY_MIN_MACOS or later"
+  local problem
+  problem="$(gx_check_static_linking "$1")" || { echo "$problem"; return 1; }
+  echo "    Galaxy.app is linked statically"
 }
 
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/release-core.sh

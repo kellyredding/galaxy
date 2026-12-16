@@ -4,7 +4,7 @@
 # (bin/package --help). Galaxy's own part: the sweep for the shapes Swift
 # miscompiles, then every tool, the smoke checks built Release with the
 # compiler canary, and Galaxy.app built Release, all side by side, for Apple
-# Silicon and Intel; and the manifest fields install.sh reads.
+# Silicon and Intel; and the manifest field galaxy doctor reads.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,18 +12,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$root/bin/lib/app.sh"
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/side-by-side.sh
 . "$root/vendor/ReleaseKit/scripts/side-by-side.sh"
-RK_TOOLS="make xcodebuild xcodegen ast-grep crystal shards node vtool"
-
-rk_preflight() {
-  local metal
-  # Captured before matching: under pipefail, `| grep -q` exits on its match,
-  # the writer dies of SIGPIPE, and the pipeline fails.
-  metal="$(xcodebuild -showComponent MetalToolchain 2>/dev/null || true)"
-  [[ "$metal" != *"Status: installed"* ]] || return 0
-  echo "Run: xcodebuild -downloadComponent MetalToolchain"
-  echo "Xcode's Metal toolchain is missing (SwiftTerm has a shader)"
-  return 1
-}
+RK_TOOLS="make xcodegen ast-grep crystal shards node"
+# SwiftTerm has a shader.
+RK_XCODE_COMPONENTS="MetalToolchain"
 
 # The sweep refuses in a second what the smoke checks would find only after
 # minutes.
@@ -42,10 +33,9 @@ rk_job() {
 }
 
 # Builds side by side and prints each artifact's path: every tool's binary and
-# a copy of Galaxy.app whose Info.plist says what it was built from.
+# Galaxy.app.
 rk_build() {
-  local builds=() b t version commit dirty
-  local stage="$RK_LOG_DIR/stage" plist tv tool_versions=() problem
+  local builds=() b t stage="$RK_LOG_DIR/stage" problem
 
   # The smoke checks and the app build each generate the same project file, so
   # it is generated once here and neither regenerates it (make -o) while the
@@ -74,35 +64,20 @@ rk_build() {
   for t in "${GX_TOOLS[@]}"; do
     b="$(gx_tool_binary "$t")"
     cp "tools/$t/build/$b" "$stage/bin/$b"
-    tool_versions+=("$b=$(shards version "tools/$t")")
   done
-
-  # Stamped on a copy, so the build folder's app stays as Xcode made it.
-  version="$(tr -d '[:space:]' < VERSION)"
-  commit="$(git rev-parse --short=12 HEAD)"
-  dirty=false
-  [[ -z "$(git status --porcelain)" ]] || dirty=true
   ditto "$app_product" "$stage/Galaxy.app"
-  plist="$stage/Galaxy.app/Contents/Info.plist"
-  gx_pb() { /usr/libexec/PlistBuddy -c "$1" "$plist" >/dev/null; }
-  gx_pb "Set :CFBundleShortVersionString $version"
-  gx_pb "Add :GalaxySuiteVersion string $version"
-  gx_pb "Add :GalaxyBuildCommit string $commit"
-  gx_pb "Add :GalaxyBuildDirty bool $dirty"
-  gx_pb "Add :GalaxyBuiltAt string $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  gx_pb "Add :GalaxyToolVersions dict"
-  for tv in "${tool_versions[@]}"; do
-    gx_pb "Add :GalaxyToolVersions:${tv%%=*} string ${tv#*=}"
-  done
 
-  rk_say "Checking every binary runs on $GALAXY_ARCHS, macOS $GALAXY_MIN_MACOS or later"
-  problem="$(gx_check_universal "$stage")" || rk_die "$problem"
+  rk_say "Checking Galaxy.app is linked statically"
+  problem="$(gx_check_static_linking "$stage")" || rk_die "$problem"
 
   for t in "${GX_TOOLS[@]}"; do echo "$stage/bin/$(gx_tool_binary "$t")"; done
   echo "$stage/Galaxy.app"
 }
 
-# galaxy doctor reads tools. ReleaseKit writes archs and min_macos itself.
+# Each other binary's version, for the manifest's binary_versions.
+rk_binary_version() { shards version "tools/${1#galaxy-}"; }
+
+# galaxy doctor reads tools.
 rk_manifest_fields() {
   local t line="" sep=""
   for t in "${GX_TOOLS[@]}"; do

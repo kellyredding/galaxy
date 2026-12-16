@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Written by ReleaseKit's bin/vendor: scripts/vendor-check.sh assemble, for this app.
+set -euo pipefail
+vendored="$(cd "$(dirname "$0")/.." && pwd)"
+exec bash "$vendored/scripts/vendor-check.sh" assemble "$(cd "$vendored/../.." && pwd)"

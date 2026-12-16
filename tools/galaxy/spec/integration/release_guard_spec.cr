@@ -33,8 +33,9 @@ private def with_release_copy(stand_ins : Array(String), &)
   Dir.mkdir_p(root / "Library" / "Keychains")
   File.write(root / "Library" / "Keychains" / "login.keychain-db", "")
   Dir.mkdir_p(fakes)
-  ["bin/release", "bin/lib/app.sh", "bin/lib/universal.sh", "bin/lib/signing-env.sh", "bin/lib/relay.sh",
-   "releasekit.conf"].each do |file|
+  Dir.mkdir_p(repo / "certificates")
+  ["bin/release", "bin/lib/app.sh", "bin/lib/static-linking.sh", "bin/lib/signing-env.sh", "bin/lib/relay.sh",
+   "releasekit.conf", "install.app.sh", "install.sh", "certificates/galaxy-release.der"].each do |file|
     File.copy(File.join(REPO, file), repo / file)
   end
   FileUtils.cp_r(File.join(REPO, "vendor", "ReleaseKit"), (repo / "vendor" / "ReleaseKit").to_s)

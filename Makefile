@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test install-guard-check package-test release-test signing-test scripts-check check releasekit-check install-test statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test install-guard-check package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-check app-release app-clean
 
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
@@ -221,28 +221,15 @@ package-test:
 release-test:
 	./scripts/keychain-list-guard ./scripts/test-release
 
-# bin/lib/sign-app.sh with and without A+'s key source, and install.sh's
-# certificate check, against stand-ins: only the pinned identity signs.
+# bin/lib/sign-app.sh with and without A+'s key source, against stand-ins:
+# only the pinned identity signs.
 signing-test:
 	./scripts/keychain-list-guard ./scripts/test-signing
 
-# The vendored ReleaseKit is its tag's, file for file, and releasekit.conf
-# holds only choices it knows.
-releasekit-check:
-	vendor/ReleaseKit/bin/check
-
-# install.sh held to ReleaseKit's RULES.md on an archive signed ad hoc, which
-# the installer test's codesign shows signed with Galaxy's own certificate.
-# The archive's every binary, releasekit-update included, is first held to
-# the universal check bin/release verifies a release with.
-install-test:
-	./scripts/keychain-list-guard bin/package --local --sign adhoc --out dist/install-test
-	./scripts/check-universal dist/install-test/galaxy-darwin.tar.gz
-	./scripts/keychain-list-guard vendor/ReleaseKit/test/installer --install-sh install.sh \
-	  --archive dist/install-test/galaxy-darwin.tar.gz --pass --no-register \
-	  --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
-	  --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update \
-	  --certificate certificates/galaxy-release.der --authority "Galaxy Release Signing"
+# releasekit-check, install-test and forwarder-test, as in every app.
+include vendor/ReleaseKit/releasekit.mk
+RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
+  --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a
 # landing touches anything outside one tool or the app.

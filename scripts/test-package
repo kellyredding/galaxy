@@ -6,8 +6,8 @@
 # commands first on PATH; codesign is the real one, signing ad hoc. Checks that
 # the project is generated once, every build runs side by side and is reported
 # with its time, a failed tool build, smoke check or app build stops the run,
-# naming it, before anything is staged or signed, ReleaseKit's releasekit-update
-# is built for both architectures and staged beside the tools, and a signing
+# naming it, before anything is staged or signed, each tool's version comes
+# from its shard, and a signing
 # with the release identity tells A+'s key source what is signed, its refusal
 # passing through.
 #
@@ -40,9 +40,10 @@ builds=$((${#tools[@]} + 2))
 r="$tmp/r"
 mkdir -p "$r/bin/lib" "$r/GalaxyApp" "$r/vendor"
 cp "$root/bin/package" "$r/bin/"
-cp "$root/bin/lib/app.sh" "$root/bin/lib/universal.sh" "$root/bin/lib/signing-env.sh" "$root/bin/lib/sign-app.sh" "$r/bin/lib/"
+cp "$root/bin/lib/app.sh" "$root/bin/lib/static-linking.sh" "$root/bin/lib/signing-env.sh" "$root/bin/lib/sign-app.sh" "$r/bin/lib/"
 cp -R "$root/vendor/ReleaseKit" "$r/vendor/ReleaseKit"
-cp "$root/releasekit.conf" "$r/"
+cp -R "$root/certificates" "$r/"
+cp "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$r/"
 echo 1.2.3 >"$r/VERSION"
 for t in "${tools[@]}"; do
   mkdir -p "$r/tools/$t"
@@ -255,18 +256,8 @@ tp_check "calls no build tool itself" \
   test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node|op) ' "$tmp/d/calls" || true)"
 tp_check "says what it packages and how it signs" tp_says "==> Packaging Galaxy 1.2.3 ("
 tp_check "says what it signs" tp_says "==> Signing Galaxy.app and the tools (adhoc)"
-tp_check "builds releasekit-update after every build, for both architectures at macOS 15" \
-  eval 'tp_says "==> Building ReleaseKit'"'"'s releasekit-update" &&
-    test "$(grep -n "^swift build --triple arm64-apple-macosx15.0$" "$tmp/d/calls" | cut -d: -f1)" -gt "$((builds + 2))" &&
-    tp_called "swift build --triple x86_64-apple-macosx15.0$"'
-tp_check "stages releasekit-update in the archive's bin/, beside the tools" \
-  eval 'tar -tzf "$tmp/dist/galaxy-darwin.tar.gz" | grep -qx "galaxy/bin/releasekit-update" &&
-    tar -tzf "$tmp/dist/galaxy-darwin.tar.gz" | grep -qx "galaxy/bin/galaxy"'
-tp_check "writes galaxy update's settings into the manifest" \
-  eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json |
-    grep -qF "\"update\": {\"command\": \"galaxy update\", \"repository\": \"kellyredding/galaxy\", \"asset\": \"galaxy-darwin.tar.gz\""'
-tp_check "writes galaxy update's settings into the manifest: curl, as Galaxy" \
-  eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"fetch\": \"curl\", \"display_name\": \"Galaxy\"}"'
+tp_check "records each other tool's version from its shard" \
+  eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"galaxy-files\": \"1.0.0\""'
 tp_commit="$(git -C "$r" rev-parse --short=12 HEAD)"
 
 for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the app build:build-app"; do
