@@ -230,6 +230,7 @@ signing-test:
 include vendor/ReleaseKit/releasekit.mk
 RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
   --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
+RK_FORWARDER_TEST_ARGS = --app Galaxy tools/galaxy/build/galaxy
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a
 # landing touches anything outside one tool or the app.
@@ -239,10 +240,11 @@ TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 
 # The pre-commit gate: the audit and the scripts' tests, then every tool's own
 # lint + build + specs, side by side, each tool's output whole in its own log
-# (scripts/checks, through ReleaseKit's runner). make 3.81, the one macOS
-# ships, can't keep -j's output apart by target, which is why the runner runs
-# them rather than -j.
+# (scripts/checks, through ReleaseKit's runner), then ReleaseKit's forwarder
+# test on the galaxy they built. make 3.81, the one macOS ships, can't keep -j's output
+# apart by target, which is why the runner runs them rather than -j.
 #
 # Deliberately not wired into `all`, which is a build target.
 check: audit scripts-check
 	./scripts/keychain-list-guard scripts/checks $(TOOLS)
+	$(MAKE) forwarder-test

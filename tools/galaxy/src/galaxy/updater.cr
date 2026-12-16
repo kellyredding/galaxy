@@ -1,32 +1,40 @@
 module Galaxy
-  # `galaxy update`: ReleaseKit's releasekit-update, which install.sh puts
-  # beside galaxy and keeps off PATH, is the whole command. Its words, help and
-  # exit status are the helper's.
+  # `galaxy update` forwards to ReleaseKit's releasekit-update beside this
+  # executable, as every app's update does (ReleaseKit's README,
+  # "releasekit-update, every app's update"). Its words, help and exit status
+  # are the helper's.
   module Updater
     extend self
 
     HELPER = "releasekit-update"
 
-    # Beside this executable, links resolved, else in the installed bin folder,
-    # so a dev build still reaches the installed helper.
-    def helper_path(executable : String? = Process.executable_path, bin_dir : Path = BIN_DIR) : Path?
-      places = [] of Path
-      places << Path.new(executable).parent / HELPER if executable
-      places << bin_dir / HELPER
-      places.find { |path| File.file?(path) && File::Info.executable?(path) }
+    # The folder this executable is in, links resolved.
+    def own_folder(executable : String? = Process.executable_path) : Path
+      Path.new(executable || PROGRAM_NAME).parent
     end
 
-    # As a child, never exec, as ReleaseKit asks of every app's update.
-    def run(args : Array(String), helper : Path? = helper_path) : Int32
+    def helper_path(folder : Path = own_folder) : Path?
+      path = folder / HELPER
+      path if File.file?(path) && File::Info.executable?(path)
+    end
+
+    def run(args : Array(String), folder : Path = own_folder, error : IO = STDERR) : Int32
+      helper = helper_path(folder)
       unless helper
-        STDERR.puts "Error: galaxy update runs #{HELPER}, which isn't beside galaxy or in #{BIN_DIR}; " \
-                    "install Galaxy with: curl -fsSL #{INSTALL_SCRIPT_URL} | bash"
+        error.puts "Error: there's no #{HELPER} in #{folder}, so this copy of Galaxy can't update itself; " \
+                   "run the installed copy's update, or install Galaxy again."
         return 1
       end
-      CLI.exit_code_for(Process.run(helper.to_s, args, input: :inherit, output: :inherit, error: :inherit))
-    rescue error : File::Error
-      STDERR.puts "Error: could not run #{helper}: #{error.message}"
-      1
+
+      # Ctrl-C reaches the helper too; it ends first, and its status says so.
+      Signal::INT.trap { }
+      Signal::QUIT.trap { }
+      begin
+        CLI.exit_code_for(Process.run(helper.to_s, args, input: :inherit, output: :inherit, error: :inherit))
+      ensure
+        Signal::INT.reset
+        Signal::QUIT.reset
+      end
     end
   end
 end

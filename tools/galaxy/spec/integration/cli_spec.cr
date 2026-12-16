@@ -197,33 +197,6 @@ describe "galaxy CLI" do
     end
   end
 
-  # A stand-in helper in a sandboxed GALAXY_DIR, never the installed one: it
-  # prints the words it was given and answers a usage error as the real one does.
-  describe "update" do
-    it "hands update help to the helper" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
-      with_installed_helper(%(echo "helper $*")) do |env|
-        exit_code, stdout, stderr = CLITestHelper.run_cli(["update", "help"], env)
-
-        exit_code.should eq(0)
-        stderr.should be_empty
-        stdout.should eq("helper help\n")
-      end
-    end
-
-    it "hands --local and --version, which the main option parser would reject, to the helper" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
-      with_installed_helper(%(echo "helper $*"\nexit 2)) do |env|
-        exit_code, stdout, _ = CLITestHelper.run_cli(["update", "--local", "--version", "0.1.0"], env)
-
-        exit_code.should eq(2)
-        stdout.should eq("helper --local --version 0.1.0\n")
-      end
-    end
-  end
-
   describe "graceful degradation" do
     it "shows install hint when delegating without claude-persona" do
       pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?

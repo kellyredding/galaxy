@@ -75,7 +75,6 @@ module Galaxy
       (Path.home / "Applications" / "Galaxy.app").to_s,
     ),
   )
-  INSTALL_SCRIPT_URL = "https://raw.githubusercontent.com/kellyredding/galaxy/main/install.sh"
 
   # URL scheme for communicating with Galaxy.app
   URL_SCHEME = "galaxy"
