@@ -35,18 +35,3 @@ describe Galaxy::Updater do
     end
   end
 end
-
-def write_script(path : Path, body : String)
-  File.write(path, "#!/bin/sh\n#{body}\n")
-  File.chmod(path, 0o755)
-end
-
-def with_helper_dir(&)
-  dir = Path.new(Dir.tempdir) / "galaxy-helper-#{Random.rand(100000)}"
-  Dir.mkdir_p(dir)
-  begin
-    yield Path.new(File.realpath(dir))
-  ensure
-    FileUtils.rm_rf(dir.to_s)
-  end
-end

@@ -26,6 +26,23 @@ ENV["CLAUDE_PERSONA_DIR"] = SPEC_FIXTURES.to_s
 require "spec"
 require "../src/galaxy"
 
+# A folder of its own, links resolved, for a program's stand-in
+# releasekit-update (write_script), never the installed one.
+def with_helper_dir(&)
+  dir = Path.new(Dir.tempdir) / "galaxy-helper-#{Random.rand(100000)}"
+  Dir.mkdir_p(dir)
+  begin
+    yield Path.new(File.realpath(dir))
+  ensure
+    FileUtils.rm_rf(dir.to_s)
+  end
+end
+
+def write_script(path : Path, body : String)
+  File.write(path, "#!/bin/sh\n#{body}\n")
+  File.chmod(path, 0o755)
+end
+
 # Clean up entire test directory after all specs
 Spec.after_suite do
   if Dir.exists?(SPEC_GALAXY_DIR)

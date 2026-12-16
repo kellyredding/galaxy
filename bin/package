@@ -77,15 +77,5 @@ rk_build() {
 # Each other binary's version, for the manifest's binary_versions.
 rk_binary_version() { shards version "tools/${1#galaxy-}"; }
 
-# galaxy doctor reads tools.
-rk_manifest_fields() {
-  local t line="" sep=""
-  for t in "${GX_TOOLS[@]}"; do
-    line+="$sep\"$(gx_tool_binary "$t")\": \"$(shards version "tools/$t")\""
-    sep=", "
-  done
-  echo "\"tools\": {$line}"
-}
-
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/package-core.sh
 . "$root/vendor/ReleaseKit/scripts/package-core.sh" "$@"

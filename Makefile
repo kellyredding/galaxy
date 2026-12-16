@@ -230,7 +230,7 @@ signing-test:
 include vendor/ReleaseKit/releasekit.mk
 RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
   --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
-RK_FORWARDER_TEST_ARGS = --app Galaxy tools/galaxy/build/galaxy
+RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a
 # landing touches anything outside one tool or the app.

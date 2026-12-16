@@ -65,17 +65,6 @@ module Galaxy
     "viewed-artifact-files.json",
   }
 
-  # Where install.sh puts the suite, and the record it leaves of what it put
-  # there. Env overrides let specs point these at a sandbox.
-  BIN_DIR            = GALAXY_DIR / "bin"
-  INSTALLED_MANIFEST = GALAXY_DIR / "installed-manifest.json"
-  INSTALLED_APP      = Path.new(
-    ENV.fetch(
-      "GALAXY_INSTALLED_APP",
-      (Path.home / "Applications" / "Galaxy.app").to_s,
-    ),
-  )
-
   # URL scheme for communicating with Galaxy.app
   URL_SCHEME = "galaxy"
 
