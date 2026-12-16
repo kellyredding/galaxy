@@ -194,7 +194,7 @@ describe "the signing scripts" do
     end
   end
 
-  it "sign-app.sh op says to relaunch Galaxy when op isn't signed in, and never signs ad hoc" do
+  it "sign-app.sh op says op isn't signed in, in ReleaseKit's words, and never signs ad hoc" do
     with_app do |scratch|
       calls = scratch / "calls"
       code, _, stderr = run_script("bin/lib/sign-app.sh", ["op", (scratch / "Galaxy.app").to_s], account.merge(item), {
@@ -203,7 +203,6 @@ describe "the signing scripts" do
       })
       code.should eq(1)
       stderr.should contain("Nothing was signed: 1Password's CLI isn't signed in at this machine")
-      stderr.should contain("relaunch Galaxy, then run again")
       File.read(calls).lines.should eq(["op"])
     end
   end

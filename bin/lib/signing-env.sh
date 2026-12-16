@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Galaxy's signing settings for ReleaseKit's cores (vendor/ReleaseKit): where
-# the release identity lives in 1Password, the advice only Galaxy can give when
-# 1Password fails, and where A+ installs the key source ReleaseKit loads. The
-# pin is the certificate install.app.sh names. Sourced by bin/lib/app.sh. Two
+# the release identity lives in 1Password and where A+ installs the key source
+# ReleaseKit loads. The pin is the certificate install.app.sh names. Sourced by
+# bin/lib/app.sh. Two
 # variables name the identity, set in the maintainer's own shell profile,
 # never in this repository, and neither has a default:
 #
@@ -21,12 +21,4 @@
   RK_SIGNING_LABEL="Galaxy.app"
   RK_SIGNING_PROGRESS_LABEL="Galaxy.app and the tools"
   RK_KEY_SOURCE_PATH="${RK_KEY_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/key-source.sh}}"
-}
-
-# MEASURED: op run from a Galaxy whose bundle was just replaced fails at once
-# with "not currently signed in", and works once Galaxy is relaunched.
-# shellcheck disable=SC2329 # ReleaseKit's hook, called by its signing-env.sh
-rk_fetch_failed() {
-  [[ "$1" == *"not currently signed in"* ]] || return 0
-  echo "Run from Galaxy right after installing it, op fails this way until Galaxy is relaunched: relaunch Galaxy, then run again."
 }

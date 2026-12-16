@@ -58,9 +58,9 @@ and relaunch Galaxy.
 
 `op` run from a Galaxy whose bundle has just been replaced fails at once with
 "You are not currently signed in", with no prompt in the privacy log, and works
-after Galaxy is relaunched. MEASURED; the cause is unknown. Signing stops with
-"relaunch Galaxy, then run again" when it sees it. It hits any signed install
-run from Galaxy right after `galaxy update --local`, another app's included.
+after Galaxy is relaunched. MEASURED; the cause is unknown. It hits any signed
+install run from Galaxy right after `galaxy update --local`, another app's
+included: relaunch Galaxy, then run it again.
 
 ## A split conversation
 

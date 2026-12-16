@@ -8,7 +8,7 @@
 # saying so when it can't use the key source; that the key source names the way
 # it takes; that
 # through it the phone's file and password sign and the card hears how it
-# ended; that op signed out ends in Galaxy's advice to relaunch it; and that
+# ended; that op signed out ends in ReleaseKit's words alone; and that
 # either way an identity other than the one certificates/galaxy-release.der pins signs
 # nothing, the keychain search list ending as it began.
 #
@@ -234,7 +234,6 @@ tsg_list_restored() {
 }
 
 TSG_WAY_LINE="A+'s key source for Galaxy.app:"
-TSG_RELAUNCH="relaunch Galaxy, then run again."
 TSG_SIGNED_OUT="Nothing was signed: 1Password's CLI isn't signed in at this machine, so no approval can provide what Galaxy.app needs. op said: [ERROR] You are not currently signed in."
 TSG_ADHOC="To build without it: bin/package --local --sign adhoc"
 
@@ -256,15 +255,14 @@ tsg_check "no key source, op times out: reads the file until the tries are up, t
 tsg_check "no key source, op times out: asks for the approval, then names op's last error" \
   eval 'tsg_says "Approve the 1Password prompt to sign Galaxy.app" &&
     tsg_says "1Password never provided what Galaxy.app needs. Last error from op: [ERROR] could not read secret: error initializing client: authorization timeout"'
-tsg_check "no key source, op times out: no advice to relaunch Galaxy" tsg_silent_on "$TSG_RELAUNCH"
 tsg_check "no key source, op times out: signs nothing, the list as it began" \
   eval 'tsg_never "^codesign " && tsg_list_restored'
 
 TSG_LIB="$tmp/absent/key-source.sh" tsg_sign "signedout"
 tsg_check "no key source, op signed out: exits 1 at its first try" eval 'test "$status" = 1 && tsg_machine_reads 1'
 tsg_check "no key source, op signed out: says so in ReleaseKit's words" tsg_says "$TSG_SIGNED_OUT"
-tsg_check "no key source, op signed out: then says to relaunch Galaxy, then how to build without it" \
-  eval 'tsg_before "Check that the 1Password app is running" "$TSG_RELAUNCH" && tsg_before "$TSG_RELAUNCH" "$TSG_ADHOC"'
+tsg_check "no key source, op signed out: then how to build without it" \
+  tsg_before "Check that the 1Password app is running" "$TSG_ADHOC"
 tsg_check "no key source, op signed out: signs nothing" tsg_never '^codesign '
 
 TSG_APLUS=none tsg_sign "ok"
@@ -328,8 +326,7 @@ tsg_check "key source at this machine, an identity that isn't the pinned one: re
 tsg_sign "signedout"
 tsg_check "key source at this machine, op signed out: exits 1 at its first try" \
   eval 'test "$status" = 1 && tsg_machine_reads 1'
-tsg_check "key source at this machine, op signed out: ReleaseKit's words, then the advice to relaunch Galaxy" \
-  tsg_before "$TSG_SIGNED_OUT" "$TSG_RELAUNCH"
+tsg_check "key source at this machine, op signed out: says so in ReleaseKit's words" tsg_says "$TSG_SIGNED_OUT"
 tsg_check "key source at this machine, op signed out: signs nothing" tsg_never '^codesign '
 
 # A+'s key source, from the phone.
