@@ -17,12 +17,6 @@ module Galaxy
       Path.new(executable || PROGRAM_NAME).parent
     end
 
-    # The helper when it is there and executable; galaxy doctor's own check.
-    def helper_path(folder : Path = own_folder) : Path?
-      path = folder / HELPER
-      path if File.file?(path) && File::Info.executable?(path)
-    end
-
     # An executable file that starts as a program does: #! or a Mach-O magic
     # number. Crystal's Process.run runs any other file through a shell
     # (ReleaseKit's RULES.md, rule 13).
@@ -37,31 +31,49 @@ module Galaxy
     end
 
     def run(args : Array(String), folder : Path = own_folder, error : IO = STDERR) : Int32
+      forward(args, folder, error,
+        missing: ->(dir : Path) {
+          "Error: there's no #{HELPER} in #{dir}, so this copy of Galaxy can't update itself; " \
+          "run the installed copy's update, or install Galaxy again."
+        },
+        cant_run: ->(helper : Path) {
+          "Error: #{helper} is there but can't be run, so this copy of Galaxy can't update itself; " \
+          "install Galaxy again."
+        })
+    end
+
+    # Runs the helper beside this executable with the words as given and
+    # returns its status; galaxy doctor forwards through it too. `missing` is
+    # ReleaseKit's line for a folder with no helper, `cant_run` its line for a
+    # helper there that can't be run. With no `cant_run` (the doctor's: the kit
+    # has no such line for it), a helper that isn't executable counts as missing.
+    def forward(args : Array(String), folder : Path, error : IO,
+                missing : Path -> String, cant_run : (Path -> String)?,
+                output : Process::Stdio = Process::Redirect::Inherit) : Int32
       helper = folder / HELPER
       # Nothing there, a link to nothing included.
-      unless File.exists?(helper)
-        error.puts "Error: there's no #{HELPER} in #{folder}, so this copy of Galaxy can't update itself; " \
-                   "run the installed copy's update, or install Galaxy again."
+      present = cant_run ? File.exists?(helper) : File.file?(helper) && File::Info.executable?(helper)
+      unless present
+        error.puts missing.call(folder)
         return 1
       end
-      return cant_run(helper, error) unless program?(helper)
+      return not_run(helper, cant_run, error) unless program?(helper)
 
       # Ctrl-C reaches the helper too; it ends first, and its status says so.
       Signal::INT.trap { }
       Signal::QUIT.trap { }
       begin
-        CLI.exit_code_for(Process.run(helper.to_s, args, input: :inherit, output: :inherit, error: :inherit))
+        CLI.exit_code_for(Process.run(helper.to_s, args, input: :inherit, output: output, error: :inherit))
       rescue IO::Error # File::Error is one
-        cant_run(helper, error)
+        not_run(helper, cant_run, error)
       ensure
         Signal::INT.reset
         Signal::QUIT.reset
       end
     end
 
-    private def cant_run(helper : Path, error : IO) : Int32
-      error.puts "Error: #{helper} is there but can't be run, so this copy of Galaxy can't update itself; " \
-                 "install Galaxy again."
+    private def not_run(helper : Path, cant_run : (Path -> String)?, error : IO) : Int32
+      error.puts(cant_run ? cant_run.call(helper) : "Error: could not run #{helper}.")
       1
     end
   end
