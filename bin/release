@@ -18,9 +18,6 @@ RK_APPROVAL_NAMES="galaxy"
 # shellcheck disable=SC2034 # read by ReleaseKit's approval-source-load.sh
 RK_APPROVAL_SOURCE_PATH="${RK_APPROVAL_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/approval-source.sh}}"
 
-RK_HELP="Signing goes through A+'s installed key source, and approval through its
-installed approval source, when A+ is installed (SETUP.md)."
-
 # Side by side: they share no folder, the tools' builds being under tools/ and
 # the app's in GalaxyApp/build. Passing checks print a great deal to stderr
 # (expected spec errors, Xcode's simulator warnings), so each keeps a log
