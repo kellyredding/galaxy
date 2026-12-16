@@ -7,8 +7,9 @@ installing your changes, and making releases.
 ## Prerequisites
 
 - **Apple Silicon, macOS 26** or later. That is for building; a release runs on
-  Apple Silicon and Intel machines with macOS 15 or later
-  (`bin/lib/universal.sh`), and nothing is built on an Intel machine.
+  Apple Silicon and Intel machines with macOS 15 or later (`RK_ARCHS` and
+  `RK_MIN_MACOS` in `install.app.sh`), and nothing is built on an Intel
+  machine.
 - **Xcode** with Swift 6, pointed at by the developer tools:
   ```bash
   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -60,8 +61,11 @@ latest release, and `galaxy update help` lists the rest.
 A tool's own `make install` (or `make <tool>-install` from the root) copies an
 unsigned dev build into those same places instead, and the ledger, artifacts,
 diff and files tools rewrite their hooks and skills under `~/.claude` too. In a
-Claude Code agent session it refuses unless `PREFIX`, `LOCAL_BINDIR` and, for
-those four, `HOME` point at scratch directories (`scripts/install-guard.sh`).
+Claude Code agent session it refuses, before anything builds, unless `PREFIX`,
+`LOCAL_BINDIR` and, for those four, `HOME` point at scratch directories:
+ReleaseKit's install guard, the first line of each tool's `install` recipe
+(`tools/build.mk`), refuses anything in or around `~/.claude/galaxy` and
+`~/.local/bin`.
 
 The app is signed with the release identity, which the 1Password CLI (`op`)
 reads from 1Password, or A+'s key source brings
@@ -69,11 +73,10 @@ reads from 1Password, or A+'s key source brings
 without either, or without the two variables that say where the identity is
 ([The signing identity](#the-signing-identity)), the build refuses. macOS
 keys an app's privacy permissions to its signature, so a build signed any
-other way loses them, and `install.sh` refuses an archive whose app isn't
-signed by the release identity, by its certificate's SHA-1.
-To exercise the installer with an ad-hoc archive in a sandboxed `HOME`, put
-stand-ins for `codesign` and `shasum` first on `PATH`, as
-`scripts/test-signing` does.
+other way loses them, and `install.sh` refuses an archive holding anything
+not signed with the certificate in `certificates/galaxy-release.der`.
+`make install-test` runs the installer on an ad hoc archive in a sandboxed
+`HOME`, giving ReleaseKit's installer test that certificate.
 
 A fresh Galaxy asks for no notification permission: every notification
 setting starts off, and macOS asks when you turn the first one on in Settings
@@ -83,7 +86,14 @@ Underneath, that is `bin/package --local`, which writes
 `galaxy-darwin.tar.gz`, and `install.sh --from` that archive. `galaxy update`
 hands both, and every other update, to ReleaseKit's `releasekit-update`, which
 `bin/package` builds into every archive and `install.sh` puts beside `galaxy`
-in `~/.claude/galaxy/bin`, never linked onto `PATH`.
+in `~/.claude/galaxy/bin`, never linked onto `PATH`. `galaxy doctor` runs the
+same helper's install check (`releasekit-update --doctor`), then checks
+Galaxy's backups.
+
+`install.sh` is ReleaseKit's installer, assembled from Galaxy's names and
+hooks in `install.app.sh` by `vendor/ReleaseKit/bin/assemble`. Change
+`install.app.sh`, then assemble again; never edit `install.sh` by hand
+(`make check` refuses one that isn't the assembly).
 
 ## Apple Silicon and Intel
 
@@ -91,12 +101,12 @@ Release tools and the release app hold both architectures; development builds
 (`make dev`, `make app-build`) stay native, so specs and day-to-day builds are
 no slower. Each tool's `build` compiles natively, cross-compiles for Intel and
 joins the two with `lipo` (`tools/build.mk`); the app's `release` builds both
-(`GalaxyApp/Makefile`). The minimum macOS lives in four places that must move
-together: `tools/build.mk`, `GalaxyApp/project.yml`, `install.sh`'s
-`MIN_MACOS`, and `bin/lib/universal.sh`. `bin/package` and `bin/release`
-refuse any binary missing an architecture, built for a newer macOS, or loading
-a library from outside the system, so a floor moved in one place but not the
-others fails there.
+(`GalaxyApp/Makefile`). The minimum macOS lives in three places that must move
+together: `tools/build.mk`, `GalaxyApp/project.yml` and `RK_MIN_MACOS` in
+`install.app.sh`. `bin/package` and `bin/release` refuse any binary missing an
+architecture `RK_ARCHS` names or built for a newer macOS, so a floor moved in
+one place but not the others fails there, and refuse a Galaxy.app that holds a
+`Frameworks` folder or a second Mach-O (`bin/lib/static-linking.sh`).
 
 ## Build and check without installing
 
@@ -169,9 +179,11 @@ Releases are made from `main` after it catches up with `development`:
    bin/release             # tag vX.Y.Z and publish the GitHub release
    ```
 
-A release is Kelly's: an agent runs `bin/release` only relayed, on his word
-to a project's lead, which the installed `a-plus` CLI's records must show
-(`bin/release --help`); any agent may run `--dry-run` and show him what it
+A release is Kelly's. A real release is approved through A+'s approval
+source, `~/.a-plus/lib/approval-source.sh`, which every A+ install writes and
+ReleaseKit loads (`RK_APPROVAL_SOURCE_PATH` in `bin/release`); its options
+are in `bin/release --help`. With no approval source there, a real release is
+refused. `--dry-run` needs none, so any agent may run it and show him what it
 prints.
 
 `bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
@@ -180,7 +192,7 @@ Galaxy's choices, `bin/lib/app.sh` its names, and each script its hooks.
 `bin/release` refuses without the notes file. It runs every check, packages,
 verifies the archive (versions, commit, a clean tree, every signature by the
 pinned certificate, both architectures and the minimum macOS of every
-binary), then tags and publishes, with the notes under the install
+binary, and the app's static linking), then tags and publishes, with the notes under the install
 instructions as the release description. Users get it with `galaxy update`. It commits nothing,
 only a tag, so `main` and `development` stay on the same commit; switch back to
 `development` afterwards.
@@ -220,18 +232,18 @@ needs neither, and `bin/signing-identity --help` says what it does without
 the item variable.
 
 ```bash
-bin/signing-identity show     # its SHA-1
+bin/signing-identity show     # its SHA-1, read from 1Password
+bin/signing-identity pin      # the SHA-1 Galaxy pins, from its certificate
 bin/signing-identity create   # first time only; refuses if it exists
 ```
 
 Every release must be signed with the same identity: macOS keys privacy
 permissions to it, so a new one makes every user grant them again. Its
-certificate's SHA-1 is pinned as `GX_MAC_RELEASE_SHA1` in
-`bin/lib/signing-env.sh`, with a copy in `install.sh`, which runs on its own
-when downloaded (`make check` refuses the two differing). The certificate
-itself, public, is `certificates/galaxy-release.der`, which `make
-install-test` gives ReleaseKit's installer test so an archive signed ad hoc
-passes `install.sh`'s pin. Signing refuses any other identity, and
+certificate, public, is `certificates/galaxy-release.der`, which
+`RK_CERTIFICATE` in `install.app.sh` names: packaging pins its SHA-1, and
+`install.sh`, which runs on its own when downloaded, carries the same pin.
+`make install-test` gives ReleaseKit's installer test that certificate so an
+archive signed ad hoc passes the pin. Signing refuses any other identity, and
 `install.sh` and `bin/release` anything another certificate signed, whatever
 its name.
 
@@ -251,9 +263,8 @@ Setting `RK_KEY_SOURCE_PATH` points signing at another copy.
 ReleaseKit signs at the machine, saying why in one line, when the key source
 can't be used: `a-plus` is neither on `PATH` nor in `~/.local/bin`, where A+
 links it; users other than its owner can change the file; or it is older
-than Galaxy's signing, as the `~/.a-plus/lib/signing-route.sh` an A+ from
-before `key-source.sh` leaves is (installing A+ again brings it up to date).
-Without it, signing is 1Password at the machine alone.
+than Galaxy's signing (installing A+ again brings it up to date). Without it,
+signing is 1Password at the machine alone.
 
 Galaxy joins A+'s signing bundle once, from the repository root, approving the
 1Password prompt at the machine (A+'s `SETUP.md` has the rest):
@@ -261,7 +272,7 @@ Galaxy joins A+'s signing bundle once, from the repository root, approving the
 ```bash
 . bin/lib/signing-env.sh
 a-plus signing keys enroll "$RK_SIGNING_NAME" --item "$GALAXY_SIGNING_OP_ITEM" \
-  --kind mac-p12 --pin "sha1:$GX_MAC_RELEASE_SHA1" --title "Galaxy.app"
+  --kind mac-p12 --pin "sha1:$(bin/signing-identity pin)" --title "Galaxy.app"
 ```
 
 The item must be in the 1Password account that holds A+'s signing bundle.

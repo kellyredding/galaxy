@@ -27,8 +27,9 @@ builds share, at the same path. MEASURED: it held across a relaunch.
 A grant made for an earlier signing identity goes stale without saying so. The
 Full Disk Access switch reads off while Files & Folders still lists Full Disk
 Access under Galaxy, and the prompt returns on every launch. `galaxy doctor`
-reports one from the last half hour. The privacy log names it, and reading the
-log prompts for nothing:
+reports one from the last half hour, through ReleaseKit's install check
+(`releasekit-update --doctor`), and so does the end of every install. The
+privacy log names it, and reading the log prompts for nothing:
 
 ```bash
 log show --last 10m --style compact --predicate \
@@ -49,8 +50,8 @@ and relaunch Galaxy.
   MEASURED in a freshly launched Galaxy.
 - An ad-hoc signature: it gives Galaxy a different identity, and the grant
   stops matching. `bin/package` refuses without `op` or A+'s key source rather
-  than falling back, and `install.sh` refuses an app the release identity
-  didn't sign.
+  than falling back, and `install.sh` refuses an archive holding anything
+  the release certificate didn't sign.
 
 ### "You are not currently signed in"
 
@@ -143,7 +144,12 @@ stat -f '%Sm' ~/Applications/Galaxy.app/Contents/MacOS/Galaxy
 
 Copies of Galaxy.app share a bundle id, and macOS can route `galaxy://` links
 to any registered copy. The only one that should be registered is
-`~/Applications/Galaxy.app`. `galaxy doctor` lists every other one.
+`~/Applications/Galaxy.app`. `galaxy doctor` reports when that one isn't
+registered, unregisters every copy an Xcode build left (a path under
+`/DerivedData/` or `/Build/Products/`), and lists any other copy for you to
+remove. It never deletes a file, and a dev Galaxy that's running keeps
+running; only `galaxy://` links, Spotlight and `open -a` move to the installed
+copy.
 
 Every xcodebuild registers the app it builds before the build finishes.
 `GalaxyApp/Makefile`'s `build` and `release` unregister their own product
@@ -151,7 +157,7 @@ however xcodebuild ends, and `install.sh` unregisters any
 `*/Build/Products/*/Galaxy.app`. A stray registration therefore means
 something registered the app outside the Makefile, such as an Xcode run or a
 build killed with SIGKILL. One appeared for an unchanged Debug bundle with no
-build in reach and its cause wasn't found, so check `galaxy doctor` rather than
+build in reach and its cause wasn't found, so run `galaxy doctor` rather than
 assuming the Makefile covers it.
 
 Places stale copies turn up:

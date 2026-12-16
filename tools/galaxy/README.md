@@ -6,7 +6,8 @@ Launch Galaxy sessions from the terminal.
 
 - **Directory-aware sessions** — Sessions start in the directory where you run `galaxy`
 - **Native macOS integration** — Opens Galaxy.app via URL scheme
-- **Self-updating** — Update to latest version with `galaxy update`
+- **Self-updating** — Update to latest version with `galaxy update`, which
+  runs ReleaseKit's `releasekit-update` installed beside it
 
 ## Installation
 
@@ -15,7 +16,7 @@ Launch Galaxy sessions from the terminal.
 
 ## Prerequisites
 
-- **Galaxy.app** installed in `/Applications`
+- **Galaxy.app** installed in `~/Applications`
 
 ## Usage
 
@@ -27,6 +28,7 @@ galaxy version            # Show Galaxy's version: galaxy X.Y.Z
 galaxy update             # Update to latest version
 galaxy update preview     # Preview update without changes
 galaxy update force       # Reinstall latest version
+galaxy doctor             # Check the installed tools and app, and backups
 galaxy help               # Show help
 ```
 
