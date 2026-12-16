@@ -15,6 +15,9 @@ RK_BINARY_ID_PREFIX="com.kellyredding.Galaxy"
 RK_BUILD_MIN_MACOS=26
 # What galaxy update's help says an update replaces.
 RK_UPDATE_INSTALLS="Updates the CLI tools and ~/Applications/Galaxy.app."
+# What makes a checkout Galaxy's, for galaxy update --local: the default's two
+# files are in every ReleaseKit app's checkout, so a file only Galaxy's has too.
+RK_UPDATE_MARKERS="bin/package install.sh GalaxyApp/project.yml"
 
 # Every tool the archive holds, galaxy first: its binary is galaxy, each
 # other's galaxy-<name>.
