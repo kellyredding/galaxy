@@ -1,5 +1,10 @@
 .PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean
 
+# ReleaseKit's test marker, for every target: an install a test reaches goes
+# only into a sandboxed HOME, or is refused. tools/build.mk sets it too, for a
+# tool's make run in its own folder.
+export RK_SANDBOX := 1
+
 all: statusline-build ledger-build artifacts-build timeline-build agents-build diff-build files-build galaxy-build
 
 # Statusline tool
@@ -232,7 +237,7 @@ signing-test:
 # releasekit-check, install-test and forwarder-test, as in every app.
 include vendor/ReleaseKit/releasekit.mk
 RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
-  --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
+  --expect .claude/galaxy/installed-manifest.json --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
 RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a
@@ -251,5 +256,5 @@ TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 # run on a clean commit, its last line records it for that commit's release.
 check: audit scripts-check
 	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(TOOLS)
-	$(MAKE) forwarder-test
+	@$(MAKE) --no-print-directory forwarder-test
 	@$(RK_GATE_PASSED)
