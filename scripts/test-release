@@ -2,12 +2,13 @@
 #
 # test-release: runs bin/release --dry-run, Galaxy's hooks over ReleaseKit's
 # vendored release-core.sh, in a scratch repository whose make check, make
-# app-check and bin/package are stand-ins, with stand-ins for gh and op first
-# on PATH. ReleaseKit's own specs cover releasing itself; this holds only
-# Galaxy's wiring: that the release runs make check and make app-check before
-# it packages, naming no approval source of its own; that galaxy --version's
-# source apart from VERSION is refused; and that a real release with no
-# approval source where RK_APPROVAL_SOURCE_PATH names one is refused.
+# app-check, make install-test and bin/package are stand-ins, with stand-ins
+# for gh and op first on PATH. ReleaseKit's own specs cover releasing itself;
+# this holds only Galaxy's wiring: that the release runs make check and make
+# app-check before it packages, naming no approval source of its own; that
+# galaxy --version's source apart from VERSION is refused; and that a real
+# release with no approval source where RK_APPROVAL_SOURCE_PATH names one is
+# refused.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -42,12 +43,16 @@ cp "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$r/"
 echo 1.2.3 >"$r/VERSION"
 printf 'name: galaxy\nversion: "1.2.3"\n' >"$r/tools/galaxy/shard.yml"
 echo "- a change" >"$r/release-notes/v1.2.3.md"
+# install-test is there for the release's check that the Makefile has one; the
+# stand-in bin/package stops the release before it would run.
 cat >"$r/Makefile" <<'EOF'
-.PHONY: check app-check
+.PHONY: check app-check install-test
 check:
 	@"$(TR_STUB)" check
 app-check:
 	@"$(TR_STUB)" app-check
+install-test:
+	@"$(TR_STUB)" install-test
 EOF
 # bin/package: its preflight passes; it names a toolchain, for the gates'
 # records, recording nothing; packaging records itself and exits 3, which the
