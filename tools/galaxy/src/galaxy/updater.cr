@@ -8,6 +8,9 @@ module Galaxy
 
     HELPER = "releasekit-update"
 
+    # What the forwarder waits out while the helper runs, as ReleaseKit's does.
+    STOP_SIGNALS = [Signal::INT, Signal::QUIT, Signal::HUP, Signal::TERM]
+
     # A Mach-O file's first four bytes, read big-endian: 32- and 64-bit, either
     # byte order, and a universal binary.
     MACH_O_MAGICS = [0xfeedface_u32, 0xfeedfacf_u32, 0xcefaedfe_u32, 0xcffaedfe_u32, 0xcafebabe_u32, 0xbebafeca_u32]
@@ -59,16 +62,15 @@ module Galaxy
       end
       return not_run(helper, cant_run, error) unless program?(helper)
 
-      # Ctrl-C reaches the helper too; it ends first, and its status says so.
-      Signal::INT.trap { }
-      Signal::QUIT.trap { }
+      # Ctrl-C, or a hang-up or TERM to the group, reaches the helper too: it
+      # ends first, and its status says so. Trapped, so it starts with defaults.
+      STOP_SIGNALS.each { |signal| signal.trap { } }
       begin
         CLI.exit_code_for(Process.run(helper.to_s, args, input: :inherit, output: output, error: :inherit))
       rescue IO::Error # File::Error is one
         not_run(helper, cant_run, error)
       ensure
-        Signal::INT.reset
-        Signal::QUIT.reset
+        STOP_SIGNALS.each &.reset
       end
     end
 

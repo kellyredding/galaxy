@@ -68,5 +68,14 @@ describe Galaxy::Updater do
         Galaxy::Updater.run([] of String, dir).should eq(130)
       end
     end
+
+    it "outlasts a hang-up and TERM, exiting 128 + N when the helper ends of one" do
+      with_helper_dir do |dir|
+        {"HUP" => 129, "TERM" => 143}.each do |signal, status|
+          write_script(dir / "releasekit-update", "kill -HUP $PPID\nkill -TERM $PPID\nkill -#{signal} $$")
+          Galaxy::Updater.run([] of String, dir).should eq(status), signal
+        end
+      end
+    end
   end
 end
