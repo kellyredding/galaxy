@@ -52,11 +52,18 @@ validate-js:
 
 # SwiftTerm, through Galactic, compiles a Metal shader: without Xcode's Metal
 # toolchain a fresh build fails partway with "missing Metal Toolchain".
+# Asking costs an xcodebuild's start-up, so a pass is stamped with the Xcode it
+# was for (its folder and version.plist), and another Xcode asks again.
+METAL_STAMP = $(DERIVED_DATA)/.metal-toolchain
 metal-toolchain:
-	@xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -q 'Status: installed' || { \
+	@dev="$$(xcode-select -p 2>/dev/null)"; \
+	xcode="$$dev $$(cksum 2>/dev/null <"$$dev/../version.plist")"; \
+	[ "$$(cat $(METAL_STAMP) 2>/dev/null)" != "$$xcode" ] || exit 0; \
+	xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -q 'Status: installed' || { \
 	  echo "Xcode's Metal toolchain is missing (SwiftTerm compiles a shader). Run:" >&2; \
 	  echo "  xcodebuild -downloadComponent MetalToolchain" >&2; \
-	  exit 1; }
+	  exit 1; }; \
+	[ -z "$$dev" ] || { mkdir -p "$$(dirname $(METAL_STAMP))" && echo "$$xcode" >$(METAL_STAMP); }
 
 build: own-build metal-toolchain generate validate-js
 	$(call build_app,Debug)
