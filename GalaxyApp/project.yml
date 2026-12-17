@@ -323,6 +323,7 @@ targets:
     platform: macOS
     sources:
       - GalaxyApp/Models/FileIndex/WrittenPath.swift
+      - GalaxyApp/Models/FileIndex/ActiveFolders.swift
       - GalaxyApp/Models/EventEnvelope.swift
       - IndexSmoke
     settings:
