@@ -103,7 +103,7 @@ describe "the signing scripts" do
     end
   end
 
-  # Galaxy's local_sign=op: a local build signs with the release identity or not at all.
+  # The kit's default, local_sign=op: a local build signs with the release identity or not at all.
   it "bin/package refuses a local build without op before any check, offering ad hoc" do
     code, stdout, stderr = run_script("bin/package", ["--local", "--out", "/nonexistent/dist"], account.merge(item))
     code.should eq(1)
