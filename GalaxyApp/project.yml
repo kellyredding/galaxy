@@ -316,6 +316,19 @@ targets:
       base:
         SWIFT_VERSION: "5.10"
 
+  # What Galaxy hands the file index, with the index a closure: `Models/FileIndex/`
+  # stays Foundation-only, as ListSmoke's folder does. Sorts after GalaxyApp.
+  IndexSmoke:
+    type: tool
+    platform: macOS
+    sources:
+      - GalaxyApp/Models/FileIndex/WrittenPath.swift
+      - GalaxyApp/Models/EventEnvelope.swift
+      - IndexSmoke
+    settings:
+      base:
+        SWIFT_VERSION: "5.10"
+
 schemes:
   # Every smoke target in one xcodebuild run, built side by side: each run costs
   # seconds of start-up even with nothing to compile. No app, so nothing to
@@ -334,3 +347,4 @@ schemes:
         StallSmoke: all
         RequestSmoke: all
         PublishSmoke: all
+        IndexSmoke: all
