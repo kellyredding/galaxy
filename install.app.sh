@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # read by ReleaseKit's install-core.sh and cores
 # Galaxy's names and hooks for ReleaseKit's installer: vendor/ReleaseKit/bin/assemble
-# writes install.sh from this file and install-core.sh. bin/lib/app.sh sources
-# it too, so the packaging and the release read the same names.
+# writes install.sh from this file and install-core.sh. ReleaseKit's cores read
+# the names it shares from here too, so the packaging and the release agree.
 
 RK_TOOL="galaxy"
 RK_DISPLAY_NAME="Galaxy"

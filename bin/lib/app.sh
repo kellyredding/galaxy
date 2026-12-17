@@ -2,12 +2,10 @@
 # shellcheck disable=SC2034 # read by ReleaseKit's cores, sourced after this
 # Galaxy's names for ReleaseKit's cores (vendor/ReleaseKit/scripts), with its
 # signing settings. Sourced by bin/package, bin/release and
-# bin/signing-identity; each defines its own hooks.
+# bin/signing-identity; each defines its own hooks. The names the installer
+# shares, the pin among them, are install.app.sh's, where the cores read them.
 
 gx_lib="$(dirname "${BASH_SOURCE[0]}")"
-# The names the installer shares: the app's, what it runs on and the pin.
-# shellcheck source-path=SCRIPTDIR source=../../install.app.sh
-. "$gx_lib/../../install.app.sh"
 
 RK_DESCRIPTION_NOUN="the app"
 RK_BINARY_ID_PREFIX="com.kellyredding.Galaxy"
