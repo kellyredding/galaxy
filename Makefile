@@ -236,8 +236,8 @@ signing-test:
 
 # releasekit-check, install-test and forwarder-test, as in every app.
 include vendor/ReleaseKit/releasekit.mk
-RK_INSTALL_TEST_ARGS = --expect .local/bin/galaxy --expect Applications/Galaxy.app \
-  --expect .claude/galaxy/installed-manifest.json --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
+RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
+  --expect .claude/galaxy/installed-manifest.json --version-cmd .local/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
 RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
 # Set outside, each has a gate check less than it says: the audit's denylist and
 # its waiver, one slice of a tool's specs, a tool's build folder.
