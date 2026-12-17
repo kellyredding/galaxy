@@ -36,7 +36,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 r="$tmp/r"
 mkdir -p "$r/bin/lib" "$r/release-notes" "$r/tools/galaxy" "$r/vendor"
 cp "$root/bin/release" "$r/bin/"
-cp "$root/bin/lib/app.sh" "$root/bin/lib/static-linking.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
+cp "$root/bin/lib/app.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
 cp -R "$root/vendor/ReleaseKit" "$r/vendor/ReleaseKit"
 cp -R "$root/certificates" "$r/"
 cp "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$r/"

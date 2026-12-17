@@ -37,7 +37,7 @@ rk_job() {
 # Builds side by side and prints each artifact's path: every tool's binary and
 # Galaxy.app.
 rk_build() {
-  local builds=() b t stage="$RK_LOG_DIR/stage" problem
+  local builds=() b t stage="$RK_LOG_DIR/stage"
 
   # The smoke checks and the app build each generate the same project file, so
   # it is generated once here and neither regenerates it (make -o).
@@ -64,9 +64,6 @@ rk_build() {
     cp "tools/$t/build/$b" "$stage/bin/$b"
   done
   ditto "$app_product" "$stage/Galaxy.app"
-
-  rk_say "Checking Galaxy.app is linked statically"
-  problem="$(gx_check_static_linking "$stage")" || rk_die "$problem"
 
   for t in "${GX_TOOLS[@]}"; do echo "$stage/bin/$(gx_tool_binary "$t")"; done
   echo "$stage/Galaxy.app"

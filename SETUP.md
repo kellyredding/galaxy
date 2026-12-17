@@ -107,10 +107,10 @@ no slower. Each tool's `build` compiles natively, cross-compiles for Intel and
 joins the two with `lipo` (`tools/build.mk`); the app's `release` builds both
 (`GalaxyApp/Makefile`). The minimum macOS lives in three places that must move
 together: `tools/build.mk`, `GalaxyApp/project.yml` and `RK_MIN_MACOS` in
-`install.app.sh`. `bin/package` and `bin/release` refuse any binary missing an
-architecture `RK_ARCHS` names or built for a newer macOS, so a floor moved in
-one place but not the others fails there, and refuse a Galaxy.app that holds a
-`Frameworks` folder or a second Mach-O (`bin/lib/static-linking.sh`).
+`install.app.sh`. `bin/package` and `bin/release` refuse any Mach-O, the
+app's own and every one inside it, missing an architecture `RK_ARCHS` names or
+built for a newer macOS, so a floor moved in one place but not the others
+fails there.
 
 ## Build and check without installing
 
@@ -211,7 +211,7 @@ Galaxy's choices, `install.app.sh` the names the installer shares with them,
 any whose record says it passed on this very commit, then packages,
 verifies the archive (versions, commit, a clean tree, every signature by the
 pinned certificate, both architectures and the minimum macOS of every
-binary, and the app's static linking), then tags and publishes, with the notes under the install
+binary and of every Mach-O in the app), then tags and publishes, with the notes under the install
 instructions as the release description. Users get it with `galaxy update`. It commits nothing,
 only a tag, so `main` and `development` stay on the same commit; switch back to
 `development` afterwards.

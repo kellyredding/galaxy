@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Releases Galaxy over ReleaseKit's release-core.sh (vendor/ReleaseKit), which
 # says how it is run (bin/release --help). Galaxy's own part: which checks it
-# runs, make check and make app-check, and its own check of the archive, its
-# static linking. A signer with an approval source exports
-# RK_APPROVAL_SOURCE_PATH in their own profile; Galaxy names none.
+# runs, make check and make app-check. A signer with an approval source
+# exports RK_APPROVAL_SOURCE_PATH in their own profile; Galaxy names none.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,13 +15,6 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 RK_RELEASE_GATES="check app-check"
 # galaxy --version prints this version, which must be VERSION's.
 RK_VERSION_CHECK="tools/galaxy/shard.yml"
-
-# What ReleaseKit's verification leaves to Galaxy: its static linking.
-rk_verify() {
-  local problem
-  problem="$(gx_check_static_linking "$1")" || { echo "$problem"; return 1; }
-  echo "    Galaxy.app is linked statically"
-}
 
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/release-core.sh
 . "$root/vendor/ReleaseKit/scripts/release-core.sh" "$@"

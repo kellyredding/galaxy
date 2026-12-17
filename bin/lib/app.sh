@@ -17,8 +17,6 @@ RK_UPDATE_INSTALLS="Updates the CLI tools and ~/Applications/Galaxy.app."
 # other's galaxy-<name>.
 GX_TOOLS=(galaxy statusline ledger artifacts timeline agents diff files)
 
-# shellcheck source-path=SCRIPTDIR source=static-linking.sh
-. "$gx_lib/static-linking.sh"
 # shellcheck source-path=SCRIPTDIR source=signing-env.sh
 . "$gx_lib/signing-env.sh"
 
