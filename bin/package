@@ -4,8 +4,8 @@
 # (bin/package --help). Galaxy's own part: the sweep for the shapes Swift
 # miscompiles, run beside the build; every tool and Galaxy.app built Release,
 # side by side, for Apple Silicon and Intel, then the smoke checks built Release
-# with the compiler canary, on their own; and the manifest field galaxy doctor
-# reads.
+# with the compiler canary, on their own; and each tool's version, for the
+# manifest's binary_versions.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
