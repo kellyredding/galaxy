@@ -2,6 +2,13 @@ require "./spec_helper"
 
 private VENDORED_FORWARD = File.expand_path("../../../vendor/ReleaseKit/scripts/update-forward.sh", __DIR__)
 private NO_BASH          = "Error: /bin/bash can't be started, so this copy of Galaxy can't update itself or check its install.\n"
+private PIPE_DEFAULT     = "#{128 + Signal::PIPE.value}\n"
+
+# A script line writing FILE with the status of a command that writes to a
+# closed pipe: PIPE_DEFAULT when SIGPIPE ends it, as at its default.
+private def pipe_probe(file : Path) : String
+  %((yes 2>/dev/null; echo $? > '#{file}') | head -n 1 > /dev/null)
+end
 
 # Galaxy's hand-off alone: what the forwarder does is held to the built
 # program by ReleaseKit's forwarder test (make forwarder-test).
@@ -35,11 +42,17 @@ describe Galaxy::Updater do
     end
   end
 
+  # Its SIGPIPE reset comes just before the exec, so only the built program
+  # shows it, held there by the forwarder test's check 2.
   describe ".update" do
     it "says ReleaseKit's line and returns 1 when bash can't start" do
       with_helper_dir do |dir|
         error = IO::Memory.new
-        Galaxy::Updater.update([] of String, (dir / "galaxy").to_s, error, bash: (dir / "no-bash").to_s).should eq(1)
+        begin
+          Galaxy::Updater.update([] of String, (dir / "galaxy").to_s, error, bash: (dir / "no-bash").to_s).should eq(1)
+        ensure
+          Signal::PIPE.ignore
+        end
         error.to_s.should eq(NO_BASH)
       end
     end
@@ -59,6 +72,27 @@ describe Galaxy::Updater do
       with_helper_dir do |dir|
         write_script(dir / "releasekit-update", "kill -TERM $$")
         Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new).should eq(128 + Signal::TERM.value)
+      end
+    end
+
+    it "starts the helper with SIGPIPE at its default though Galaxy ignores it" do
+      with_helper_dir do |dir|
+        write_script(dir / "releasekit-update", pipe_probe(dir / "pipe"))
+        Signal::PIPE.ignore
+        Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new).should eq(0)
+        File.read(dir / "pipe").should eq(PIPE_DEFAULT)
+      end
+    end
+
+    it "ignores SIGPIPE again once it's done, bash started or not" do
+      with_helper_dir do |dir|
+        write_script(dir / "releasekit-update", "exit 0")
+        write_script(dir / "probe", pipe_probe(dir / "pipe"))
+        [Galaxy::Updater::BASH, (dir / "no-bash").to_s].each do |bash|
+          Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new, bash: bash)
+          Process.run((dir / "probe").to_s)
+          File.read(dir / "pipe").should_not eq(PIPE_DEFAULT)
+        end
       end
     end
 

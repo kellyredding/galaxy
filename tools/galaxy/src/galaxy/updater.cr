@@ -24,20 +24,26 @@ module Galaxy
     # Becomes bash, which runs the helper and exits with its status; returns 1
     # only when bash itself can't start.
     def update(words : Array(String), program : String = self.program, error : IO = STDERR, bash : String = BASH) : Int32
+      # Crystal ignores SIGPIPE as it starts and exec keeps that; bash can't
+      # set it back, so the helper and its installer would err, not end.
+      Signal::PIPE.reset
       Process.exec(bash, forward_args("update", program, words))
     rescue IO::Error # File::Error is one
       error.puts NO_BASH
       1
     end
 
-    # Runs the kit's doctor as a child and returns its status, 128 + N after
-    # a signal N.
+    # Runs the kit's doctor as a child, SIGPIPE at its default as for the
+    # update, and returns its status, 128 + N after a signal N.
     def doctor(program : String = self.program, output : IO = STDOUT, error : IO = STDERR, bash : String = BASH) : Int32
+      Signal::PIPE.reset
       CLI.exit_code_for(Process.run(bash, forward_args("doctor", program, [] of String),
         input: :inherit, output: output, error: error))
     rescue IO::Error # File::Error is one
       error.puts NO_BASH
       1
+    ensure
+      Signal::PIPE.ignore
     end
   end
 end
