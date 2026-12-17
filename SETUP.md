@@ -278,8 +278,9 @@ Setting `RK_KEY_SOURCE_PATH` points signing at another copy.
 
 ReleaseKit signs at the machine, saying why in one line, when the key source
 can't be used: `a-plus` is neither on `PATH` nor in `~/.local/bin`, where A+
-links it; users other than its owner can change the file; or it is older
-than Galaxy's signing (installing A+ again brings it up to date). Without it,
+links it; users other than its owner can change the file; or it doesn't
+define what Galaxy's signing needs (installing A+ again brings it up to
+date). Without it,
 signing is 1Password at the machine alone.
 
 Galaxy joins A+'s signing bundle once, from the repository root, approving the
