@@ -4,25 +4,36 @@
 # beside it, is run as `PROGRAM update WORDS`. Nothing is installed, and
 # nothing of the real helper runs.
 #
-#   test/forwarder --app APP [--doctor] PROGRAM
+#   test/forwarder --app APP [--doctor] [--update-command COMMAND]
+#                  [--doctor-command COMMAND] PROGRAM
 #
 #   --app APP   the app's name as its line gives it (RK_DISPLAY_NAME, else
 #               RK_TOOL)
 #   --doctor    the app has a doctor command, `PROGRAM doctor`, which runs
 #               releasekit-update --doctor first: checks 6 to 8 hold it
+#   --update-command COMMAND
+#               what the user types to update, as RK_UPDATE_COMMAND says it,
+#               its first word the app's (default "APP update"): the program
+#               is run with the words after that first word, `--update` for
+#               "example-tool --update", then WORDS
+#   --doctor-command COMMAND
+#               what runs its doctor, the same way (default "APP doctor");
+#               implies --doctor
 #   PROGRAM     the app's built program, the file its update runs from
 #
 # Checks, one line each:
 #   1  the helper beside the program runs as its child, never exec'd and
 #      never a releasekit-update PATH finds (a decoy is first on PATH), and
 #      the program ends only once the helper has
-#   2  the words after update reach the helper as they were given, an empty
-#      one and one with spaces included, and --doctor first, so update
-#      --doctor runs ReleaseKit's doctor; and so does stdin
+#   2  the words after update reach the helper as they were given, unparsed,
+#      --version (which the app takes as its own too) first, an empty one and
+#      one with spaces included, and --doctor first, so update --doctor runs
+#      ReleaseKit's doctor; and so does stdin
 #   3  the program exits with the helper's status
 #   4  after a signal N ends the helper, the program exits 128 + N; and
-#      Ctrl-C, SIGINT to the whole process group as a terminal sends it,
-#      ends the program only once the helper has, exiting 130
+#      each of SIGINT (Ctrl-C), SIGQUIT, SIGHUP and SIGTERM to the whole
+#      process group, as a terminal or a closed one sends it, ends the
+#      program only once the helper has, exiting 128 + N (130, 131, 129, 143)
 #   5  with no helper beside it, the program exits 1, prints nothing on
 #      stdout, and on stderr only ReleaseKit's line
 #      (update-forward.sh's rk_update_forward_line), naming APP and the
@@ -45,18 +56,34 @@
 set -euo pipefail
 
 fw_usage() {
-  echo "usage: test/forwarder --app APP [--doctor] PROGRAM" >&2
+  echo "usage: test/forwarder --app APP [--doctor] [--update-command COMMAND] [--doctor-command COMMAND] PROGRAM" >&2
   exit 2
+}
+
+# The words after a command's first word, into the array NAME; 2, saying so,
+# for a command of one word. Usage: fw_command_words NAME OPTION COMMAND
+fw_command_words() {
+  local fw_words=()
+  read -r -a fw_words <<<"$3"
+  if [ "${#fw_words[@]}" -lt 2 ]; then
+    echo "forwarder: $2 takes the command as the user types it, the app's name first, not '$3'" >&2
+    exit 2
+  fi
+  eval "$1=(\"\${fw_words[@]:1}\")"
 }
 
 fw_app=""
 fw_program=""
 fw_doctor=false
 fw_sub=update
+fw_update_words=(update)
+fw_doctor_words=(doctor)
 while [ $# -gt 0 ]; do
   case "$1" in
     --app) fw_app="${2:?--app needs the name of the app, as the line of its update gives it}"; shift ;;
     --doctor) fw_doctor=true ;;
+    --update-command) fw_command_words fw_update_words --update-command "${2:?--update-command needs the command}"; shift ;;
+    --doctor-command) fw_command_words fw_doctor_words --doctor-command "${2:?--doctor-command needs the command}"; fw_doctor=true; shift ;;
     -h|--help) fw_usage ;;
     -*) echo "forwarder: unknown option '$1'" >&2; fw_usage ;;
     *) [ -z "$fw_program" ] || fw_usage; fw_program="$1" ;;
@@ -91,9 +118,10 @@ cp "$fw_program" "$fw_copy"
 chmod +x "$fw_copy"
 # The stand-in helper: logs its pid, its parent's, each word and its stdin,
 # then does what the behaviour file beside it says: exit N, a signal's name,
-# which it kills itself with, or CTRL-C: SIGINT to its whole process group,
-# the program's too, as a terminal's Ctrl-C sends it, after which it takes a
-# second to clean up and then ends of the signal.
+# which it kills itself with, or GROUP-SIGNAL: that signal to its whole
+# process group, the program's too, as a terminal's Ctrl-C sends SIGINT (or
+# a closed one SIGHUP), after which it takes a second to clean up and then
+# ends of the signal.
 cat >"$fw_sandbox/releasekit-update" <<'EOF'
 #!/bin/bash
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -104,12 +132,15 @@ log="$here/../../helper.log"
   [ -t 0 ] || printf 'stdin <%s>\n' "$(cat)"
 } >>"$log"
 how="$(cat "$here/behaviour")"
-if [ "$how" = CTRL-C ]; then
-  trap 'sleep 1; echo "helper ended" >>"$log"; trap - INT; kill -s INT $$; sleep 5; exit 99' INT
-  kill -s INT 0
-  sleep 5
-  exit 99
-fi
+case "$how" in
+  GROUP-*)
+    sig="${how#GROUP-}"
+    # shellcheck disable=SC2064 # the signal's name, now
+    trap "sleep 1; echo 'helper ended' >>'$log'; trap - $sig; kill -s $sig \$\$; sleep 5; exit 99" "$sig"
+    kill -s "$sig" 0
+    sleep 5
+    exit 99 ;;
+esac
 sleep 1
 echo "helper ended" >>"$log"
 case "$how" in
@@ -154,12 +185,15 @@ fw_run() {
       printf '%s\n' "$how" >"$fw_bin/behaviour" ;;
   esac
   fw_status=0
-  # Ctrl-C's run is a process group of its own, as a terminal's foreground
-  # job is, so the signal reaches it alone; job control is on for that fork
-  # alone, and also keeps bash from ignoring SIGINT in it.
-  if [ "$how" = CTRL-C ]; then set -m; fi
+  local fw_words=("${fw_update_words[@]}")
+  [ "$fw_sub" = update ] || fw_words=("${fw_doctor_words[@]}")
+  # A run whose signal goes to its process group is a group of its own, as a
+  # terminal's foreground job is, so the signal reaches it alone; job control
+  # is on for that fork alone, and also keeps bash from ignoring SIGINT and
+  # SIGQUIT in it.
+  case "$how" in GROUP-*) set -m ;; esac
   (cd "$fw_sandbox/tmp" && exec env -i HOME="$fw_sandbox/home" TMPDIR="$fw_sandbox/tmp" PATH="$fw_decoy:/usr/bin:/bin" \
-    LANG="${LANG:-en_US.UTF-8}" "$fw_copy" "$fw_sub" "$@" <<<"the input" \
+    LANG="${LANG:-en_US.UTF-8}" "$fw_copy" "${fw_words[@]}" "$@" <<<"the input" \
     >"$fw_sandbox/stdout" 2>"$fw_sandbox/stderr") &
   fw_pid=$!
   set +m
@@ -200,15 +234,15 @@ word <>
 word <*>
 word <\$HOME>
 word <-->
-word <--force>" ] || fw_fail "2 the words after update reached the helper changed: $fw_log"
+word <--force>" ] || fw_fail "2 the words after ${fw_update_words[*]} reached the helper changed: $fw_log"
 grep -qx 'stdin <the input>' "$fw_log" || fw_fail "2 the program's stdin didn't reach the helper: $fw_log"
 # update --doctor is the kit's doctor through the update: the words reach the
 # helper as they are, --doctor first.
 fw_run 0 --doctor --apps-dir "$fw_sandbox/Apps Folder"
 [ "$(grep '^word ' "$fw_log")" = "word <--doctor>
 word <--apps-dir>
-word <$fw_sandbox/Apps Folder>" ] || fw_fail "2 update --doctor reached the helper changed, so it can't run the doctor: $fw_log"
-fw_ok "2 the words after update reach the helper as given, an empty one and one with spaces included, --doctor first too, and so does stdin"
+word <$fw_sandbox/Apps Folder>" ] || fw_fail "2 ${fw_update_words[*]} --doctor reached the helper changed, so it can't run the doctor: $fw_log"
+fw_ok "2 the words after ${fw_update_words[*]} reach the helper as given, --version, which the app takes too, among them, an empty one and one with spaces included, --doctor first too, and so does stdin"
 
 for fw_want in 0 3; do
   fw_run "$fw_want"
@@ -221,10 +255,16 @@ for fw_signal in TERM:15 KILL:9; do
   [ "$fw_status" = $((128 + ${fw_signal#*:})) ] \
     || fw_fail "4 SIG${fw_signal%%:*} ended the helper and the program exited $fw_status, not $((128 + ${fw_signal#*:}))"
 done
-fw_run CTRL-C
+fw_run GROUP-INT
 $fw_waited || fw_fail "4 Ctrl-C ended the program before the helper had ended: ignore SIGINT while it runs, and wait for it"
 [ "$fw_status" = 130 ] || fw_fail "4 Ctrl-C ended the helper and the program exited $fw_status, not 130"
-fw_ok "4 after a signal ends the helper, the program exits 128 + N (143 for TERM, 137 for KILL), and Ctrl-C 130 once the helper has ended"
+for fw_signal in QUIT:3 HUP:1 TERM:15; do
+  fw_run "GROUP-${fw_signal%%:*}"
+  $fw_waited || fw_fail "4 SIG${fw_signal%%:*} to its process group ended the program before the helper had ended: wait out SIGINT, SIGQUIT, SIGHUP and SIGTERM while it runs"
+  [ "$fw_status" = $((128 + ${fw_signal#*:})) ] \
+    || fw_fail "4 SIG${fw_signal%%:*} to its process group ended the helper and the program exited $fw_status, not $((128 + ${fw_signal#*:}))"
+done
+fw_ok "4 after a signal ends the helper, the program exits 128 + N (143 for TERM, 137 for KILL), and SIGINT (Ctrl-C), SIGQUIT, SIGHUP and SIGTERM to its process group end it only once the helper has, with 130, 131, 129 and 143"
 
 fw_run none --version 1.2.3
 # shellcheck source=SCRIPTDIR/../scripts/update-forward.sh

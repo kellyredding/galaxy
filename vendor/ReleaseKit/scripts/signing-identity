@@ -25,6 +25,15 @@ rksi_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 set -euo pipefail
 
+# The app's root first: the names an assembled installer's install.app.sh
+# shares (RK_TOOL and RK_IDENTITY among them) are read there before anything
+# else, and signing-env.sh reads the certificate there when the app's settings
+# pin nothing.
+RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+# shellcheck source=SCRIPTDIR/settings.sh
+. "$rksi_dir/settings.sh"
+rk_settings_shared bin/signing-identity "$RK_ROOT" || exit 2
+
 for rksi_setting in RK_TOOL RK_IDENTITY RK_SIGNING_OP_ACCOUNT_VAR RK_SIGNING_OP_ITEM_VAR; do
   [[ -n "${!rksi_setting:-}" ]] || { echo "bin/signing-identity: the app sets no $rksi_setting" >&2; exit 2; }
 done
@@ -62,9 +71,6 @@ esac
 
 rksi_die() { printf 'bin/signing-identity: %s\n' "$*" >&2; exit 1; }
 
-# The app's root first: signing-env.sh reads the certificate from its
-# install.app.sh when the app's settings pin nothing.
-RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rksi_dir/signing-env.sh"
 # The pin, for an enrolment line or a test, from the app's settings alone.

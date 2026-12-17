@@ -12,7 +12,12 @@
 #
 #   . "$root/vendor/ReleaseKit/scripts/package-core.sh" "$@"
 #
-# The app sets first:
+# The app sets first, with an assembled installer each of the names
+# install.app.sh shares (RK_TOOL, RK_DISPLAY_NAME, RK_REPO, RK_ASSET,
+# RK_IDENTITY, RK_MIN_MACOS, RK_ARCHS, RK_BINARIES, RK_HELPERS and
+# RK_PRIVACY_GRANTS) once, there, where this reads them first (settings.sh,
+# rk_settings_shared); set as well where this sees it, a name must be the same
+# words:
 #
 #   RK_TOOL              its name: the archive's folder, and its main binary
 #   RK_ASSET             the archive's name, as its releases carry it
@@ -86,6 +91,13 @@
 #                         prints bin/NAME's version, X.Y.Z, for the manifest's
 #                         binary_versions (RK_TOOL's is VERSION's, and a
 #                         helper has none); nothing leaves it out
+#   rk_after_build ARTIFACT...
+#                         a step of the app's own once every job has ended
+#                         (the build, releasekit-update, the gates), before
+#                         anything is signed: given each path rk_build
+#                         printed, and RK_UPDATE_BUILT, the built helper's
+#                         path (empty without one); its output logged, and a
+#                         non-zero status stops the packaging with it
 #
 # with the signing settings signing-env.sh lists. The package gates, the build
 # and releasekit-update run side by side (side-by-side.sh), each a job with a
@@ -145,9 +157,9 @@ USAGE
 
 set -euo pipefail
 
-# Set once, in an assembled installer's install.app.sh, where the installer
-# needs them too.
-rk_settings_from_installer bin/package "$RK_ROOT" RK_MIN_MACOS RK_ARCHS RK_HELPERS || exit 2
+# The names an assembled installer's install.app.sh shares, set once, there
+# (settings.sh, rk_settings_shared_names), read before anything else.
+rk_settings_shared bin/package "$RK_ROOT" || exit 2
 for rkp_setting in RK_TOOL RK_ASSET RK_BINARY_ID_PREFIX RK_MIN_MACOS; do
   [[ -n "${!rkp_setting:-}" ]] || { echo "bin/package: the app sets no $rkp_setting" >&2; exit 2; }
 done
@@ -240,16 +252,9 @@ for rkp_word in ${RK_XCODE_COMPONENTS:-}; do
     || { echo "bin/package: RK_XCODE_COMPONENTS takes the names of Xcode's components, not '$rkp_word'" >&2; exit 2; }
 done
 # The privacy grants the app's bundles hold, for the install record, where
-# releasekit-update --doctor reads them: as bin/package sees RK_PRIVACY_GRANTS,
-# else, unset there, as an assembled installer's install.app.sh sets it.
-if [[ -n "${RK_PRIVACY_GRANTS+set}" ]]; then
-  rkp_grants="$RK_PRIVACY_GRANTS"
-elif [[ "$(rk_setting installer "$RK_ROOT")" == assembled ]]; then
-  rkp_grants="$(rk_install_app_value "$RK_ROOT" RK_PRIVACY_GRANTS)"
-else
-  rkp_grants=""
-fi
-read -r -a rkp_grant_words <<<"$rkp_grants"
+# releasekit-update --doctor reads them: as an assembled installer's
+# install.app.sh sets RK_PRIVACY_GRANTS, read above, or the app's settings.
+read -r -a rkp_grant_words <<<"${RK_PRIVACY_GRANTS:-}"
 for rkp_word in ${rkp_grant_words[@]+"${rkp_grant_words[@]}"}; do
   [[ "$rkp_word" == full-disk-access ]] \
     || { echo "bin/package: RK_PRIVACY_GRANTS takes full-disk-access, not '$rkp_word'" >&2; exit 2; }
@@ -302,7 +307,8 @@ if $rkp_preflight || ! $rkp_preflighted; then
   ! $rkp_update_helper || rkp_more_tools=swift
   [[ -z "${RK_XCODE_COMPONENTS:-}" ]] || rkp_more_tools+=" xcodebuild"
   [[ -z "${RK_ARCHS:-}" ]] || rkp_more_tools+=" vtool"
-  (( ${#rkp_gates[@]} == 0 )) || rkp_more_tools+=" make"
+  # The tools the kit runs a gate with, which a gate's record holds too.
+  (( ${#rkp_gates[@]} == 0 )) || rkp_more_tools+=" $rk_gate_kit_tools"
   # shellcheck disable=SC2086 # RK_TOOLS is a list of words
   for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
     command -v "$rkp_cmd" >/dev/null || rk_die "'$rkp_cmd' is not installed."
@@ -356,6 +362,12 @@ if (( ${#rkp_gates[@]} > 0 )) && ! $rkp_dirty; then
   done
 else
   rkp_gates_run=(${rkp_gates[@]+"${rkp_gates[@]}"})
+fi
+# A gate the environment or make's options would narrow is refused before
+# anything is built, as its last line would refuse to record it.
+if (( ${#rkp_gates_run[@]} > 0 )); then
+  rkp_gate_why="$(rk_gate_why)"
+  [[ -z "$rkp_gate_why" ]] || rk_die "the checks wouldn't run as their Makefile says: $rkp_gate_why, then package again."
 fi
 
 # Local builds sign with the release identity whenever op is installed, and
@@ -562,8 +574,10 @@ fi
 rkp_build_prints="  (rk_build prints each artifact's path, one a line, and nothing else on stdout.)"
 rkp_binaries=()
 rkp_bundles=()
+rkp_printed=()
 while IFS= read -r rkp_line; do
   [[ -n "$rkp_line" ]] || continue
+  rkp_printed+=("$rkp_line")
   if rk_is_bundle "$rkp_line"; then
     rkp_bundles+=("$rkp_line")
   elif [[ -x "$rkp_line" && -f "$rkp_line" ]]; then
@@ -579,6 +593,28 @@ if $rkp_update_helper; then
       || rk_die "the app's build made a releasekit-update, which bin/package builds itself from ReleaseKit's source"
   done
   rkp_binaries+=("$rkp_update_bin")
+fi
+
+# The app's own step once every job has ended, the build and releasekit-update
+# both built and every gate passed, so it runs on a machine the run no longer
+# loads: given each artifact rk_build printed, in its order, and the built
+# helper's path in RK_UPDATE_BUILT (empty without one). In a subshell under
+# set -e, its output in a log of its own shown only when it fails, which stops
+# the packaging with the step's own status before anything is signed.
+if declare -F rk_after_build >/dev/null; then
+  rk_say "Running the app's own step after the build"
+  rkp_after_log="$RK_LOG_DIR/after-build.log"
+  rkp_after_helper=""
+  ! $rkp_update_helper || rkp_after_helper="$rkp_update_bin"
+  set +e
+  (set -e; export RK_UPDATE_BUILT="$rkp_after_helper"; rk_after_build "${rkp_printed[@]}") </dev/null >"$rkp_after_log" 2>&1
+  rkp_after_status=$?
+  set -e
+  if (( rkp_after_status != 0 )); then
+    tail -40 "$rkp_after_log" >&2
+    echo "bin/package: the app's own step after the build failed; nothing was packaged or signed. Its log: $rkp_after_log" >&2
+    exit "$rkp_after_status"
+  fi
 fi
 
 # A bundle's name, version and identifier, refused before anything is staged.

@@ -35,11 +35,14 @@ rk_gate_kit() {
 }
 
 # What the app's checks and build depend on beyond the commit, one fact a line:
-# macOS, Xcode's folder, TOOLCHAINS, the SDK, swift, and each of RK_TOOLS where
-# it resolves, links followed, with that file's size and time. A tool that
-# isn't there is "none". Usage: rk_gate_toolchain
+# macOS, Xcode's folder, TOOLCHAINS, the SDK, swift, and each of RK_TOOLS, then
+# each tool the kit itself runs a gate with (rk_gate_kit_tools) that RK_TOOLS
+# leaves out, where it resolves, links followed, with that file's size and
+# time; a tool named twice, once. A tool that isn't there is "none".
+# Usage: rk_gate_toolchain
+rk_gate_kit_tools="make"
 rk_gate_toolchain() {
-  local rkg_tool rkg_path rkg_real rkg_said
+  local rkg_tool rkg_path rkg_real rkg_said rkg_seen=" "
   printf 'macos %s %s\n' "$(sw_vers -productVersion 2>/dev/null || true)" "$(sw_vers -buildVersion 2>/dev/null || true)"
   printf 'developer-dir %s\n' "${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
   printf 'toolchains %s\n' "${TOOLCHAINS:--}"
@@ -47,7 +50,9 @@ rk_gate_toolchain() {
   # Captured whole: piped to head, swift could die of SIGPIPE under pipefail.
   rkg_said="$(swift --version 2>/dev/null || true)"
   printf 'swift %s\n' "${rkg_said%%$'\n'*}"
-  for rkg_tool in ${RK_TOOLS:-}; do
+  for rkg_tool in ${RK_TOOLS:-} $rk_gate_kit_tools; do
+    [[ "$rkg_seen" != *" $rkg_tool "* ]] || continue
+    rkg_seen+="$rkg_tool "
     rkg_path="$(command -v "$rkg_tool" 2>/dev/null || true)"
     if [[ "$rkg_path" != /* ]]; then
       printf 'tool %s none\n' "$rkg_tool"
@@ -56,6 +61,20 @@ rk_gate_toolchain() {
     rkg_real="$(realpath "$rkg_path" 2>/dev/null || echo "$rkg_path")"
     printf 'tool %s %s %s\n' "$rkg_tool" "$rkg_real" "$(stat -f '%z %m' "$rkg_real" 2>/dev/null || echo none)"
   done
+}
+
+# Usage: rk_gate_why: why a gate make ran here and now, in the app's root,
+# wouldn't run as the Makefile says, and what to change, as "WHY. CHANGE", or
+# nothing when it would. Asks make itself, through releasekit.mk's
+# releasekit-gate-why, which reads make's options and RK_GATE_VARIABLES as a
+# gate's last line does. A Makefile without that target says nothing.
+rk_gate_why() {
+  local rkg_file rkg_why="" rkg_change=""
+  rkg_file="$(mktemp "${TMPDIR:-/tmp}/releasekit-gate-why.XXXXXX")" || return 0
+  RK_GATE_WHY="$rkg_file" make --no-print-directory -s releasekit-gate-why </dev/null >/dev/null 2>&1 || : >"$rkg_file"
+  { IFS= read -r rkg_why || true; IFS= read -r rkg_change || true; } <"$rkg_file"
+  rm -f "${rkg_file:?}"
+  [[ -z "$rkg_why" ]] || printf '%s. %s\n' "$rkg_why" "$rkg_change"
 }
 
 # Usage: rk_gate_name WORD: WORD can name a gate or a target it covers.

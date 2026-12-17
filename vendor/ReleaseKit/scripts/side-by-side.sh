@@ -73,7 +73,15 @@ rk_side_by_side() {
   RK_FAILED=()
   RK_STOPPED=()
   rk_sbs_started=$SECONDS
+  # The caller's traps, to put back, never a runner's own: MEASURED (bash
+  # 5.3), trap -p in a subshell shows its parent's traps until it sets one, so
+  # a run nested in a job read the outer run's for the caller's, and each
+  # interrupt ran its own again, thousands of times, until the outer stop
+  # killed it. Bash 3.2 shows none there, and none in a pipeline either, so
+  # trap -p is read alone and its lines filtered after (MEASURED: piped to
+  # sed, bash 3.2 lost the caller's own traps).
   rk_sbs_traps="$(trap -p INT TERM HUP)"
+  rk_sbs_traps="$(printf '%s\n' "$rk_sbs_traps" | sed "/'rk_sbs_interrupt [A-Z]*'/d")"
   case "$-" in *m*) rk_sbs_monitor=true ;; esac
   # Each fork's stderr is /dev/null, the job's own handed back through fd 9,
   # so bash's line from a forked job that couldn't set its process group goes
@@ -174,6 +182,12 @@ rk_sbs_errexit_probe() {
 # where bash would drop set -e inside it.
 rk_sbs_run() {
   local rk_sbs_status rk_sbs_began=$SECONDS
+  # The job's fork is made with job control on, and its shell keeps the flag
+  # (MEASURED, bash 3.2 and 5.3): so a run nested in the job read it as the
+  # caller's own, left it on, and every command the job ran after it went in
+  # a process group of its own, out of reach of this run's stop. Off here, the
+  # job stays in the one group the fork made, and a nested run finds it off.
+  set +m
   set +e
   (
     set -e
@@ -210,13 +224,18 @@ rk_sbs_end() {
 }
 
 # Stops every job still running: TERM to its process group, then KILL to any
-# group still there once the grace is up. A job that ended has no pid left here.
+# group still there once the grace is up, by the clock: a poll on a busy
+# machine takes far longer than its 0.2 s sleep, and fifty of them once
+# stretched a 10 s grace past 20. The count of polls stays a bound too, so a
+# stand-in sleep that returns at once still ends the wait. A job that ended has
+# no pid left here.
 rk_sbs_stop() {
-  local rk_sbs_pid rk_sbs_alive rk_sbs_polls=0
+  local rk_sbs_pid rk_sbs_alive rk_sbs_polls=0 rk_sbs_until=$((SECONDS + rk_sbs_grace))
   for rk_sbs_pid in ${rk_sbs_pids[@]+"${rk_sbs_pids[@]}"}; do
     [ -z "$rk_sbs_pid" ] || kill -TERM -- "-$rk_sbs_pid" 2>/dev/null || true
   done
-  while [ "$rk_sbs_polls" -lt $((rk_sbs_grace * 5)) ]; do
+  # SECONDS counts whole seconds, so past rk_sbs_until is at least the grace.
+  while [ "$rk_sbs_polls" -lt $((rk_sbs_grace * 5)) ] && [ "$SECONDS" -le "$rk_sbs_until" ]; do
     rk_sbs_alive=false
     for rk_sbs_pid in ${rk_sbs_pids[@]+"${rk_sbs_pids[@]}"}; do
       if [ -n "$rk_sbs_pid" ] && kill -0 -- "-$rk_sbs_pid" 2>/dev/null; then rk_sbs_alive=true; fi

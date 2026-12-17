@@ -265,6 +265,14 @@ public struct Updater: Sendable {
             console.err("Error: \(looked) is not inside a checkout of \(appName) (no \(markers)).")
             return 1
         }
+        // Every app's checkout holds the default markers, so a checkout is this
+        // app's only when its install script names this app's repository and
+        // archive too, as an assembled one always does.
+        guard namesThisApp(root) else {
+            console.err("Error: \(root.path) is not a checkout of \(appName): its \(settings.installScript)"
+                + " doesn't name both \(settings.repository) and \(settings.assetName).")
+            return 1
+        }
 
         let out = temporary.appendingPathComponent("\(toolName)-local-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: out) }
@@ -311,6 +319,37 @@ public struct Updater: Sendable {
             FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
         }
         return marked ? root : nil
+    }
+
+    /// Whether the checkout at `root`'s install script names this app's
+    /// repository (`OWNER/NAME`) and its archive, each as a word of its own.
+    func namesThisApp(_ root: URL) -> Bool {
+        let script = root.appendingPathComponent(settings.installScript)
+        guard let data = FileManager.default.contents(atPath: script.path) else { return false }
+        let text = String(decoding: data, as: UTF8.self)
+        return Self.names(settings.repository, in: text) && Self.names(settings.assetName, in: text)
+    }
+
+    /// What may stand beside a name in a word of its own: anything a
+    /// repository's or an archive's name can't hold.
+    private static let nameCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+    /// Whether `text` holds `word` with no letter, digit, `.`, `_` or `-`
+    /// right before or after it: `example/tool` in `"example/tool"` or
+    /// `repos/example/tool/contents`, but not in `example/tool-extras`.
+    static func names(_ word: String, in text: String) -> Bool {
+        let hay = Array(text.unicodeScalars)
+        let needle = Array(word.unicodeScalars)
+        guard !needle.isEmpty, hay.count >= needle.count else { return false }
+        for start in 0...(hay.count - needle.count) where hay[start] == needle[0] {
+            let end = start + needle.count
+            guard hay[start..<end].elementsEqual(needle) else { continue }
+            if start > 0 && nameCharacters.contains(hay[start - 1]) { continue }
+            if end < hay.count && nameCharacters.contains(hay[end]) { continue }
+            return true
+        }
+        return false
     }
 
     private func expand(_ path: String) -> String {

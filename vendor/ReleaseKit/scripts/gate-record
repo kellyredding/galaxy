@@ -14,8 +14,15 @@
 #       it ran too, when the tree is the clean commit make started on. A tree
 #       that had changes from the start records nothing, saying nothing; one
 #       that changed while the gate ran records nothing, saying so, as does a
-#       make told anything that changes what it runs (rkgr_make_why), or one
-#       that can't be found. Either way it exits 0: what ran, ran.
+#       make told anything that changes what it runs (rkgr_make_why), one
+#       that can't be found, or one whose environment set a variable the app
+#       says its gates read (RK_GATE_VARIABLES, which releasekit.mk hands on
+#       as RK_GATE_ENVIRONMENT). Either way it exits 0: what ran, ran.
+#   gate-record --why
+#       releasekit-gate-why's recipe, which bin/release and bin/package run
+#       before a gate of theirs (rk_gate_why, gates.sh): prints why a gate
+#       make ran here and now wouldn't run as its Makefile says, for the same
+#       reasons, and what to change, two lines; nothing when it would.
 #
 # The record holds the toolchain as the app's own bin/package --toolchain
 # prints it, read from the app's settings. Exit 2 for words it doesn't take,
@@ -27,7 +34,7 @@ rkgr_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 rkgr_root="$(cd "$rkgr_here/../../.." && pwd -P)"
 
 rkgr_usage() {
-  echo "usage: gate-record --start, or gate-record --passed GATE [COVERED]..., as a make target's last line (RK_GATE_PASSED)" >&2
+  echo "usage: gate-record --start, gate-record --why, or gate-record --passed GATE [COVERED]..., as a make target's last line (RK_GATE_PASSED)" >&2
   exit 2
 }
 # Usage: rkgr_commit: the app's commit when its tree is clean, else "-".
@@ -127,10 +134,68 @@ rkgr_make_why() {
   rkgr_words_why ARGS ${rkgr_words[@]+"${rkgr_words[@]}"}
 }
 
+# Which variables the app's gates read were set in the first make's
+# environment, in plain words; nothing when none was. releasekit.mk works it
+# out from make's own $(origin) of each of RK_GATE_VARIABLES, so one the
+# Makefile sets itself (with = or override, or ?= with nothing outside) isn't
+# named.
+rkgr_environment_why() {
+  local rkgr_names=()
+  read -r -a rkgr_names <<<"${RK_GATE_ENVIRONMENT:-}"
+  case ${#rkgr_names[@]} in
+    0) ;;
+    1) echo "${rkgr_names[0]} was set in its environment" ;;
+    *) echo "$(rkgr_names_said "${rkgr_names[@]}") were set in its environment" ;;
+  esac
+}
+# Usage: rkgr_names_said NAME...: "A", "A and B", "A, B and C".
+rkgr_names_said() {
+  local rkgr_said=""
+  while (( $# > 1 )); do
+    rkgr_said="$rkgr_said${rkgr_said:+, }$1"
+    shift
+  done
+  echo "$rkgr_said${rkgr_said:+ and }$1"
+}
+
+# Why a gate make runs here and now wouldn't run as its Makefile says, for a
+# core about to run one (rk_gate_why, gates.sh): two lines, the why and what
+# to change, or nothing. Run as releasekit.mk's releasekit-gate-why, under
+# the same make, environment and checks as a gate's last line.
+rkgr_core_why() {
+  local rkgr_why rkgr_names=() rkgr_words=()
+  read -r -a rkgr_words <<<"${MAKEFLAGS:-}"
+  rkgr_why="$(rkgr_words_why FLAGS ${rkgr_words[@]+"${rkgr_words[@]}"})"
+  if [[ -n "$rkgr_why" ]]; then
+    printf '%s\n' "$rkgr_why" "Unset MAKEFLAGS"
+    return 0
+  fi
+  rkgr_why="$(rkgr_make_why)"
+  if [[ -n "$rkgr_why" ]]; then
+    printf '%s\n' "$rkgr_why" "Run it from a shell rather than from inside a make"
+    return 0
+  fi
+  read -r -a rkgr_names <<<"${RK_GATE_ENVIRONMENT:-}"
+  case ${#rkgr_names[@]} in
+    0) ;;
+    1) printf '%s\n' "${rkgr_names[0]} is set in the environment" "Unset ${rkgr_names[0]}" ;;
+    *) printf '%s\n' "$(rkgr_names_said "${rkgr_names[@]}") are set in the environment" \
+         "Unset $(rkgr_names_said "${rkgr_names[@]}")" ;;
+  esac
+}
+
 case "${1:-}" in
   --start)
     [[ $# -eq 1 ]] || rkgr_usage
     rkgr_commit
+    exit 0 ;;
+  --why)
+    [[ $# -eq 1 ]] || rkgr_usage
+    [[ -n "${MAKELEVEL:-}" ]] || {
+      echo "gate-record: says why only as releasekit.mk's releasekit-gate-why target" >&2
+      exit 2
+    }
+    rkgr_core_why
     exit 0 ;;
   --passed) shift ;;
   *) rkgr_usage ;;
@@ -150,6 +215,7 @@ shift
 rkgr_start="${RK_GATE_START:-}"
 [[ "${RK_GATE_ROOT:-}" == "$rkgr_root" && "$rkgr_start" =~ ^[0-9a-f]{40}$ ]] || exit 0
 rkgr_why="$(rkgr_make_why)"
+[[ -n "$rkgr_why" ]] || rkgr_why="$(rkgr_environment_why)"
 if [[ -n "$rkgr_why" ]]; then
   echo "$rkgr_gate ran, but $rkgr_why, so it wasn't recorded" >&2
   exit 0

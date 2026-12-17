@@ -55,9 +55,16 @@
 #       Its own status is ignored. It must end on its own; Ctrl-C still stops
 #       it.
 
-RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
 # shellcheck source=SCRIPTDIR/settings.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/settings.sh"
+# The names an assembled installer's install.app.sh shares (RK_TOOL and
+# RK_IDENTITY among them), read there as every core reads them, so sign.sh and
+# an app's own signing script get them too; a core that read them first isn't
+# read again.
+if [[ -n "${RK_ROOT:-}" ]]; then
+  rk_settings_shared "bin/${0##*/}" "$RK_ROOT" || exit 2
+fi
+RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
 # The pinned certificate is set once, in an assembled installer's
 # install.app.sh, whose SHA-1 bin/assemble writes into install.sh: read from
 # there when the app's own settings pin nothing by SHA-1, and refused there

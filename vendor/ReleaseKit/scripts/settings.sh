@@ -64,19 +64,35 @@ rk_install_app_value() {
     _ "$1/install.app.sh" "$2"
 }
 
+# Each NAME's value as rk_install_app_value reads it, all from one shell, in
+# order, each ended by a NUL byte; nothing without the file.
+# Usage: rk_install_app_values ROOT NAME...
+rk_install_app_values() {
+  local root="$1"
+  shift
+  [[ -f "$root/install.app.sh" ]] || return 0
+  # shellcheck disable=SC2016 # expanded by the shell it starts
+  env -i HOME="${HOME:-}" PATH=/usr/bin:/bin bash -c \
+    'set +eu; . "$1" >/dev/null 2>&1; shift; for rkv_name in "$@"; do printf "%s\0" "${!rkv_name-}"; done' \
+    _ "$root/install.app.sh" "$@"
+}
+
 # Each NAME the app sets once, in an assembled installer's install.app.sh,
 # where the installer needs it, for the script that sources this too: unset
 # or empty where the script sees it, it takes install.app.sh's value. Set in
 # both, the two must be the same words, or it returns 2, saying so as WHO, so
 # the build and the installer never disagree. Nothing with installer=own or
-# no install.app.sh: the app sets each where its scripts see it.
+# no install.app.sh: the app sets each where its scripts see it. The file is
+# read once, in one shell, for every NAME.
 # Usage: rk_settings_from_installer WHO ROOT NAME...
 rk_settings_from_installer() {
-  local who="$1" root="$2" name here there here_words there_words
+  local who="$1" root="$2" name here there here_words there_words rksf_values=() rksf_i=0
   shift 2
   [[ "$(rk_setting installer "$root")" == assembled && -f "$root/install.app.sh" ]] || return 0
+  while IFS= read -r -d '' there; do rksf_values+=("$there"); done < <(rk_install_app_values "$root" "$@")
   for name in "$@"; do
-    there="$(rk_install_app_value "$root" "$name")"
+    there="${rksf_values[rksf_i]-}"
+    rksf_i=$((rksf_i + 1))
     [[ -n "${there//[[:space:]]/}" ]] || continue
     here="${!name-}"
     read -r -a here_words <<<"$here"
@@ -89,6 +105,30 @@ rk_settings_from_installer() {
       return 2
     fi
   done
+}
+
+# The names an assembled installer's install.app.sh shares with the app's
+# scripts, which the app sets once, there: the app's names, where it runs,
+# what it installs and the identity its installer may pin by name. The pin
+# itself is not among them: RK_CERTIFICATE is read where signing reads it
+# (signing-env.sh), and RK_RELEASE_SHA1, which bin/assemble writes, never.
+rk_settings_shared_names() {
+  printf '%s\n' RK_TOOL RK_DISPLAY_NAME RK_REPO RK_ASSET RK_IDENTITY RK_MIN_MACOS RK_ARCHS \
+    RK_BINARIES RK_HELPERS RK_PRIVACY_GRANTS
+}
+
+# The shared names (rk_settings_shared_names) from the install.app.sh of the
+# app at ROOT, as rk_settings_from_installer takes them, read in one shell:
+# first thing in bin/package, bin/release and bin/signing-identity, and in
+# signing-env.sh for sign.sh and an app's own signing script. Once a run: again
+# for the same ROOT, it reads nothing. Returns 2, saying so as WHO, for a name
+# set to other words in the app's settings. Usage: rk_settings_shared WHO ROOT
+rk_settings_shared() {
+  [[ -z "$2" || "${rk_settings_shared_root-}" != "$2" ]] || return 0
+  local rkss_names=() rkss_name
+  while IFS= read -r rkss_name; do rkss_names+=("$rkss_name"); done < <(rk_settings_shared_names)
+  rk_settings_from_installer "$1" "$2" "${rkss_names[@]}" || return 2
+  rk_settings_shared_root="$2"
 }
 
 # The pin the installer of the app at ROOT holds: the SHA-1 of the certificate
