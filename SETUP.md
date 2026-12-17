@@ -128,7 +128,10 @@ repository is public, and it refuses employer- and deployment-specific details.
 committed tree, as written (no `-i`, `-o` or `VAR=value`), each records that
 it passed on that commit (ReleaseKit's README, "A gate's record"), and a
 release of that commit doesn't run it again. `make app-check`'s record covers
-`make app-sweep`, the gate `bin/package` runs beside the build.
+`make app-sweep`, the gate `bin/package` runs beside the build. A gate run
+with one of `RK_GATE_VARIABLES` (the Makefile) set in its environment, each of
+which has it check less, records nothing, and `bin/release` and `bin/package`
+refuse to run one then.
 
 ## Branches
 
@@ -196,7 +199,9 @@ prints.
 
 `bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
 tag in `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
-Galaxy's choices, `bin/lib/app.sh` its names, and each script its hooks.
+Galaxy's choices, `install.app.sh` the names the installer shares with them,
+`bin/lib/app.sh` the rest, and each script its hooks: `bin/package`'s
+`rk_after_build` runs the optimized smoke checks once every build has ended.
 `bin/release` refuses without the notes file. It runs its gates,
 `RK_RELEASE_GATES` (`make check` and `make app-check`, side by side), but for
 any whose record says it passed on this very commit, then packages,
