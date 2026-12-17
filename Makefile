@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean
+.PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
 
 # ReleaseKit's test marker, for every target: an install a test reaches goes
 # only into a sandboxed HOME, or is refused. tools/build.mk sets it too, for a
@@ -238,7 +238,13 @@ signing-test:
 include vendor/ReleaseKit/releasekit.mk
 RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
   --expect .claude/galaxy/installed-manifest.json --version-cmd .local/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
-RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
+RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/forwarder/galaxy
+
+# Its own build and compile cache, so forwarder-test runs beside galaxy-check
+# without racing it on tools/galaxy/build/galaxy or the shared cache.
+forwarder-test: forwarder-galaxy
+forwarder-galaxy:
+	$(MAKE) -C tools/galaxy dev BUILDDIR=build/forwarder CRYSTAL_CACHE_DIR=$(CURDIR)/tools/galaxy/build/forwarder-cache
 # Set outside, each has a gate check less than it says: the audit's denylist and
 # its waiver, one slice of a tool's specs, a tool's build folder.
 RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
@@ -251,14 +257,14 @@ scripts-check: $(SCRIPT_TESTS)
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 
 # The pre-commit gate: the audit, then the scripts' tests and every tool's own
-# lint + build + specs, all side by side, each one's output whole in its own log
-# (scripts/checks, through ReleaseKit's runner), then ReleaseKit's forwarder
-# test on the galaxy they built. make 3.81, the one macOS ships, can't keep -j's output
-# apart by target, which is why the runner runs them rather than -j.
+# lint + build + specs, and ReleaseKit's forwarder test on a galaxy of its own,
+# all side by side, each one's output whole in its own log (scripts/checks,
+# through ReleaseKit's runner). make 3.81, the one macOS ships, can't keep -j's
+# output apart by target, which is why the runner runs them rather than -j.
 #
 # Deliberately not wired into `all`, which is a build target. A release gate:
 # run on a clean commit, its last line records it for that commit's release.
 check: audit
-	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(SCRIPT_TESTS) $(TOOLS)
-	@$(MAKE) --no-print-directory forwarder-test
+	$(MAKE) -C tools/galaxy deps
+	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(SCRIPT_TESTS) $(TOOLS) forwarder-test
 	@$(RK_GATE_PASSED)
