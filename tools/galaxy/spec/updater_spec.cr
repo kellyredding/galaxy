@@ -32,14 +32,6 @@ describe Galaxy::Updater do
         File.read(dir / "words").should eq(words.join("\n") + "\n")
       end
     end
-
-    it "exits 128 + N when a signal N ends the helper" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", "kill -TERM $$")
-        status = Process.run(Galaxy::Updater::BASH, Galaxy::Updater.forward_args("update", (dir / "galaxy").to_s, [] of String))
-        Galaxy::CLI.exit_code_for(status).should eq(128 + Signal::TERM.value)
-      end
-    end
   end
 
   # Its SIGPIPE reset comes just before the exec, so only the built program

@@ -12,12 +12,13 @@ module Galaxy
       error : IO = STDERR,
       own_findings : -> Array(Finding) = -> { [backup_finding_for_config] },
     ) : Int32
-      install_ok = Updater.doctor(program, output, error).zero?
+      status = Updater.doctor(program, output, error)
 
       findings = own_findings.call
       output.puts
       findings.each { |f| output.puts "#{f.ok ? "ok " : "off"}  #{f.text}" }
-      install_ok && findings.all?(&.ok) ? 0 : 1
+      return status unless status.zero?
+      findings.all?(&.ok) ? 0 : 1
     end
 
     STALE_BACKUP_DAYS = 2

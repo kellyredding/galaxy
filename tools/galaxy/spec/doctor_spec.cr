@@ -23,6 +23,17 @@ describe Galaxy::Doctor do
       end
     end
 
+    it "exits with the helper's status when it isn't 0, its own checks run, off or not" do
+      [fine, stale].each do |findings|
+        with_helper_dir do |dir|
+          write_script(dir / "releasekit-update", "exit 3")
+          output = IO::Memory.new
+          Galaxy::Doctor.run((dir / "galaxy").to_s, output, IO::Memory.new, findings).should eq(3)
+          output.to_s.should contain(findings.call.first.text)
+        end
+      end
+    end
+
     it "fails when one of its own checks is off" do
       with_helper_dir do |dir|
         write_script(dir / "releasekit-update", "exit 0")

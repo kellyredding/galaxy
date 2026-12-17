@@ -33,16 +33,22 @@ module Galaxy
       1
     end
 
+    # Waited out while the doctor's bash runs: trapped, never ignored, so bash
+    # and the helper start with each one's default.
+    STOP = [Signal::INT, Signal::QUIT, Signal::HUP, Signal::TERM]
+
     # Runs the kit's doctor as a child, SIGPIPE at its default as for the
     # update, and returns its status, 128 + N after a signal N.
     def doctor(program : String = self.program, output : IO = STDOUT, error : IO = STDERR, bash : String = BASH) : Int32
       Signal::PIPE.reset
+      STOP.each { |signal| signal.trap { } }
       CLI.exit_code_for(Process.run(bash, forward_args("doctor", program, [] of String),
         input: :inherit, output: output, error: error))
     rescue IO::Error # File::Error is one
       error.puts NO_BASH
       1
     ensure
+      STOP.each(&.reset)
       Signal::PIPE.ignore
     end
   end
