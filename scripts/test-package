@@ -6,8 +6,9 @@
 # commands first on PATH; codesign is the real one, signing ad hoc. Checks that
 # the sweep runs beside the build, the project is generated once, every build
 # runs side by side and is reported with its time, the smoke checks run only
-# once every build has ended, a failed sweep, tool build, smoke check or app
-# build stops the run,
+# once every build, ReleaseKit's helper's included, and the sweep have ended, a
+# failed sweep, tool build, helper build, smoke check or app build stops the
+# run,
 # naming it, before anything is staged or signed, each tool's version comes
 # from its shard, and a signing
 # with the release identity tells A+'s key source what is signed, its refusal
@@ -171,8 +172,10 @@ done
 bin="$scratch/out/Products/Release"
 if $show; then echo "$bin"; exit 0; fi
 echo "swift build --triple $triple" >>"$TP_DIR/calls"
+case " ${TP_FAIL:-} " in *" swift "*) echo "swift: the stand-in fails on purpose"; exit 1 ;; esac
 mkdir -p "$bin"
 printf 'int main(void) { return 0; }\n' | xcrun clang -target "$triple" -x c -o "$bin/releasekit-update" -
+echo "ended swift build --triple $triple" >>"$TP_DIR/calls"
 EOF
 chmod +x "$tmp/bin/swift"
 tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"; exec /usr/bin/codesign "$@"'
@@ -272,6 +275,10 @@ tp_check "runs the smoke checks built as the app ships" tp_called smoke-release
 tp_check "runs all $builds builds side by side" test ! -e "$tmp/d/alone"
 tp_check "runs the smoke checks only once every build has ended" \
   test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended build-')"
+tp_check "runs the smoke checks only once ReleaseKit's helper is built" \
+  test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended swift build')"
+tp_check "runs the smoke checks only once the sweep has ended" \
+  test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended sweep$')"
 tp_check "reports every build passed, with its time" tp_all_passed
 tp_check "stages and signs only after every build" \
   test "$(tp_line first '^shards')" -gt "$(tp_line last '^(build-|smoke-release)')"
@@ -284,17 +291,27 @@ tp_check "records each other tool's version from its shard" \
   eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"galaxy-files\": \"1.0.0\""'
 tp_commit="$(git -C "$r" rev-parse --short=12 HEAD)"
 
-for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the app build:build-app"; do
+for tp_case in "a tool build:build-ledger" "the smoke check:smoke-release" "the app build:build-app" \
+  "ReleaseKit's helper build:swift"; do
   label="${tp_case%%:*}"
   step="${tp_case#*:}"
   tp_package TP_FAIL="$step"
   tp_check "stops when $label fails" test "$status" != 0
-  tp_check "stops when $label fails: names it" tp_says ": $step. Logs: "
-  tp_check "stops when $label fails: reports it failed, with its time" tp_reported "$step" FAILED
   tp_check "stops when $label fails: shows its log" tp_says "$step: the stand-in fails on purpose"
   tp_check "stops when $label fails: before staging or signing" tp_stopped_before_staging
-  [ "$step" = smoke-release ] \
-    || tp_check "stops when $label fails: runs no smoke checks" tp_not_called smoke-release
+  if [ "$step" = swift ]; then
+    tp_check "stops when $label fails: names it" tp_says "releasekit-update failed; nothing was packaged or signed."
+    tp_check "stops when $label fails: reports it failed, with its time" tp_reported releasekit-update FAILED
+  else
+    tp_check "stops when $label fails: names it" tp_says ": $step. Logs: "
+    tp_check "stops when $label fails: reports it failed, with its time" tp_reported "$step" FAILED
+  fi
+  if [ "$step" = smoke-release ]; then
+    tp_check "stops when $label fails: says the step after the build failed" \
+      tp_says "the app's own step after the build failed; nothing was packaged or signed."
+  else
+    tp_check "stops when $label fails: runs no smoke checks" tp_not_called smoke-release
+  fi
 done
 
 tp_package TP_FAIL="build-diff build-app"
@@ -311,6 +328,7 @@ tp_check "stops when the sweep fails" \
   eval 'test "$status" != 0 && tp_says "app-sweep failed; nothing was packaged or signed."'
 tp_check "stops when the sweep fails: shows its log" tp_says "sweep: the stand-in fails on purpose"
 tp_check "stops when the sweep fails: before staging or signing" tp_stopped_before_staging
+tp_check "stops when the sweep fails: runs no smoke checks" tp_not_called smoke-release
 
 # With the release identity: A+'s key source is told the version and commit it
 # signs, and its refusal's status passes through bin/package unchanged.

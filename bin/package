@@ -23,8 +23,8 @@ RK_XCODE_COMPONENTS="MetalToolchain"
 # shellcheck disable=SC2034 # read by ReleaseKit's package-core.sh
 RK_PACKAGE_GATES="app-sweep"
 
-# One build, or the smoke checks, run by ReleaseKit's runner. The kit
-# puts it back inside the build's job, where rk_build runs it.
+# One build, or the smoke checks, run by ReleaseKit's runner. The kit puts it
+# back inside the build's job, where rk_build runs it, and after its own run.
 # shellcheck disable=SC2329 # called by ReleaseKit's side-by-side.sh
 rk_job() {
   case "$1" in
@@ -34,8 +34,8 @@ rk_job() {
   esac
 }
 
-# Builds side by side, then runs the smoke checks, and prints each artifact's
-# path: every tool's binary and Galaxy.app.
+# Builds side by side and prints each artifact's path: every tool's binary and
+# Galaxy.app.
 rk_build() {
   local builds=() b t stage="$RK_LOG_DIR/stage" problem
 
@@ -55,16 +55,6 @@ rk_build() {
   rk_say "Building ${#GX_TOOLS[@]} tools and Galaxy.app (Release) side by side"
   rk_side_by_side "$RK_LOG_DIR" "${builds[@]}" >&3
 
-  # Debug-built smoke checks can pass code the optimizer then breaks, so every
-  # package runs them as the app ships. Their stall checks time a spinning
-  # thread's CPU against the clock, so they need a free core: they run once the
-  # builds have ended, never beside them. Through the same runner, called bare,
-  # for its report and, on a failure, its log's FAIL lines.
-  rk_say "Running the smoke checks (Release) on their own"
-  rk_side_by_side "$RK_LOG_DIR" smoke-release >&3
-  # The canary only warns while this Swift is affected, so its lines show on a pass.
-  sed -n '/^canary:/,$p' "$RK_LOG_DIR/smoke-release.log" | sed 's/^/  /' >&3
-
   local app_product="GalaxyApp/build/Build/Products/Release/Galaxy.app"
   [[ -d "$app_product" ]] || rk_die "the app build produced nothing at $app_product"
 
@@ -80,6 +70,16 @@ rk_build() {
 
   for t in "${GX_TOOLS[@]}"; do echo "$stage/bin/$(gx_tool_binary "$t")"; done
   echo "$stage/Galaxy.app"
+}
+
+# The smoke checks as the app ships (Debug can pass what the optimizer breaks),
+# alone for their stall checks' sake, once every job, the helper's too, ends.
+# shellcheck disable=SC2329 # called by ReleaseKit's package-core.sh
+rk_after_build() {
+  rk_say "Running the smoke checks (Release) on their own"
+  rk_side_by_side "$RK_LOG_DIR" smoke-release >&3
+  # The canary only warns while this Swift is affected, so its lines show on a pass.
+  sed -n '/^canary:/,$p' "$RK_LOG_DIR/smoke-release.log" | sed 's/^/  /' >&3
 }
 
 # Each other binary's version, for the manifest's binary_versions.
