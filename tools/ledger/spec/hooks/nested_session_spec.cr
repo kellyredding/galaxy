@@ -188,6 +188,80 @@ describe GalaxyLedger::Hooks::NestedSession do
         .should be_nil
     end
   end
+
+  describe ".process_table_info" do
+    it "reads each of this process's ancestors as ps does" do
+      nested = GalaxyLedger::Hooks::NestedSession
+      pid = Process.pid.to_i64
+      nested.process_table_info(pid).should_not be_nil
+
+      GalaxyLedger::Hooks::NestedSession::MAX_DEPTH.times do
+        break if pid <= 1
+        expected = nested.ps_info(pid)
+        expected.should_not be_nil
+        # Nil on a level only ps can read, such as a root-owned login.
+        if found = nested.process_table_info(pid)
+          found.should eq(expected)
+        end
+        pid = expected.not_nil!.ppid
+      end
+      pid.should be <= 1
+    end
+
+    it "reads a process's title, the worker host's among them, as ps does" do
+      nested = GalaxyLedger::Hooks::NestedSession
+      ["claude bg-pty-host", "/opt/claude/claude bg-pty-host", " claude "].each do |title|
+        with_titled_process(title) do |pid|
+          found = nested.process_table_info(pid)
+          found.should_not be_nil
+          found.should eq(nested.ps_info(pid))
+        end
+      end
+    end
+
+    it "leaves to ps a name ps prints escaped" do
+      nested = GalaxyLedger::Hooks::NestedSession
+      with_titled_process("claude\tbg") do |pid|
+        nested.process_table_info(pid).should be_nil
+        nested.process_info(pid).should eq(nested.ps_info(pid))
+      end
+    end
+
+    it "leaves to ps a process of another user's" do
+      # launchd runs as root, whose arguments only the setuid ps may read.
+      nested = GalaxyLedger::Hooks::NestedSession
+      nested.process_table_info(1_i64).should be_nil
+      nested.process_info(1_i64).should eq(nested.ps_info(1_i64))
+    end
+
+    it "answers nil for a pid that does not exist" do
+      GalaxyLedger::Hooks::NestedSession.process_table_info(999_999_999_i64)
+        .should be_nil
+    end
+  end
+end
+
+# A /bin/sleep whose argv[0] is the title, as `exec -a` sets it, the way a
+# process retitles itself; yielded once ps shows it under that title.
+private def with_titled_process(title : String, &)
+  process = Process.new("/bin/bash",
+    args: ["-c", "exec -a #{Process.quote(title)} /bin/sleep 30"],
+    output: Process::Redirect::Close,
+    error: Process::Redirect::Close)
+  pid = process.pid.to_i64
+
+  40.times do
+    comm = GalaxyLedger::Hooks::NestedSession.ps_info(pid).try(&.comm)
+    break if comm.try(&.includes?("claude"))
+    sleep 25.milliseconds
+  end
+
+  begin
+    yield pid
+  ensure
+    process.signal(Signal::KILL) rescue nil
+    process.wait rescue nil
+  end
 end
 
 # A real outer `claude` running a hook inside a real inner one: /bin/bash
