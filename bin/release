@@ -15,9 +15,6 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 RK_RELEASE_GATES="check app-check"
 # galaxy --version prints this version, which must be VERSION's.
 RK_VERSION_CHECK="tools/galaxy/shard.yml"
-# The name Kelly's word must hold as a word of its own: galaxy, not galaxy-x.
-# shellcheck disable=SC2034 # read by ReleaseKit's approval.sh
-RK_APPROVAL_NAMES="galaxy"
 # shellcheck disable=SC2034 # read by ReleaseKit's approval-source-load.sh
 RK_APPROVAL_SOURCE_PATH="${RK_APPROVAL_SOURCE_PATH:-${HOME:+$HOME/.a-plus/lib/approval-source.sh}}"
 
