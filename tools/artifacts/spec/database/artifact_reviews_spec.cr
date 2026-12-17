@@ -250,12 +250,19 @@ describe GalaxyArtifacts::Database do
       GalaxyArtifacts::Database.save_review(artifact_id)
 
       r1 = GalaxyArtifacts::Database.mark_review_reviewed(artifact_id, 1)
-      first_reviewed_at = r1.not_nil!.reviewed_at
+      first_reviewed_at = r1.not_nil!.reviewed_at.not_nil!
 
-      sleep(1.1.seconds)
+      # Set back a second, as waiting one out would: the column holds seconds.
+      backdated = GalaxyArtifacts::Database.open do |db|
+        db.exec("UPDATE artifact_reviews SET reviewed_at = datetime(reviewed_at, '-1 second') " \
+                "WHERE artifact_id = ? AND number = 1", artifact_id)
+        db.scalar("SELECT reviewed_at FROM artifact_reviews WHERE artifact_id = ? AND number = 1",
+          artifact_id).as(String)
+      end
 
       r2 = GalaxyArtifacts::Database.mark_review_reviewed(artifact_id, 1)
-      r2.not_nil!.reviewed_at.should_not eq(first_reviewed_at)
+      r2.not_nil!.reviewed_at.should_not eq(backdated)
+      r2.not_nil!.reviewed_at.not_nil!.should be >= first_reviewed_at
     end
 
     it "returns nil for nonexistent review" do

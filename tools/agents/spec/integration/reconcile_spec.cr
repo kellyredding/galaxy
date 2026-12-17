@@ -20,6 +20,16 @@ private def put_waiting(agent_id : String, lsid : Int64)
   ], stdin: "CI is still running")
 end
 
+# Sets an agent's pause and its transcript's last write back two seconds, as
+# waiting that out would: reconcile reads both, in whole seconds, against now.
+private def age_waiting(agent_id : String, lsid : Int64)
+  GalaxyAgents::Database.open do |db|
+    db.exec("UPDATE agents SET completed_at = datetime(completed_at, '-2 seconds') " \
+            "WHERE agent_id = ? AND ledger_session_id = ?", agent_id, lsid)
+  end
+  File.touch(agent_transcript(agent_id), Time.utc - 2.seconds)
+end
+
 private def reconcile_live(grace : String) : JSON::Any
   JSON.parse(run_binary(
     ["reconcile"],
@@ -423,9 +433,9 @@ describe "CLI reconcile command", tags: "integration" do
         put_waiting("wf1", 30_i64)
         build_ledger_db([{30_i64, owner}])
         write_parent_transcript([notification_record("ci")])
+        age_waiting("wf1", 30_i64)
         flush_wal
         paused_at = show_agent("wf1", "30")["completed_at"].as_s
-        sleep 1.1.seconds
 
         parsed = reconcile_live(grace: "0")
         parsed["finished"].as_a.map(&.["agent_id"].as_s).should eq(["wf1"])
@@ -433,7 +443,7 @@ describe "CLI reconcile command", tags: "integration" do
 
         detail = show_agent("wf1", "30")
         detail["status"].as_s.should eq("stopped")
-        # Timed from the pause, not from the sweep a second later.
+        # Timed from the pause, not from the sweep seconds later.
         detail["completed_at"].as_s.should eq(paused_at)
       end
     end
@@ -497,8 +507,8 @@ describe "CLI reconcile command", tags: "integration" do
         put_waiting("wf7", 36_i64)
         build_ledger_db([{36_i64, owner}])
         write_parent_transcript([notification_record("ci")])
+        age_waiting("wf7", 36_i64)
         flush_wal
-        sleep 1.1.seconds
 
         parsed = reconcile_live(grace: "0")
         parsed["waiting"].as_h.has_key?("36").should be_false
@@ -523,8 +533,8 @@ describe "CLI reconcile command", tags: "integration" do
       with_live_process do |owner|
         put_waiting("wf5", 34_i64)
         build_ledger_db([{34_i64, owner}])
+        age_waiting("wf5", 34_i64)
         flush_wal
-        sleep 1.1.seconds
 
         parsed = JSON.parse(run_binary(
           ["reconcile"],

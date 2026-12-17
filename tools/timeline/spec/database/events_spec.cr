@@ -641,15 +641,17 @@ describe GalaxyTimeline::Database do
       )
       event_before = GalaxyTimeline::Database.get_event(id)
 
-      # Small delay to ensure timestamp differs
-      sleep 1.1.seconds
+      # Set back a second, as waiting one out would: the column holds seconds.
+      backdated = GalaxyTimeline::Database.open do |db|
+        db.exec("UPDATE events SET updated_at = datetime(updated_at, '-1 second') WHERE id = ?", id)
+        db.scalar("SELECT updated_at FROM events WHERE id = ?", id).as(String)
+      end
 
       GalaxyTimeline::Database.update_event(id, %({"updated":true}))
       event_after = GalaxyTimeline::Database.get_event(id)
 
-      event_after.not_nil!.updated_at.should_not eq(
-        event_before.not_nil!.updated_at,
-      )
+      event_after.not_nil!.updated_at.should_not eq(backdated)
+      event_after.not_nil!.updated_at.should be >= event_before.not_nil!.updated_at
     end
 
     it "returns false for nonexistent ID" do

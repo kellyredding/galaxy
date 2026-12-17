@@ -288,10 +288,17 @@ describe GalaxyArtifacts::Database do
       )
       original_updated_at = created.not_nil!.updated_at
 
-      sleep(1.1.seconds)
+      # Set back a second, as waiting one out would: the column holds seconds.
+      backdated = GalaxyArtifacts::Database.open do |db|
+        db.exec("UPDATE artifact_annotations SET updated_at = datetime(updated_at, '-1 second') " \
+                "WHERE artifact_id = ? AND number = 1", artifact_id)
+        db.scalar("SELECT updated_at FROM artifact_annotations WHERE artifact_id = ? AND number = 1",
+          artifact_id).as(String)
+      end
 
       updated = GalaxyArtifacts::Database.update_annotation(artifact_id, 1, "Changed")
-      updated.not_nil!.updated_at.should_not eq(original_updated_at)
+      updated.not_nil!.updated_at.should_not eq(backdated)
+      updated.not_nil!.updated_at.should be >= original_updated_at
     end
 
     it "does not change anchor_data or content_hash" do

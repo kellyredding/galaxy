@@ -103,6 +103,15 @@ private def wait_for_log_line(
   end
 end
 
+# Starts `marker` and waits for its record: one spawned before it has then
+# landed too, all but surely, so a record that never came is seen not to.
+private def wait_past_detached(log_path : Path, marker : String) : Nil
+  run_binary(["start", "--ledger-session-id", "1", "--agent-id", marker, "--agent-type", "Explore"])
+  wait_for_log_line(log_path) do |line|
+    line.includes?("agent:started") && line.includes?("agent--#{marker}")
+  end.should_not be_nil
+end
+
 # Count stub invocations for one agent and event type.
 # Totals rather than a before/after window: the ordering of
 # detached publishes is not guaranteed, so a positional
@@ -342,9 +351,7 @@ describe "CLI agent commands", tags: "integration" do
         "was already running",
       )
 
-      # Timeline publish is fire-and-forget; give it a
-      # moment to actually NOT happen.
-      sleep 200.milliseconds
+      wait_past_detached(log_path, "marker-sd1")
       post_start = read_timeline_log(log_path)
       start_calls = post_start.skip(pre_start)
 
@@ -358,7 +365,6 @@ describe "CLI agent commands", tags: "integration" do
     it "still publishes timeline event on a fresh start" do
       log_path = build_timeline_logging_stub
 
-      sleep 100.milliseconds
       pre_start = read_timeline_log(log_path).size
 
       run_binary([
@@ -1003,9 +1009,11 @@ describe "CLI agent commands", tags: "integration" do
         "--agent-id", "sa2",
       ])
 
-      # Snapshot the log just before the stop call so we
-      # can isolate which timeline records came from stop.
-      sleep 100.milliseconds
+      # Snapshot the log just before the stop call, once the abandon's own
+      # record has landed, so we can isolate which records came from stop.
+      wait_for_log_line(log_path) do |line|
+        line.includes?("agent:abandoned") && line.includes?("agent--sa2")
+      end.should_not be_nil
       pre_stop = read_timeline_log(log_path).size
 
       run_binary(
@@ -1018,9 +1026,7 @@ describe "CLI agent commands", tags: "integration" do
         stdin: "Late finish",
       )
 
-      # Timeline publish is fire-and-forget; give it a
-      # moment to actually NOT happen.
-      sleep 200.milliseconds
+      wait_past_detached(log_path, "marker-sa2")
       post_stop = read_timeline_log(log_path)
       stop_calls = post_stop.skip(pre_stop)
 
@@ -1042,7 +1048,6 @@ describe "CLI agent commands", tags: "integration" do
         "--agent-type", "Explore",
       ])
 
-      sleep 100.milliseconds
       pre_stop = read_timeline_log(log_path).size
 
       run_binary(

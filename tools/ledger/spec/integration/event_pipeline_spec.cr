@@ -45,9 +45,20 @@ private def read_timeline_log(
   File.read_lines(log_path).reject(&.empty?)
 end
 
-# Start a socket server and collect any events received
-# within the timeout window. Returns the collected event
-# strings. The block should run the hook under test.
+# The hook's galaxy-timeline runs detached, so its line lands after the hook
+# exits: waits for one holding `event`, up to a guard against a hang.
+private def await_timeline(log_path : Path, event : String, guard = 5.seconds) : Array(String)
+  deadline = Time.monotonic + guard
+  loop do
+    lines = read_timeline_log(log_path)
+    return lines if lines.any?(&.includes?(event)) || Time.monotonic > deadline
+    sleep 10.milliseconds
+  end
+end
+
+# Start a socket server and collect the events the block's hook sends. A
+# publish waits for this server to read its line and close, so every event
+# is here once the hook exits.
 private def capture_socket_events(
   socket_path : Path,
   &
@@ -73,9 +84,6 @@ private def capture_socket_events(
 
   yield
 
-  # Give any fire-and-forget publishes time to arrive
-  sleep 300.milliseconds
-
   server.close rescue nil
   File.delete(socket_path.to_s) if File.exists?(socket_path.to_s)
   events
@@ -93,10 +101,7 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       result = run_binary(["on-startup"], stdin: hook_input)
       result[:status].should eq(0)
 
-      # Give fire-and-forget Process.new time to execute
-      sleep 200.milliseconds
-
-      lines = read_timeline_log(log_path)
+      lines = await_timeline(log_path, "session:started")
       matching = lines.select(&.includes?("session:started"))
       matching.size.should be >= 1
       matching.first.should contain("--event-type")
@@ -113,7 +118,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-startup"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       direct_startup = events.select do |e|
@@ -138,7 +142,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-startup"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       ready_events = events.compact_map do |e|
@@ -172,9 +175,7 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       result = run_binary(["on-resume"], stdin: hook_input)
       result[:status].should eq(0)
 
-      sleep 200.milliseconds
-
-      lines = read_timeline_log(log_path)
+      lines = await_timeline(log_path, "session:resumed")
       matching = lines.select(&.includes?("session:resumed"))
       matching.size.should be >= 1
       matching.first.should contain("--event-type")
@@ -194,7 +195,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-resume"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       direct_resume = events.select do |e|
@@ -222,7 +222,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-resume"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       ready_events = events.compact_map do |e|
@@ -253,7 +252,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-resume"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       ready_events = events.select do |e|
@@ -289,9 +287,7 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       result = run_binary(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
-      sleep 200.milliseconds
-
-      lines = read_timeline_log(log_path)
+      lines = await_timeline(log_path, "context:cleared")
       matching = lines.select(&.includes?("context:cleared"))
       matching.size.should be >= 1
       matching.first.should contain("--event-type")
@@ -314,7 +310,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-clear"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       direct_clear = events.select do |e|
@@ -350,9 +345,7 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       result = run_binary(["on-compact"], stdin: hook_input)
       result[:status].should eq(0)
 
-      sleep 200.milliseconds
-
-      lines = read_timeline_log(log_path)
+      lines = await_timeline(log_path, "context:compacted")
       matching = lines.select(&.includes?("context:compacted"))
       matching.size.should be >= 1
       matching.first.should contain("--event-type")
@@ -375,7 +368,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       events = capture_socket_events(socket_path) do
         result = run_binary(["on-compact"], stdin: hook_input)
         result[:status].should eq(0)
-        sleep 200.milliseconds
       end
 
       direct_compact = events.select do |e|
