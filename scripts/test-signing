@@ -73,11 +73,11 @@ case "$outcome" in
   timeout) echo "[ERROR] could not read secret: error initializing client: authorization timeout" >&2; exit 1 ;;
   signedout) echo "[ERROR] You are not currently signed in. Please run \`op signin --help\`" >&2; exit 1 ;;
 esac'
-# a-plus: records each call; signing route answers mac when TSG_ROUTE is mac
+# a-plus: records each call; signing source answers mac when TSG_ROUTE is mac
 # (the default) and phone otherwise.
 tsg_command "$tmp/aplus/a-plus" '
 echo "a-plus $*" >>"$TSG_DIR/calls"
-[ "$1 $2" = "signing route" ] || exit 0
+[ "$1 $2" = "signing source" ] || exit 0
 case "${TSG_ROUTE:-mac}" in mac) echo mac ;; *) echo phone ;; esac'
 # security: keychains are files in the temp folder, and the search list one
 # path a line in TSG_DIR/list, starting with the sandbox's real login keychain.
@@ -130,7 +130,7 @@ declare -F rk_signing_at_machine >/dev/null || return 0
 RK_KEY_SOURCE_NAME="A+"
 RK_KEY_SOURCE_COMMAND=a-plus
 tsk_way() {
-  if [[ "$(a-plus signing route "$1" 2>/dev/null)" == phone ]]; then echo phone; else echo mac; fi
+  if [[ "$(a-plus signing source "$1" 2>/dev/null)" == phone ]]; then echo phone; else echo mac; fi
 }
 rk_key_source_possible() { [[ "$(tsk_way "$1")" == phone ]]; }
 rk_key_source_way() {
@@ -296,7 +296,7 @@ tsg_check "A+'s key source installed: names its way" tsg_says "$TSG_WAY_LINE thi
 
 TSG_LIB=installed TSG_APLUS=home TSG_ENV=TSG_ROUTE=phone tsg_sign "ok"
 tsg_check "a-plus only in ~/.local/bin: the key source finds it and takes the phone's way" \
-  eval 'test "$status" = 0 && tsg_calls "^a-plus signing route galaxy-mac-release$" 2 && tsg_never "^op " && tsg_signed_with "$TSG_PIN"'
+  eval 'test "$status" = 0 && tsg_calls "^a-plus signing source galaxy-mac-release$" 2 && tsg_never "^op " && tsg_signed_with "$TSG_PIN"'
 tsg_check "a-plus only in ~/.local/bin: names its way" tsg_says "$TSG_WAY_LINE the phone"
 tsg_check "a-plus only in ~/.local/bin: reports signed, once" \
   eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
