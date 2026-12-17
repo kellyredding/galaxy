@@ -243,8 +243,8 @@ RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
 # its waiver, one slice of a tool's specs, a tool's build folder.
 RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
 
-# The tests of the repository's own scripts. scripts/land runs these whenever a
-# landing touches anything outside one tool or the app.
+# The tests of the repository's own scripts, in make check, which scripts/land
+# runs whenever a landing touches anything outside one tool or the app.
 scripts-check: hooks-test releasekit-check package-test release-test signing-test
 
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy
