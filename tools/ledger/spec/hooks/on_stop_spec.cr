@@ -498,7 +498,7 @@ describe "OnStop last_stop_cwd stamping" do
     hook_input = {
       "session_id"       => test_session_id,
       "transcript_path"  => transcript_file.path,
-      "cwd"              => "/home/user/projects/galaxy-poc",
+      "cwd"              => "/work/user/projects/galaxy-poc",
       "stop_hook_active" => false,
     }.to_json
 
@@ -508,7 +508,7 @@ describe "OnStop last_stop_cwd stamping" do
     session = GalaxyLedger::Database.get_session(test_session_id).not_nil!
     ctx = JSON.parse(session.context)
     ctx["last_stop_cwd"]?.should_not be_nil
-    ctx["last_stop_cwd"].as_s.should eq("/home/user/projects/galaxy-poc")
+    ctx["last_stop_cwd"].as_s.should eq("/work/user/projects/galaxy-poc")
 
     File.delete(transcript_file.path)
   end

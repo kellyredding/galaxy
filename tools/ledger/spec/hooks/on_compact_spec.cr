@@ -76,7 +76,7 @@ describe "OnCompact systemMessage" do
 
   it "includes counts when data exists" do
     GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/home/user/agent-guidelines/ruby.md", :read, file_type: "guideline")
+      ledger_session_id, "/work/user/agent-guidelines/ruby.md", :read, file_type: "guideline")
 
     hook_input = {
       "session_id" => test_session_id,
@@ -118,7 +118,7 @@ describe "OnCompact additionalContext" do
   end
 
   it "includes the full handoff (same as on-clear)" do
-    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :edit)
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :edit)
 
     hook_input = {
       "session_id" => test_session_id,

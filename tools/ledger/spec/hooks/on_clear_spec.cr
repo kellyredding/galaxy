@@ -97,7 +97,7 @@ describe "OnClear systemMessage" do
   it "includes session file count" do
     # Add a session file
     GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/home/user/app.rb", :read
+      ledger_session_id, "/work/user/app.rb", :read
     )
 
     hook_input = {
@@ -128,11 +128,11 @@ describe "OnClear systemMessage" do
   it "combines counts and files in status line" do
     # Add a guideline file (counted from file_type)
     GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/home/user/guidelines/ruby.md", :read,
+      ledger_session_id, "/work/user/guidelines/ruby.md", :read,
       file_type: "guideline",
     )
 
-    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/app.rb", :edit)
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/app.rb", :edit)
 
     hook_input = {
       "session_id" => test_session_id,
@@ -239,11 +239,11 @@ describe "OnClear additionalContext" do
   it "includes guideline re-read directives with file paths" do
     # Guideline files are now tracked via file_type on session files
     GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/home/user/agent-guidelines/ruby-style.md", :read,
+      ledger_session_id, "/work/user/agent-guidelines/ruby-style.md", :read,
       file_type: "guideline",
     )
     GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/home/user/agent-guidelines/rspec-style.md", :read,
+      ledger_session_id, "/work/user/agent-guidelines/rspec-style.md", :read,
       file_type: "guideline",
     )
 
@@ -275,9 +275,9 @@ describe "OnClear additionalContext" do
   end
 
   it "includes session file manifest split by operation" do
-    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :edit)
-    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :read)
-    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/README.md", :read)
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :edit)
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :read)
+    GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/README.md", :read)
 
     hook_input = {
       "session_id" => test_session_id,

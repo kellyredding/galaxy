@@ -25,14 +25,14 @@ end
 
 private def guideline(session : Int64, name : String)
   GalaxyLedger::Database.upsert_session_file(
-    session, "/home/user/agent-guidelines/#{name}.md", :read, file_type: "guideline")
+    session, "/work/user/agent-guidelines/#{name}.md", :read, file_type: "guideline")
 end
 
 describe GalaxyLedger::Hooks::HandoffText do
   it "puts Required Reading, then the conversation command, ahead of everything else" do
     session = handoff_session
     guideline(session, "style")
-    GalaxyLedger::Database.upsert_session_file(session, "/home/user/app.cr", :edit)
+    GalaxyLedger::Database.upsert_session_file(session, "/work/user/app.cr", :edit)
 
     text = handoff(session, artifacts(2))
 
@@ -47,7 +47,7 @@ describe GalaxyLedger::Hooks::HandoffText do
 
   it "offers artifact capture and lists artifacts when not driven" do
     session = handoff_session
-    GalaxyLedger::Database.upsert_session_file(session, "/home/user/app.cr", :edit)
+    GalaxyLedger::Database.upsert_session_file(session, "/work/user/app.cr", :edit)
 
     text = handoff(session, artifacts(2))
 
@@ -59,7 +59,7 @@ describe GalaxyLedger::Hooks::HandoffText do
   it "leaves out artifacts and artifact capture when driven, keeping the rest" do
     session = handoff_session
     guideline(session, "style")
-    GalaxyLedger::Database.upsert_session_file(session, "/home/user/app.cr", :edit)
+    GalaxyLedger::Database.upsert_session_file(session, "/work/user/app.cr", :edit)
 
     text = handoff(session, artifacts(2), driven: true)
 
@@ -80,7 +80,7 @@ describe GalaxyLedger::Hooks::HandoffText do
 
   it "shows the newest of each list, its total, and how to see the rest" do
     session = handoff_session
-    25.times { |i| GalaxyLedger::Database.upsert_session_file(session, "/home/user/plans/#{i}.md", :read, file_type: "implementation_plan") }
+    25.times { |i| GalaxyLedger::Database.upsert_session_file(session, "/work/user/plans/#{i}.md", :read, file_type: "implementation_plan") }
 
     text = handoff(session, artifacts(25))
 
@@ -104,7 +104,7 @@ describe GalaxyLedger::Hooks::HandoffText do
     text = handoff(session, artifacts(1300, "A title that goes on " + "😀" * 200))
 
     text.to_utf16.size.should be <= 10_000
-    names.each { |name| text.includes?("- `/home/user/agent-guidelines/#{name}.md`\n").should be_true }
+    names.each { |name| text.includes?("- `/work/user/agent-guidelines/#{name}.md`\n").should be_true }
     text.should contain("galaxy-timeline conversation --pid 99")
     text.should contain("### Session Artifacts (1300 saved)")
     text.should contain("(300 edited or written, ")

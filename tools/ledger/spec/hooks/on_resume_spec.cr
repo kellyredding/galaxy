@@ -59,7 +59,7 @@ describe "OnResume systemMessage" do
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
     2.times do |i|
-      GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/resume-#{i}.cr", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_id, "/work/user/resume-#{i}.cr", :read)
     end
 
     hook_input = {"session_id" => test_session_id}.to_json
@@ -115,7 +115,7 @@ describe "OnResume additionalContext" do
   it "mentions no decisions or learnings" do
     test_session_id = "resume-ctx-notes-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
-    GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/work/user/app.cr", :read)
 
     result = run_binary(["on-resume"], stdin: {"session_id" => test_session_id}.to_json)
     result[:output].downcase.should_not contain("decision")
@@ -141,9 +141,9 @@ describe "OnResume additionalContext" do
     test_session_id = "resume-ctx-note-#{Random.rand(10000)}"
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
 
-    GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/work/user/app.cr", :read)
     GalaxyLedger::Database.upsert_session_file(
-      ledger_id, "/home/user/guidelines/ruby.md", :read,
+      ledger_id, "/work/user/guidelines/ruby.md", :read,
       file_type: "guideline",
     )
 
@@ -164,11 +164,11 @@ describe "OnResume additionalContext" do
 
     # Add guideline file (counted from file_type)
     GalaxyLedger::Database.upsert_session_file(
-      ledger_id, "/home/user/guidelines/ruby.md", :read,
+      ledger_id, "/work/user/guidelines/ruby.md", :read,
       file_type: "guideline",
     )
 
-    GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/app.cr", :read)
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/work/user/app.cr", :read)
 
     hook_input = {"session_id" => test_session_id}.to_json
 

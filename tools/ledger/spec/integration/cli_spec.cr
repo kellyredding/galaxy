@@ -291,9 +291,9 @@ describe "CLI Integration" do
       session_id = "list-files-test-#{Random.rand(100000)}"
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :edit)
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :read)
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/README.md", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :edit)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/README.md", :read)
 
       result = run_binary(["list-files", "--session", session_id])
       result[:status].should eq(0)
@@ -311,7 +311,7 @@ describe "CLI Integration" do
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
       GalaxyLedger::Database.upsert_session_file(
-        ledger_session_id, "/home/user/src/", :search,
+        ledger_session_id, "/work/user/src/", :search,
         search_pattern: "session_marker"
       )
 
@@ -345,7 +345,7 @@ describe "CLI Integration" do
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
       5.times do |i|
-        GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/file#{i}.rb", :read)
+        GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/file#{i}.rb", :read)
       end
 
       result = run_binary(["list-files", "--session", session_id, "--limit", "2"])
@@ -454,10 +454,10 @@ describe "CLI Integration" do
 
       metrics_json = {
         "session_id" => session_id,
-        "cwd"        => "/home/user/project/subdir",
+        "cwd"        => "/work/user/project/subdir",
         "git_branch" => "kr/feature-01",
         "workspace"  => {
-          "project_dir" => "/home/user/project",
+          "project_dir" => "/work/user/project",
         },
         "context" => {
           "percentage" => 30.0,
@@ -474,8 +474,8 @@ describe "CLI Integration" do
       session = GalaxyLedger::Database.get_session(session_id)
       session.should_not be_nil
       if s = session
-        s.cwd.should eq("/home/user/project/subdir")
-        s.project_dir.should eq("/home/user/project")
+        s.cwd.should eq("/work/user/project/subdir")
+        s.project_dir.should eq("/work/user/project")
         s.git_branch.should eq("kr/feature-01")
         s.context_percentage.should eq(30.0)
       end
@@ -608,9 +608,9 @@ describe "CLI Integration" do
       session_id = "json-files-#{Random.rand(100000)}"
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :edit)
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/src/app.cr", :read)
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/README.md", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :edit)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/README.md", :read)
 
       result = run_binary(["list-files", "--json", "--session", session_id])
       result[:status].should eq(0)
@@ -623,7 +623,7 @@ describe "CLI Integration" do
       app_file.should_not be_nil
       if af = app_file
         af["id"].as_i64.should be > 0
-        af["file_path"].as_s.should eq("/home/user/src/app.cr")
+        af["file_path"].as_s.should eq("/work/user/src/app.cr")
         af["is_read"].as_bool.should be_true
         af["is_edited"].as_bool.should be_true
         af["is_written"].as_bool.should be_false
@@ -648,7 +648,7 @@ describe "CLI Integration" do
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
       60.times do |i|
-        GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/file#{i}.rb", :read)
+        GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/file#{i}.rb", :read)
       end
 
       result = run_binary(["list-files", "--json", "--session", session_id])
@@ -663,7 +663,7 @@ describe "CLI Integration" do
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
       GalaxyLedger::Database.upsert_session_file(
-        ledger_session_id, "/home/user/src/", :search,
+        ledger_session_id, "/work/user/src/", :search,
         search_pattern: "session_marker"
       )
 
@@ -681,14 +681,14 @@ describe "CLI Integration" do
       session_id = "lsid-files-#{Random.rand(100000)}"
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
-      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/home/user/test.rb", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/test.rb", :read)
 
       result = run_binary(["list-files", "--json", "--ledger-session-id", ledger_session_id.to_s])
       result[:status].should eq(0)
 
       files = JSON.parse(result[:output])["files"].as_a
       files.size.should eq(1)
-      files[0]["file_path"].as_s.should eq("/home/user/test.rb")
+      files[0]["file_path"].as_s.should eq("/work/user/test.rb")
     end
   end
 end

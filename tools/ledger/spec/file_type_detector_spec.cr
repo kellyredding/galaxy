@@ -6,179 +6,179 @@ describe GalaxyLedger::FileTypeDetector do
     # Priority 1: Guidelines
     it "detects guideline files" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/agent-guidelines/ruby.md"
+        "/work/user/projects/agent-guidelines/ruby.md"
       ).should eq("guideline")
     end
 
     # Priority 1: Implementation plans
     it "detects implementation plan files" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/implementation-plans/2026-03-14_01_feature.md"
+        "/work/user/projects/implementation-plans/2026-03-14_01_feature.md"
       ).should eq("implementation_plan")
     end
 
     # Priority 2: Tests
     it "detects spec files" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/spec/models/user_spec.cr"
+        "/work/user/projects/myapp/spec/models/user_spec.cr"
       ).should eq("test")
     end
 
     it "detects test files" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/test/models/user_test.go"
+        "/work/user/projects/myapp/test/models/user_test.go"
       ).should eq("test")
     end
 
     it "detects __tests__ files" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/src/components/__tests__/Button.test.tsx"
+        "/work/user/projects/myapp/src/components/__tests__/Button.test.tsx"
       ).should eq("test")
     end
 
     it "detects fixtures" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/spec/fixtures/users.yml"
+        "/work/user/projects/myapp/spec/fixtures/users.yml"
       ).should eq("test")
     end
 
     it "detects features (Cucumber)" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/features/login.feature"
+        "/work/user/projects/myapp/features/login.feature"
       ).should eq("test")
     end
 
     # Priority 3: Scripts
     it "detects bin files" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/bin/setup"
+        "/work/user/projects/myapp/bin/setup"
       ).should eq("script")
     end
 
     it "detects scripts directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/scripts/deploy.sh"
+        "/work/user/projects/myapp/scripts/deploy.sh"
       ).should eq("script")
     end
 
     it "detects script directory (Rails convention)" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/script/server"
+        "/work/user/projects/myapp/script/server"
       ).should eq("script")
     end
 
     # Priority 4: Docs
     it "detects docs directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/docs/architecture.md"
+        "/work/user/projects/myapp/docs/architecture.md"
       ).should eq("doc")
     end
 
     it "detects doc directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/doc/api.md"
+        "/work/user/projects/myapp/doc/api.md"
       ).should eq("doc")
     end
 
     it "detects markdown files anywhere as doc" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/README.md"
+        "/work/user/projects/myapp/README.md"
       ).should eq("doc")
     end
 
     # .md in agent-guidelines is guideline, not doc (priority 1 beats priority 4)
     it "prioritizes guideline over doc for .md" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/agent-guidelines/ruby.md"
+        "/work/user/projects/agent-guidelines/ruby.md"
       ).should eq("guideline")
     end
 
     # .md in implementation-plans is implementation_plan, not doc
     it "prioritizes implementation_plan over doc for .md" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/implementation-plans/feature.md"
+        "/work/user/projects/implementation-plans/feature.md"
       ).should eq("implementation_plan")
     end
 
     # Priority 5a: Known config filenames
     it "detects known config filenames" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/Gemfile"
+        "/work/user/projects/myapp/Gemfile"
       ).should eq("config")
     end
 
     it "detects shard.yml as config" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/shard.yml"
+        "/work/user/projects/myapp/shard.yml"
       ).should eq("config")
     end
 
     it "detects package.json as config" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/package.json"
+        "/work/user/projects/myapp/package.json"
       ).should eq("config")
     end
 
     it "detects dotfiles as config" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/.gitignore"
+        "/work/user/projects/myapp/.gitignore"
       ).should eq("config")
     end
 
     # Priority 5b: Config directories
     it "detects config directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/config/database.yml"
+        "/work/user/projects/myapp/config/database.yml"
       ).should eq("config")
     end
 
     it "detects .github directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/.github/workflows/ci.yml"
+        "/work/user/projects/myapp/.github/workflows/ci.yml"
       ).should eq("config")
     end
 
     it "detects .circleci directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/.circleci/config.yml"
+        "/work/user/projects/myapp/.circleci/config.yml"
       ).should eq("config")
     end
 
     # Priority 6: Source
     it "detects src directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/src/main.cr"
+        "/work/user/projects/myapp/src/main.cr"
       ).should eq("source")
     end
 
     it "detects app directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/app/models/user.rb"
+        "/work/user/projects/myapp/app/models/user.rb"
       ).should eq("source")
     end
 
     it "detects lib directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/lib/utils.py"
+        "/work/user/projects/myapp/lib/utils.py"
       ).should eq("source")
     end
 
     it "detects Go pkg directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/pkg/server/handler.go"
+        "/work/user/projects/myapp/pkg/server/handler.go"
       ).should eq("source")
     end
 
     it "detects controllers directory" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/controllers/users_controller.rb"
+        "/work/user/projects/myapp/controllers/users_controller.rb"
       ).should eq("source")
     end
 
     # Priority ordering: test beats source
     it "prioritizes test over source for spec in app" do
       GalaxyLedger::FileTypeDetector.detect(
-        "/home/user/projects/myapp/spec/models/user_spec.rb"
+        "/work/user/projects/myapp/spec/models/user_spec.rb"
       ).should eq("test")
     end
 

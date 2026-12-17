@@ -141,13 +141,13 @@ describe GalaxyLedger::ArtifactClassifier do
     end
 
     it "classifies .json in /output/ as data artifact" do
-      result = GalaxyLedger::ArtifactClassifier.classify("/home/user/output/results.json")
+      result = GalaxyLedger::ArtifactClassifier.classify("/work/user/output/results.json")
       result.should_not be_nil
       result.not_nil!.artifact_type.should eq("data")
     end
 
     it "classifies .txt in /reports/ as text artifact" do
-      result = GalaxyLedger::ArtifactClassifier.classify("/home/user/reports/log.txt")
+      result = GalaxyLedger::ArtifactClassifier.classify("/work/user/reports/log.txt")
       result.should_not be_nil
       result.not_nil!.artifact_type.should eq("text")
     end
@@ -204,25 +204,25 @@ describe GalaxyLedger::ArtifactClassifier do
 
     # Filename-based heuristics for medium confidence
     it "classifies report-*.md via filename pattern" do
-      result = GalaxyLedger::ArtifactClassifier.classify("/home/user/report-q4.md")
+      result = GalaxyLedger::ArtifactClassifier.classify("/work/user/report-q4.md")
       result.should_not be_nil
       result.not_nil!.artifact_type.should eq("markdown")
     end
 
     it "classifies analysis-*.txt via filename pattern" do
-      result = GalaxyLedger::ArtifactClassifier.classify("/home/user/analysis-summary.txt")
+      result = GalaxyLedger::ArtifactClassifier.classify("/work/user/analysis-summary.txt")
       result.should_not be_nil
       result.not_nil!.artifact_type.should eq("text")
     end
 
     it "classifies export-*.json via filename pattern" do
-      result = GalaxyLedger::ArtifactClassifier.classify("/home/user/export-data.json")
+      result = GalaxyLedger::ArtifactClassifier.classify("/work/user/export-data.json")
       result.should_not be_nil
       result.not_nil!.artifact_type.should eq("data")
     end
 
     it "classifies dashboard-*.md via filename pattern" do
-      result = GalaxyLedger::ArtifactClassifier.classify("/home/user/dashboard-metrics.md")
+      result = GalaxyLedger::ArtifactClassifier.classify("/work/user/dashboard-metrics.md")
       result.should_not be_nil
       result.not_nil!.artifact_type.should eq("markdown")
     end
@@ -238,15 +238,15 @@ describe GalaxyLedger::ArtifactClassifier do
 
     # Medium confidence — no matching heuristics
     it "rejects .md with no artifact path or filename signals" do
-      GalaxyLedger::ArtifactClassifier.classify("/home/user/notes.md").should be_nil
+      GalaxyLedger::ArtifactClassifier.classify("/work/user/notes.md").should be_nil
     end
 
     it "rejects .markdown with no artifact path or filename signals" do
-      GalaxyLedger::ArtifactClassifier.classify("/home/user/notes.markdown").should be_nil
+      GalaxyLedger::ArtifactClassifier.classify("/work/user/notes.markdown").should be_nil
     end
 
     it "rejects .txt with no artifact path or filename signals" do
-      GalaxyLedger::ArtifactClassifier.classify("/home/user/scratch.txt").should be_nil
+      GalaxyLedger::ArtifactClassifier.classify("/work/user/scratch.txt").should be_nil
     end
 
     # Case insensitivity

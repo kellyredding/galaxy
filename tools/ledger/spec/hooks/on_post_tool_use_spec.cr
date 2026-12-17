@@ -217,7 +217,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         input = {
           "session_id"      => session_id,
           "tool_name"       => "Read",
-          "tool_input"      => {"file_path" => "/home/user/agent-guidelines/ruby-style.md"},
+          "tool_input"      => {"file_path" => "/work/user/agent-guidelines/ruby-style.md"},
           "tool_response"   => "guideline contents",
           "hook_event_name" => "PostToolUse",
         }.to_json
@@ -228,7 +228,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         # Should have a session_file record with guideline file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
-        files.first.file_path.should eq("/home/user/agent-guidelines/ruby-style.md")
+        files.first.file_path.should eq("/work/user/agent-guidelines/ruby-style.md")
         files.first.file_type.should eq("guideline")
         files.first.is_read.should be_true
 
@@ -243,7 +243,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         input = {
           "session_id"      => session_id,
           "tool_name"       => "Read",
-          "tool_input"      => {"file_path" => "/home/user/implementation-plans/feature-x.md"},
+          "tool_input"      => {"file_path" => "/work/user/implementation-plans/feature-x.md"},
           "tool_response"   => "plan contents",
           "hook_event_name" => "PostToolUse",
         }.to_json
@@ -254,7 +254,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         # Should have a session_file record with implementation_plan file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
-        files.first.file_path.should eq("/home/user/implementation-plans/feature-x.md")
+        files.first.file_path.should eq("/work/user/implementation-plans/feature-x.md")
         files.first.file_type.should eq("implementation_plan")
         files.first.is_read.should be_true
 
@@ -269,7 +269,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         input = {
           "session_id"      => session_id,
           "tool_name"       => "Read",
-          "tool_input"      => {"file_path" => "/home/user/projects/myapp/src/main.cr"},
+          "tool_input"      => {"file_path" => "/work/user/projects/myapp/src/main.cr"},
           "tool_response"   => "source code",
           "hook_event_name" => "PostToolUse",
         }.to_json
@@ -292,7 +292,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         input = {
           "session_id"      => session_id,
           "tool_name"       => "Read",
-          "tool_input"      => {"file_path" => "/home/user/projects/myapp/spec/models/user_spec.cr"},
+          "tool_input"      => {"file_path" => "/work/user/projects/myapp/spec/models/user_spec.cr"},
           "tool_response"   => "spec code",
           "hook_event_name" => "PostToolUse",
         }.to_json
@@ -315,7 +315,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         guideline_input = {
           "session_id"      => session_id,
           "tool_name"       => "Read",
-          "tool_input"      => {"file_path" => "/home/user/agent-guidelines/ruby.md"},
+          "tool_input"      => {"file_path" => "/work/user/agent-guidelines/ruby.md"},
           "tool_response"   => "contents",
           "hook_event_name" => "PostToolUse",
         }.to_json
@@ -345,7 +345,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "session_id" => session_id,
           "tool_name"  => "Edit",
           "tool_input" => {
-            "file_path"  => "/home/user/projects/myapp/src/app.cr",
+            "file_path"  => "/work/user/projects/myapp/src/app.cr",
             "old_string" => "old",
             "new_string" => "new",
           },
@@ -359,7 +359,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         # Should have a session_file record with file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
-        files.first.file_path.should eq("/home/user/projects/myapp/src/app.cr")
+        files.first.file_path.should eq("/work/user/projects/myapp/src/app.cr")
         files.first.file_type.should eq("source")
         files.first.is_edited.should be_true
         files.first.is_read.should be_false
@@ -380,7 +380,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "session_id" => session_id,
           "tool_name"  => "Write",
           "tool_input" => {
-            "file_path" => "/home/user/projects/myapp/spec/new_spec.cr",
+            "file_path" => "/work/user/projects/myapp/spec/new_spec.cr",
             "content"   => "spec content",
           },
           "tool_response"   => "success",
@@ -393,7 +393,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         # Should have a session_file record with file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
-        files.first.file_path.should eq("/home/user/projects/myapp/spec/new_spec.cr")
+        files.first.file_path.should eq("/work/user/projects/myapp/spec/new_spec.cr")
         files.first.file_type.should eq("test")
         files.first.is_written.should be_true
         files.first.is_read.should be_false
@@ -604,7 +604,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "tool_name"  => "Grep",
           "tool_input" => {
             "pattern" => "def authenticate",
-            "path"    => "/home/user/projects/myapp/app/models",
+            "path"    => "/work/user/projects/myapp/app/models",
           },
           "tool_response"   => "matches",
           "hook_event_name" => "PostToolUse",
@@ -616,7 +616,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         # Should have a session_file record with search pattern and file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
-        files.first.file_path.should eq("/home/user/projects/myapp/app/models")
+        files.first.file_path.should eq("/work/user/projects/myapp/app/models")
         files.first.search_pattern.should eq("def authenticate")
         files.first.file_type.should eq("source")
         files.first.is_searched.should be_true
@@ -639,7 +639,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "tool_name"  => "Glob",
           "tool_input" => {
             "pattern" => "**/*.rb",
-            "path"    => "/home/user/projects/myapp/spec/models",
+            "path"    => "/work/user/projects/myapp/spec/models",
           },
           "tool_response"   => "files",
           "hook_event_name" => "PostToolUse",
@@ -651,7 +651,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         # Should have a session_file record with search pattern and file_type
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
-        files.first.file_path.should eq("/home/user/projects/myapp/spec/models")
+        files.first.file_path.should eq("/work/user/projects/myapp/spec/models")
         files.first.search_pattern.should eq("**/*.rb")
         files.first.file_type.should eq("test")
         files.first.is_searched.should be_true

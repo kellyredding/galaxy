@@ -155,30 +155,30 @@ describe GalaxyLedger::Database do
     it "stores optional cwd, project_dir, git_branch" do
       GalaxyLedger::Database.create_session(
         "sess-create-3",
-        cwd: "/home/user/project1",
-        project_dir: "/home/user/project1",
+        cwd: "/work/user/project1",
+        project_dir: "/work/user/project1",
         git_branch: "main",
       )
 
       session = GalaxyLedger::Database.get_session("sess-create-3")
       session.should_not be_nil
-      session.not_nil!.cwd.should eq("/home/user/project1")
-      session.not_nil!.project_dir.should eq("/home/user/project1")
+      session.not_nil!.cwd.should eq("/work/user/project1")
+      session.not_nil!.project_dir.should eq("/work/user/project1")
       session.not_nil!.git_branch.should eq("main")
     end
 
     it "updates existing values via update_session" do
       ledger_session_id = GalaxyLedger::Database.create_session(
         "sess-create-4",
-        cwd: "/home/user/project1",
-        project_dir: "/home/user/project1",
+        cwd: "/work/user/project1",
+        project_dir: "/work/user/project1",
       )
       # Update with nil cwd — should keep old value via COALESCE
       GalaxyLedger::Database.update_session(ledger_session_id)
 
       session = GalaxyLedger::Database.get_session("sess-create-4")
       session.should_not be_nil
-      session.not_nil!.cwd.should eq("/home/user/project1")
+      session.not_nil!.cwd.should eq("/work/user/project1")
     end
 
     it "returns 0 for empty session_identifier" do
@@ -233,7 +233,7 @@ describe GalaxyLedger::Database do
     it "updates cwd, project_dir, and git_branch from ContextStatus" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-pd")
 
-      status_json = %({"session_id":"sess-metrics-pd","cwd":"/home/user/project/subdir","git_branch":"kr/feature-01","workspace":{"project_dir":"/home/user/project"},"context":{"percentage":30.0}})
+      status_json = %({"session_id":"sess-metrics-pd","cwd":"/work/user/project/subdir","git_branch":"kr/feature-01","workspace":{"project_dir":"/work/user/project"},"context":{"percentage":30.0}})
       status = GalaxyLedger::ContextStatus.from_json(status_json)
 
       result = GalaxyLedger::Database.update_session_metrics(ledger_session_id, status)
@@ -242,8 +242,8 @@ describe GalaxyLedger::Database do
       session = GalaxyLedger::Database.get_session("sess-metrics-pd")
       session.should_not be_nil
       s = session.not_nil!
-      s.cwd.should eq("/home/user/project/subdir")
-      s.project_dir.should eq("/home/user/project")
+      s.cwd.should eq("/work/user/project/subdir")
+      s.project_dir.should eq("/work/user/project")
       s.git_branch.should eq("kr/feature-01")
       s.context_percentage.should eq(30.0)
     end
@@ -272,11 +272,11 @@ describe GalaxyLedger::Database do
 
     it "saves previous_cwd in context JSON before overwriting cwd" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-prev-cwd",
-        cwd: "/home/user/projects/galaxy",
+        cwd: "/work/user/projects/galaxy",
       )
 
       # Simulate status line pushing a new cwd (e.g., after context reset)
-      status_json = %({"session_id":"spec-proc","cwd":"/home/user/projects/my-app","context":{"percentage":10.0}})
+      status_json = %({"session_id":"spec-proc","cwd":"/work/user/projects/my-app","context":{"percentage":10.0}})
       status = GalaxyLedger::ContextStatus.from_json(status_json)
 
       GalaxyLedger::Database.update_session_metrics(ledger_session_id, status)
@@ -285,11 +285,11 @@ describe GalaxyLedger::Database do
       session.should_not be_nil
       s = session.not_nil!
       # cwd should be the new value
-      s.cwd.should eq("/home/user/projects/my-app")
+      s.cwd.should eq("/work/user/projects/my-app")
       # previous_cwd should be the old value, saved in context JSON
       ctx = JSON.parse(s.context)
       ctx["previous_cwd"]?.should_not be_nil
-      ctx["previous_cwd"].as_s.should eq("/home/user/projects/galaxy")
+      ctx["previous_cwd"].as_s.should eq("/work/user/projects/galaxy")
     end
 
     it "preserves previous_cwd across successive cwd updates" do
@@ -350,18 +350,18 @@ describe GalaxyLedger::Database do
 
     it "preserves existing context keys when saving previous_cwd" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-ctx-merge",
-        cwd: "/home/user/galaxy",
+        cwd: "/work/user/galaxy",
       )
       # Pre-populate context with an existing key
       GalaxyLedger::Database.merge_session_context(ledger_session_id, "injected_context", "some data")
 
-      status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","cwd":"/home/user/my-app","context":{"percentage":10.0}}))
+      status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","cwd":"/work/user/my-app","context":{"percentage":10.0}}))
       GalaxyLedger::Database.update_session_metrics(ledger_session_id, status)
 
       session = GalaxyLedger::Database.get_session("sess-metrics-ctx-merge").not_nil!
       ctx = JSON.parse(session.context)
       ctx["injected_context"].as_s.should eq("some data")
-      ctx["previous_cwd"].as_s.should eq("/home/user/galaxy")
+      ctx["previous_cwd"].as_s.should eq("/work/user/galaxy")
     end
 
     it "returns false for empty session_identifier" do
@@ -376,16 +376,16 @@ describe GalaxyLedger::Database do
   describe ".stamp_stop_cwd" do
     it "writes last_stop_cwd into context JSON" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-stop-cwd-basic",
-        cwd: "/home/user/projects/my-app",
+        cwd: "/work/user/projects/my-app",
       )
 
-      result = GalaxyLedger::Database.stamp_stop_cwd(ledger_session_id, "/home/user/projects/galaxy")
+      result = GalaxyLedger::Database.stamp_stop_cwd(ledger_session_id, "/work/user/projects/galaxy")
       result.should be_true
 
       session = GalaxyLedger::Database.get_session("sess-stop-cwd-basic").not_nil!
       ctx = JSON.parse(session.context)
       ctx["last_stop_cwd"]?.should_not be_nil
-      ctx["last_stop_cwd"].as_s.should eq("/home/user/projects/galaxy")
+      ctx["last_stop_cwd"].as_s.should eq("/work/user/projects/galaxy")
     end
 
     it "overwrites last_stop_cwd on successive calls" do
@@ -403,12 +403,12 @@ describe GalaxyLedger::Database do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-stop-cwd-preserve")
       GalaxyLedger::Database.merge_session_context(ledger_session_id, "injected_context", "some data")
 
-      GalaxyLedger::Database.stamp_stop_cwd(ledger_session_id, "/home/user/galaxy")
+      GalaxyLedger::Database.stamp_stop_cwd(ledger_session_id, "/work/user/galaxy")
 
       session = GalaxyLedger::Database.get_session("sess-stop-cwd-preserve").not_nil!
       ctx = JSON.parse(session.context)
       ctx["injected_context"].as_s.should eq("some data")
-      ctx["last_stop_cwd"].as_s.should eq("/home/user/galaxy")
+      ctx["last_stop_cwd"].as_s.should eq("/work/user/galaxy")
     end
 
     it "coexists with previous_cwd from status line updates" do
@@ -523,14 +523,14 @@ describe GalaxyLedger::Database do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-ctx-coexist")
 
       # stamp_stop_cwd writes last_stop_cwd via its own json_set
-      GalaxyLedger::Database.stamp_stop_cwd(ledger_session_id, "/home/user/galaxy")
+      GalaxyLedger::Database.stamp_stop_cwd(ledger_session_id, "/work/user/galaxy")
 
       # merge_session_context writes a different key via json_set
       GalaxyLedger::Database.merge_session_context(ledger_session_id, "injected_context", "some data")
 
       session = GalaxyLedger::Database.get_session("sess-ctx-coexist").not_nil!
       ctx = JSON.parse(session.context)
-      ctx["last_stop_cwd"].as_s.should eq("/home/user/galaxy")
+      ctx["last_stop_cwd"].as_s.should eq("/work/user/galaxy")
       ctx["injected_context"].as_s.should eq("some data")
     end
   end
@@ -627,12 +627,12 @@ describe GalaxyLedger::Database do
 
   describe ".get_session" do
     it "returns the session record when found" do
-      GalaxyLedger::Database.create_session("sess-get-1", cwd: "/home/user/proj1")
+      GalaxyLedger::Database.create_session("sess-get-1", cwd: "/work/user/proj1")
 
       session = GalaxyLedger::Database.get_session("sess-get-1")
       session.should_not be_nil
       session.not_nil!.current_session_identifier.should eq("sess-get-1")
-      session.not_nil!.cwd.should eq("/home/user/proj1")
+      session.not_nil!.cwd.should eq("/work/user/proj1")
       session.not_nil!.suggested_name.should be_nil
     end
 

@@ -48,7 +48,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
       # Add some data so the handoff context is non-empty
       GalaxyLedger::Database.upsert_session_file(
-        original_ledger_id, "/home/user/guidelines/style.md", :read,
+        original_ledger_id, "/work/user/guidelines/style.md", :read,
         file_type: "guideline",
       )
 
@@ -84,7 +84,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       original_ledger_id = GalaxyLedger::Database.create_session(original_hook_id)
       GalaxyLedger::Database.register_session_identifier(original_ledger_id, env_id)
 
-      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/home/user/crystal-cli.cr", :edit)
+      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/work/user/crystal-cli.cr", :edit)
 
       new_hook_id = "env-compact-new-#{rand(100000)}"
       hook_input = {
@@ -115,7 +115,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       original_ledger_id = GalaxyLedger::Database.create_session(original_hook_id)
       GalaxyLedger::Database.register_session_identifier(original_ledger_id, env_id)
 
-      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/home/user/wal.cr", :read)
+      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/work/user/wal.cr", :read)
 
       # Resume: new hook session_id, same env var
       new_hook_id = "env-resume-new-#{rand(100000)}"
@@ -252,7 +252,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       ledger_id = GalaxyLedger::Database.resolve_session_identifier(hook_id_1).not_nil!
 
       # Add some data to the session
-      GalaxyLedger::Database.upsert_session_file(ledger_id, "/home/user/continuity.cr", :read)
+      GalaxyLedger::Database.upsert_session_file(ledger_id, "/work/user/continuity.cr", :read)
 
       # Step 2: /clear → on-clear (new hook session_id, same process)
       hook_id_2 = "env-lc-h2-#{rand(100000)}"
@@ -360,7 +360,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       original_ledger_id = GalaxyLedger::Database.resolve_session_identifier(uuid_a).not_nil!
 
       # Add data to verify resolution
-      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/home/user/original.cr", :read)
+      GalaxyLedger::Database.upsert_session_file(original_ledger_id, "/work/user/original.cr", :read)
 
       # Step 2: Simulate resume — on-startup fires first with new UUID-B
       uuid_b = "env-nopersona-b-#{rand(100000)}"
