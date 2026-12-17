@@ -239,6 +239,9 @@ include vendor/ReleaseKit/releasekit.mk
 RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
   --expect .claude/galaxy/installed-manifest.json --version-cmd .claude/galaxy/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
 RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/galaxy
+# Set outside, each has a gate check less than it says: the audit's denylist and
+# its waiver, one slice of a tool's specs, a tool's build folder.
+RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
 
 # The tests of the repository's own scripts. scripts/land runs these whenever a
 # landing touches anything outside one tool or the app.
