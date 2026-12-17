@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
 #
 # test-signing: runs ReleaseKit's vendored sign.sh (rk_sign op) over Galaxy's
-# settings (bin/lib/app.sh), as bin/package does, with a stand-in for A+'s key-source.sh and stand-in op,
-# a-plus, security and codesign first on PATH. Checks that without a key source
-# it signs with 1Password at this machine; that ReleaseKit loads the key source
-# RK_KEY_SOURCE_PATH names, Galaxy naming none, and finds a-plus in
-# ~/.local/bin when PATH lacks it,
-# saying so when it can't use the key source; that the key source names the way
-# it takes; that
-# through it the phone's file and password sign and the card hears how it
-# ended; that op signed out ends in ReleaseKit's words alone; and that
-# either way an identity other than the one certificates/release.der pins signs
-# nothing, the keychain search list ending as it began.
+# settings (bin/lib/app.sh), as bin/package does, with stand-in op, security
+# and codesign first on PATH, and a stand-in key source that hands over a key
+# file and its password. ReleaseKit's own specs cover signing itself; this
+# holds only Galaxy's wiring, and what those specs don't check: that Galaxy's
+# settings are what it names, that it names no key source of its own, that its
+# 1Password item and only the pinned identity sign, that no password reaches
+# the output, and how a remote key ends when codesign fails or the key source
+# declines.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
 # fails if this machine's keychain search list changed while it ran. No real
-# op, a-plus, security or codesign runs, and no password reaches the output.
-# Everything lives in one temp folder, removed on exit. Run by make check.
+# op, security or codesign runs. Everything lives in one temp folder, removed on
+# exit. Run by make check.
 # shellcheck disable=SC2016,SC2034 # variables quoted for the stand-ins and eval, expanded as they run
 
 set -euo pipefail
@@ -53,33 +50,18 @@ TSG_WHERE="the certificate certificates/release.der"
 
 # --- Stand-ins ---------------------------------------------------------------
 
-mkdir -p "$tmp/bin" "$tmp/aplus" "$tmp/Galaxy.app" "$tmp/t"
+mkdir -p "$tmp/bin" "$tmp/Galaxy.app" "$tmp/t"
 tsg_command() { printf '#!/bin/sh\n%s\n' "$2" >"$1"; chmod +x "$1"; }
 
-# op: each call takes the next outcome of the op list, keeping the last once
-# the list runs out. On ok, the file read writes a p12 that opens with
-# made-up-op-pass, holding TSG_OP_IDENTITY (default the pinned one).
+# op: the file read writes a p12 that opens with made-up-op-pass, holding
+# TSG_OP_IDENTITY (default the pinned one); the password read prints it.
 tsg_command "$tmp/bin/op" '
 echo "op $*" >>"$TSG_DIR/calls"
-list="$TSG_DIR/op"
-outcome="$(head -n 1 "$list")"
-[ "$(wc -l <"$list")" -gt 1 ] && tail -n +2 "$list" >"$list.rest" && mv "$list.rest" "$list"
-case "$outcome" in
-  ok)
-    case "$*" in
-      *--out-file*) out="$(echo "$*" | sed "s/.*--out-file \([^ ]*\).*/\1/")"
-        printf "opens-with made-up-op-pass\nidentity %s\n" "${TSG_OP_IDENTITY:-$TSG_PIN}" >"$out" ;;
-      *) printf "made-up-op-pass\n" ;;
-    esac ;;
-  timeout) echo "[ERROR] could not read secret: error initializing client: authorization timeout" >&2; exit 1 ;;
-  signedout) echo "[ERROR] You are not currently signed in. Please run \`op signin --help\`" >&2; exit 1 ;;
+case "$*" in
+  *--out-file*) out="$(echo "$*" | sed "s/.*--out-file \([^ ]*\).*/\1/")"
+    printf "opens-with made-up-op-pass\nidentity %s\n" "${TSG_OP_IDENTITY:-$TSG_PIN}" >"$out" ;;
+  *) printf "made-up-op-pass\n" ;;
 esac'
-# a-plus: records each call; signing source answers mac when TSG_ROUTE is mac
-# (the default) and phone otherwise.
-tsg_command "$tmp/aplus/a-plus" '
-echo "a-plus $*" >>"$TSG_DIR/calls"
-[ "$1 $2" = "signing source" ] || exit 0
-case "${TSG_ROUTE:-mac}" in mac) echo mac ;; *) echo phone ;; esac'
 # security: keychains are files in the temp folder, and the search list one
 # path a line in TSG_DIR/list, starting with the sandbox's real login keychain.
 # An import opens a stand-in p12 only with its own password; find-identity
@@ -119,83 +101,44 @@ tsg_command "$tmp/bin/codesign" '
 echo "codesign $*" >>"$TSG_DIR/calls"
 [ -z "${TSG_CODESIGN_FAILS:-}" ] || { echo "codesign: the stand-in fails on purpose" >&2; exit 1; }'
 
-# A stand-in for A+'s key-source.sh, keeping to ReleaseKit's contract for an
-# installed key source (vendor/ReleaseKit/scripts/key-source-api.sh): it names
-# itself and the command it runs, asks a-plus which way a signing goes and says
-# so, takes it at this machine through ReleaseKit's own wait, and from the
-# phone, as TSG_PHONE says, writes the key file to FILE and gives its password,
-# or returns 3, 4, 6 or 1 with A+'s words.
+# A stand-in installed key source, keeping to ReleaseKit's contract
+# (vendor/ReleaseKit/scripts/key-source-api.sh): a remote key, as TSG_REMOTE
+# says, its file written to FILE with its password, or declined with 3.
 cat >"$tmp/key-source.sh" <<'EOF'
 # shellcheck shell=bash
-declare -F rk_signing_at_machine >/dev/null || return 0
-RK_KEY_SOURCE_NAME="A+"
-RK_KEY_SOURCE_COMMAND=a-plus
-tsk_way() {
-  if [[ "$(a-plus signing source "$1" 2>/dev/null)" == phone ]]; then echo phone; else echo mac; fi
-}
-rk_key_source_possible() { [[ "$(tsk_way "$1")" == phone ]]; }
-rk_key_source_way() {
-  if [[ "$(tsk_way "$1")" == phone ]]; then
-    echo "A+'s key source for $2: the phone"
-  else
-    echo "A+'s key source for $2: this machine"
-  fi
-}
+rk_key_source_possible() { :; }
 rk_key_source() {
-  local signing="$1" label="$2" what="$3" fetch="$4" file="$5"
   RK_KEY_VIA="" RK_KEY_PASSWORD=""
-  echo "source $signing|$label|$what|$fetch|${file##*/}" >>"$TSG_DIR/calls"
-  if [[ "$(tsk_way "$signing")" == mac ]]; then
-    rk_signing_at_machine "$label" "$fetch" || return 1
-    RK_KEY_VIA=local
-    return 0
-  fi
-  case "${TSG_PHONE:-pass}" in
+  case "${TSG_REMOTE:-pass}" in
     pass)
-      printf "opens-with made-up-phone-pass\nidentity %s\n" "${TSG_KEY_IDENTITY:-$TSG_PIN}" >"$file"
-      RK_KEY_VIA=remote RK_KEY_PASSWORD="${TSG_PHONE_PASS:-made-up-phone-pass}" ;;
-    declined) echo "Nothing was signed: the phone declined." >&2; return 3 ;;
-    noanswer) echo "Nothing was signed: the phone didn't answer in 5 minutes." >&2; return 4 ;;
-    restarted) echo "Nothing was signed: A+ restarted while the phone's answer was waiting. Run it again." >&2; return 6 ;;
-    *) echo "Nothing was signed: the phone couldn't sign $label (above)." >&2; return 1 ;;
+      printf "opens-with made-up-remote-pass\nidentity %s\n" "$TSG_PIN" >"$5"
+      RK_KEY_VIA=remote RK_KEY_PASSWORD="${TSG_REMOTE_PASS:-made-up-remote-pass}" ;;
+    declined) echo "Nothing was signed: the key source declined." >&2; return 3 ;;
   esac
 }
-rk_key_done() {
-  local args=(signing "done" "$1" --outcome "$2")
-  if [[ -n "${3:-}" ]]; then args+=(--message "$3"); fi
-  a-plus "${args[@]}" || true
-}
+rk_key_done() { echo "done $1 $2${3:+ $3}" >>"$TSG_DIR/calls"; }
 EOF
 
 # --- Signing -----------------------------------------------------------------
 
-# Runs rk_sign op, over Galaxy's settings, on a stand-in app with op's outcomes ($1, words) and the
-# variables in TSG_ENV, in an environment of its own. HOME is a fresh $tmp/d
-# with a real login keychain file, so the real home and ~/.local/bin are
-# never seen. TSG_APLUS puts the stand-in a-plus on PATH (path, the default),
-# only in HOME's .local/bin (home), or nowhere (none); PATH holds only the
-# system's own commands besides. TSG_LIB is the file RK_KEY_SOURCE_PATH names
-# (default the stand-in); none leaves the variable unset. Its exit status goes
-# to $status, its output to $tmp/out, every stand-in's call to $tmp/d/calls.
+# Runs rk_sign op, over Galaxy's settings, on a stand-in app with the variables
+# in TSG_ENV, in an environment of its own. HOME is a fresh $tmp/d with a real
+# login keychain file, so the real home is never seen. With TSG_KEY_SOURCE set,
+# RK_KEY_SOURCE_PATH names the stand-in key source. Its exit status goes to
+# $status, its output to $tmp/out, every stand-in's call to $tmp/d/calls.
 status=0
 tsg_sign() {
-  local path="$tmp/bin:/usr/bin:/bin" lib="${TSG_LIB:-$tmp/key-source.sh}" vars=()
+  local vars=()
   rm -rf "${tmp:?}/d"
   mkdir -p "$tmp/d/Library/Preferences" "$tmp/d/Library/Keychains"
   : >"$tmp/d/Library/Keychains/login.keychain-db"
   : >"$tmp/d/calls"
   printf '%s\n' "$tmp/d/Library/Keychains/login.keychain-db" >"$tmp/d/list"
-  case "${TSG_APLUS:-path}" in
-    path) path="$tmp/bin:$tmp/aplus:/usr/bin:/bin" ;;
-    home) mkdir -p "$tmp/d/.local/bin" && cp "$tmp/aplus/a-plus" "$tmp/d/.local/bin/" ;;
-  esac
-  if [ "$lib" != none ]; then vars+=("RK_KEY_SOURCE_PATH=$lib"); fi
-  # shellcheck disable=SC2086 # one outcome a word
-  printf '%s\n' $1 >"$tmp/d/op"
+  if [ -n "${TSG_KEY_SOURCE:-}" ]; then vars+=("RK_KEY_SOURCE_PATH=$tmp/key-source.sh"); fi
   status=0
   # shellcheck disable=SC2086 # the case's variables, one word each
   env -i ${TSG_ENV:-} ${vars[@]+"${vars[@]}"} \
-    PATH="$path" HOME="$tmp/d" TMPDIR="$tmp/t" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" RK_SIGNING_PAUSE=0 \
+    PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/d" TMPDIR="$tmp/t" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" RK_SIGNING_PAUSE=0 \
     GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM \
     /bin/bash -c 'set -euo pipefail; . "$1/bin/lib/app.sh"; . "$1/vendor/ReleaseKit/scripts/sign.sh"; rk_sign op "$2"' \
     _ "$root" "$tmp/Galaxy.app" >"$tmp/out" 2>&1 || status=$?
@@ -207,7 +150,6 @@ tsg_says() {
     return 1
   }
 }
-tsg_silent_on() { ! grep -qF -- "$1" "$tmp/out"; }
 tsg_line() { grep -nF -- "$1" "$tmp/out" | head -n 1 | cut -d: -f1; }
 # FIRST is said, then SECOND, both in the output.
 tsg_before() {
@@ -220,7 +162,6 @@ tsg_calls() { [ "$(tsg_count "$1")" = "$2" ]; }
 tsg_never() { tsg_calls "$1" 0; }
 tsg_quiet() { ! grep -q 'made-up-.*-pass' "$tmp/out"; }
 tsg_signed_with() { grep -q -- "^codesign --force --keychain .* --sign $1 " "$tmp/d/calls"; }
-tsg_reported() { grep -qxF -- "a-plus signing done galaxy-mac-release --outcome $1" "$tmp/d/calls"; }
 tsg_machine_reads() { tsg_calls '^op read --account example.1password.com --out-file .*/signing.p12 --force op://VAULT/ITEM/signing/p12$' "$1"; }
 # The search list is the login keychain alone again, and the signing's own
 # keychain is gone.
@@ -229,141 +170,56 @@ tsg_list_restored() {
     && ! ls "$tmp"/t/releasekit-sign.* >/dev/null 2>&1
 }
 
-TSG_WAY_LINE="A+'s key source for Galaxy.app:"
-TSG_SIGNED_OUT="Nothing was signed: 1Password's CLI isn't signed in at this machine, so no approval can provide what Galaxy.app needs. op said: [ERROR] You are not currently signed in."
 TSG_ADHOC="To build without it: bin/package --local --sign adhoc"
 
-# No A+: 1Password at this machine.
-TSG_LIB="$tmp/absent/key-source.sh" tsg_sign "ok"
-tsg_check "no key source: exits 0" test "$status" = 0
-tsg_check "no key source: reads the file, then the password" \
-  eval 'tsg_machine_reads 1 && tsg_calls "ITEM/password$" 1 && tsg_calls "^op " 2'
-tsg_check "no key source: never asks A+'s, nor reaches a-plus" eval 'tsg_never "^source " && tsg_never "^a-plus "'
-tsg_check "no key source: checks the identity against the pin" tsg_calls '^security find-identity -p codesigning ' 1
-tsg_check "no key source: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
-tsg_check "no key source: the search list ends as it began, the signing's keychain gone" tsg_list_restored
-tsg_check "no key source: no password in the output" tsg_quiet
-tsg_check "no key source: says nothing of A+ or a key source" eval 'tsg_silent_on "A+" && tsg_silent_on "key source"'
+# --- Galaxy's settings ---------------------------------------------------------
 
-TSG_LIB="$tmp/absent/key-source.sh" TSG_ENV=RK_SIGNING_TRIES=3 tsg_sign "timeout"
-tsg_check "no key source, op times out: reads the file until the tries are up, then exits 1" \
-  eval 'test "$status" = 1 && tsg_machine_reads 3'
-tsg_check "no key source, op times out: asks for the approval, then names op's last error" \
-  eval 'tsg_says "Approve the 1Password prompt to sign Galaxy.app" &&
-    tsg_says "1Password never provided what Galaxy.app needs. Last error from op: [ERROR] could not read secret: error initializing client: authorization timeout"'
-tsg_check "no key source, op times out: signs nothing, the list as it began" \
-  eval 'tsg_never "^codesign " && tsg_list_restored'
-
-TSG_LIB="$tmp/absent/key-source.sh" tsg_sign "signedout"
-tsg_check "no key source, op signed out: exits 1 at its first try" eval 'test "$status" = 1 && tsg_machine_reads 1'
-tsg_check "no key source, op signed out: says so in ReleaseKit's words" tsg_says "$TSG_SIGNED_OUT"
-tsg_check "no key source, op signed out: then how to build without it" \
-  tsg_before "Check that the 1Password app is running" "$TSG_ADHOC"
-tsg_check "no key source, op signed out: signs nothing" tsg_never '^codesign '
-
-TSG_APLUS=none tsg_sign "ok"
-tsg_check "a key source but no a-plus: signs at this machine without it" \
-  eval 'test "$status" = 0 && tsg_never "^source " && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
-tsg_check "a key source but no a-plus: says why it signs at this machine" \
-  tsg_says "Signing at this machine: the key source at $tmp/key-source.sh needs a-plus, which isn't on PATH or in ~/.local/bin"
-tsg_check "a key source but no a-plus: names no way" tsg_silent_on "$TSG_WAY_LINE"
+tsg_settings() {
+  env -i HOME="$tmp" PATH=/usr/bin:/bin /bin/bash -c '. "$1/bin/lib/app.sh" && printf "%s\n" \
+    "$RK_SIGNING_NAME" "$RK_SIGNING_LABEL" "$RK_SIGNING_PROGRESS_LABEL" "$RK_SIGNING_OP_ACCOUNT_VAR" "$RK_SIGNING_OP_ITEM_VAR"' _ "$root"
+}
+tsg_check "names the signing, what it signs and Galaxy's 1Password variables" \
+  test "$(tsg_settings)" = "$(printf '%s\n' galaxy-mac-release Galaxy.app "Galaxy.app and the tools" \
+    GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM)"
 
 # The path comes from the environment alone.
 tsg_key_source_path() {
-  env -i HOME="$tmp/d" PATH=/usr/bin:/bin ${1:+RK_KEY_SOURCE_PATH="$1"} /bin/bash -c \
+  env -i HOME="$tmp" PATH=/usr/bin:/bin ${1:+RK_KEY_SOURCE_PATH="$1"} /bin/bash -c \
     '. "$1/bin/lib/signing-env.sh" && printf "%s\n" "${RK_KEY_SOURCE_PATH-unset}"' _ "$root"
 }
 tsg_check "names no key source of its own" test "$(tsg_key_source_path)" = unset
 tsg_check "takes RK_KEY_SOURCE_PATH from the environment" \
   test "$(tsg_key_source_path "$tmp/elsewhere.sh")" = "$tmp/elsewhere.sh"
 
-TSG_LIB=none tsg_sign "ok"
-tsg_check "RK_KEY_SOURCE_PATH unset: signs at this machine without a key source" \
-  eval 'test "$status" = 0 && tsg_never "^source " && tsg_never "^a-plus " && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
-tsg_check "RK_KEY_SOURCE_PATH unset: says nothing of A+ or a key source" \
-  eval 'tsg_silent_on "A+" && tsg_silent_on "key source"'
+# --- 1Password at this machine -------------------------------------------------
 
-TSG_APLUS=home TSG_ENV=TSG_ROUTE=phone tsg_sign "ok"
-tsg_check "a-plus only in ~/.local/bin: the key source finds it and takes the phone's way" \
-  eval 'test "$status" = 0 && tsg_calls "^a-plus signing source galaxy-mac-release$" 2 && tsg_never "^op " && tsg_signed_with "$TSG_PIN"'
-tsg_check "a-plus only in ~/.local/bin: names its way" tsg_says "$TSG_WAY_LINE the phone"
-tsg_check "a-plus only in ~/.local/bin: reports signed, once" \
-  eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
-tsg_check "a-plus only in ~/.local/bin: no notice" tsg_silent_on "Signing at this machine:"
+tsg_sign
+tsg_check "at this machine: signs with Galaxy's 1Password item and the pinned identity, no password shown" \
+  eval 'test "$status" = 0 && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN" && tsg_quiet'
 
-TSG_LIB="$tmp/absent/key-source.sh" TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign "ok"
-tsg_check "no key source, an identity that isn't the pinned one: exits 1, saying so" \
-  eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)."'
-tsg_check "no key source, an identity that isn't the pinned one: signs nothing, the list as it began" \
-  eval 'tsg_never "^codesign " && tsg_list_restored'
+TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign
+tsg_check "at this machine, an identity that isn't the pinned one: refused, naming the pin, nothing signed" \
+  eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)." && tsg_never "^codesign "'
 
-# A+'s key source, at this machine.
-tsg_sign "ok"
-tsg_check "key source at this machine: exits 0" test "$status" = 0
-tsg_check "key source at this machine: asked for galaxy-mac-release, into the signing's own folder" \
-  tsg_calls '^source galaxy-mac-release|Galaxy.app|Galaxy.app|rks_fetch|signing.p12$' 1
-tsg_check "key source at this machine: reads the file and the password, once each" \
-  eval 'tsg_machine_reads 1 && tsg_calls "ITEM/password$" 1 && tsg_calls "^op " 2'
-tsg_check "key source at this machine: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
-tsg_check "key source at this machine: never reports to a card" tsg_never '^a-plus signing done'
-tsg_check "key source at this machine: no password in the output" tsg_quiet
-tsg_check "key source at this machine: names its way" tsg_says "$TSG_WAY_LINE this machine"
+# --- A remote key, from the key source -----------------------------------------
 
-TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign "ok"
-tsg_check "key source at this machine, an identity that isn't the pinned one: refused" \
-  eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned" && tsg_never "^codesign "'
+TSG_KEY_SOURCE=1 tsg_sign
+tsg_check "a remote key: signs with the pinned identity, never asking op, no password shown" \
+  eval 'test "$status" = 0 && tsg_never "^op " && tsg_signed_with "$TSG_PIN" && tsg_quiet'
 
-tsg_sign "signedout"
-tsg_check "key source at this machine, op signed out: exits 1 at its first try" \
-  eval 'test "$status" = 1 && tsg_machine_reads 1'
-tsg_check "key source at this machine, op signed out: says so in ReleaseKit's words" tsg_says "$TSG_SIGNED_OUT"
-tsg_check "key source at this machine, op signed out: signs nothing" tsg_never '^codesign '
+TSG_KEY_SOURCE=1 TSG_ENV=TSG_REMOTE_PASS=made-up-wrong-pass tsg_sign
+tsg_check "a remote key, a wrong password: refused, no password shown" eval 'test "$status" = 1 && tsg_quiet'
 
-# A+'s key source, from the phone.
-TSG_ENV="TSG_ROUTE=phone RK_SIGNING_WHAT=Galaxy_1.2.3_(abcdef123456)" tsg_sign "ok"
-tsg_check "phone: exits 0" test "$status" = 0
-tsg_check "phone: never runs op" tsg_never '^op '
-tsg_check "phone: tells the card what is signed" \
-  tsg_calls '^source galaxy-mac-release|Galaxy.app|Galaxy_1.2.3_(abcdef123456)|' 1
-tsg_check "phone: opens the file with the phone's password" tsg_calls '^security import' 1
-tsg_check "phone: checks the identity against the pin" tsg_calls '^security find-identity -p codesigning ' 1
-tsg_check "phone: signs with the pinned identity" tsg_signed_with "$TSG_PIN"
-tsg_check "phone: reports signed, once" eval 'tsg_reported signed && tsg_calls "^a-plus signing done" 1'
-tsg_check "phone: the search list ends as it began" tsg_list_restored
-tsg_check "phone: no password in the output" tsg_quiet
-tsg_check "phone: names its way" tsg_says "$TSG_WAY_LINE the phone"
+TSG_KEY_SOURCE=1 TSG_ENV=TSG_CODESIGN_FAILS=1 tsg_sign
+tsg_check "a remote key, codesign failing: reported failed, once, the search list as it began" \
+  eval 'test "$status" != 0 && tsg_calls "^done galaxy-mac-release failed signing Galaxy.app failed at this machine$" 1 &&
+    tsg_calls "^done " 1 && tsg_list_restored'
 
-TSG_ENV="TSG_ROUTE=phone TSG_KEY_IDENTITY=$TSG_OTHER" tsg_sign "ok"
-tsg_check "phone, an identity that isn't the pinned one: exits 1, saying so" \
-  eval 'test "$status" = 1 && tsg_says "Nothing was signed: A+'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)."'
-tsg_check "phone, an identity that isn't the pinned one: signs nothing" tsg_never '^codesign '
-tsg_check "phone, an identity that isn't the pinned one: reports failed, once" \
-  eval 'tsg_reported "failed --message the identity isn'"'"'t the pinned one" && tsg_calls "^a-plus signing done" 1'
-
-TSG_ENV="TSG_ROUTE=phone TSG_PHONE_PASS=made-up-wrong-pass" tsg_sign "ok"
-tsg_check "phone, a wrong password: exits 1, saying so" \
-  eval 'test "$status" = 1 && tsg_says "Nothing was signed: the password from A+ didn'"'"'t open its identity file."'
-tsg_check "phone, a wrong password: reports failed, once" \
-  eval 'tsg_reported "failed --message the password didn'"'"'t open the identity" && tsg_calls "^a-plus signing done" 1'
-tsg_check "phone, a wrong password: no password in the output" tsg_quiet
-
-TSG_ENV="TSG_ROUTE=phone TSG_CODESIGN_FAILS=1" tsg_sign "ok"
-tsg_check "phone, codesign fails: exits non-zero and reports failed, once" \
-  eval 'test "$status" != 0 && tsg_reported "failed --message signing Galaxy.app failed at this machine" && tsg_calls "^a-plus signing done" 1'
-tsg_check "phone, codesign fails: the search list ends as it began" tsg_list_restored
-
-for tsg_case in "declined:3:Nothing was signed: the phone declined." \
-  "noanswer:4:Nothing was signed: the phone didn't answer in 5 minutes." \
-  "restarted:6:Nothing was signed: A+ restarted while the phone's answer was waiting. Run it again." \
-  "failed:1:Nothing was signed: the phone couldn't sign Galaxy.app (above)."; do
-  tsg_name="${tsg_case%%:*}"
-  tsg_rest="${tsg_case#*:}"
-  TSG_ENV="TSG_ROUTE=phone TSG_PHONE=$tsg_name" tsg_sign "ok"
-  tsg_check "phone $tsg_name: exits ${tsg_rest%%:*} with A+'s words, then how to build without it" \
-    eval 'test "$status" = "${tsg_rest%%:*}" && tsg_before "${tsg_rest#*:}" "$TSG_ADHOC"'
-  tsg_check "phone $tsg_name: no op, no keychain, no signing, no report" \
-    eval 'tsg_never "^op " && tsg_never "^security create-keychain" && tsg_never "^codesign " && tsg_never "^a-plus signing done"'
-done
+TSG_KEY_SOURCE=1 TSG_ENV=TSG_REMOTE=declined tsg_sign
+tsg_check "the key source declining: its status and words, then how to build without it" \
+  eval 'test "$status" = 3 && tsg_before "Nothing was signed: the key source declined." "$TSG_ADHOC"'
+tsg_check "the key source declining: no keychain, no signing, no report" \
+  eval 'tsg_never "^security create-keychain" && tsg_never "^codesign " && tsg_never "^done "'
 
 echo "signing: $passed passed, $failed failed"
 [ "$failed" = 0 ]

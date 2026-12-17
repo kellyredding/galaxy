@@ -3,17 +3,16 @@
 # test-release: runs bin/release --dry-run, Galaxy's hooks over ReleaseKit's
 # vendored release-core.sh, in a scratch repository whose make check, make
 # app-check and bin/package are stand-ins, with stand-ins for gh and op first
-# on PATH. Checks that the two checks run side by side, and that a failed
-# check, or one that changes the tree, stops the release, naming it, before
-# anything is packaged; that a release off main, or with galaxy --version's
-# source apart from VERSION, is refused; and that a real release with no
-# approval source where RK_APPROVAL_SOURCE_PATH names one is refused, while a
-# dry run goes on.
+# on PATH. ReleaseKit's own specs cover releasing itself; this holds only
+# Galaxy's wiring: that the release runs make check and make app-check before
+# it packages, naming no approval source of its own; that galaxy --version's
+# source apart from VERSION is refused; and that a real release with no
+# approval source where RK_APPROVAL_SOURCE_PATH names one is refused.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
 # one temp folder, removed on exit. Run by make check.
-# shellcheck disable=SC2016 # variables quoted for the stand-ins and eval, expanded as they run
+# shellcheck disable=SC2016,SC2034 # variables quoted for the stand-ins and eval, expanded as they run
 
 set -euo pipefail
 
@@ -64,25 +63,10 @@ git -C "$r" remote add origin "$tmp/origin.git"
 git -C "$r" push --quiet origin main
 
 # One stand-in check, run from the repository's root as make runs it: records
-# itself in $TR_DIR/calls, fails when named in TR_FAIL, writes a file into the
-# tree when named in TR_DIRTY, and waits (up to 20 s) for the other check to
-# start, noting in $TR_DIR/alone when it gave up.
+# itself in $TR_DIR/calls and passes.
 cat >"$tmp/stub" <<'EOF'
 #!/usr/bin/env bash
-set -euo pipefail
-name="$1"
-echo "$name" >>"$TR_DIR/calls"
-mkdir -p "$TR_DIR/started"
-touch "$TR_DIR/started/$name"
-i=0
-while [ "$(find "$TR_DIR/started" -type f | wc -l)" -lt 2 ]; do
-  i=$((i + 1))
-  if [ "$i" -gt 100 ]; then echo "$name" >>"$TR_DIR/alone"; break; fi
-  sleep 0.2
-done
-case " ${TR_DIRTY:-} " in *" $name "*) echo stray >"$name-stray.txt" ;; esac
-case " ${TR_FAIL:-} " in *" $name "*) echo "$name: the stand-in fails on purpose"; exit 1 ;; esac
-exit 0
+echo "$1" >>"$TR_DIR/calls"
 EOF
 chmod +x "$tmp/stub"
 
@@ -109,10 +93,9 @@ tr_check() {
   fi
 }
 
-# Runs bin/release with the stand-ins, the given variables (TR_FAIL=...,
-# TR_DIRTY=..., CLAUDECODE=1) and the options in tr_args (--dry-run unless set
-# just before),
-# from a clean tree; its output goes to $tmp/out and its exit status to $status.
+# Runs bin/release with the stand-ins, the given variables (CLAUDECODE=1, say)
+# and the options in tr_args (--dry-run unless set just before), from a clean
+# tree; its output goes to $tmp/out and its exit status to $status.
 status=0
 tr_release() {
   rm -rf "${tmp:?}/d" "${tmp:?}/t"
@@ -133,40 +116,20 @@ tr_says() {
     return 1
   }
 }
-tr_packaged() { grep -qx package "$tmp/d/calls"; }
-tr_not_packaged() { ! tr_packaged; }
 tr_nothing_ran() { [ ! -s "$tmp/d/calls" ]; }
+# The preflight, both checks in either order, then packaging, and nothing else.
+tr_checked_then_packaged() {
+  test "$(head -1 "$tmp/d/calls")" = preflight && test "$(tail -1 "$tmp/d/calls")" = package &&
+    test "$(sort "$tmp/d/calls" | tr '\n' ' ')" = "app-check check package preflight "
+}
 
 echo "release"
 
 # The stand-in bin/package exits 3, which the release passes on.
-tr_release TR_FAIL=
-tr_check "packages once both checks pass" tr_packaged
-tr_check "packages once both checks pass: exits with packaging's status" test "$status" = 3
-tr_check "packages once both checks pass: after the preflight and both checks" \
-  eval 'test "$(head -1 "$tmp/d/calls")" = preflight && test "$(grep -nx package "$tmp/d/calls" | cut -d: -f1)" = 4'
-tr_check "runs make check and make app-check side by side" test ! -e "$tmp/d/alone"
-tr_check "reports each check passed" eval 'tr_says "    check passed in" && tr_says "    app-check passed in"'
-tr_check "calls neither op nor gh to publish" test -z "$(grep -E '^(op|gh) ' "$tmp/d/calls" || true)"
-
-for tr_case in check app-check; do
-  tr_release TR_FAIL="$tr_case"
-  tr_check "stops when make $tr_case fails" test "$status" = 1
-  tr_check "stops when make $tr_case fails: names it" tr_says ": $tr_case. Logs: "
-  tr_check "stops when make $tr_case fails: shows its log" tr_says "$tr_case: the stand-in fails on purpose"
-  tr_check "stops when make $tr_case fails: says nothing was packaged" \
-    tr_says "bin/release: a check failed; nothing was packaged."
-  tr_check "stops when make $tr_case fails: before packaging" tr_not_packaged
-done
-
-tr_release TR_FAIL="check app-check"
-tr_check "names both checks when both fail" tr_says ": check, app-check. Logs: "
-tr_check "names both checks when both fail: before packaging" tr_not_packaged
-
-tr_release TR_DIRTY=app-check
-tr_check "stops when a check changes the tree" test "$status" = 1
-tr_check "stops when a check changes the tree: names the file" tr_says "app-check-stray.txt"
-tr_check "stops when a check changes the tree: before packaging" tr_not_packaged
+tr_release
+tr_check "runs make check and make app-check, then packages" tr_checked_then_packaged
+tr_check "names no approval source of its own" \
+  eval 'test "$status" = 3 && ! grep -qF "Approving at this machine" "$tmp/out"'
 
 # What galaxy --version prints must be VERSION's.
 printf 'name: galaxy\nversion: "9.9.9"\n' >"$r/tools/galaxy/shard.yml"
@@ -176,32 +139,15 @@ tr_check "refuses galaxy --version's source apart from VERSION" \
   eval 'test "$status" = 1 && tr_says "bin/release: tools/galaxy/shard.yml says 9.9.9 but VERSION says 1.2.3. Bump both." && tr_nothing_ran'
 git -C "$r" reset --quiet --hard HEAD~1
 
-git -C "$r" switch --quiet -c development
-tr_release
-tr_check "refuses a branch other than main" \
-  eval 'test "$status" = 1 && tr_says "bin/release: releases are made from main (currently on development)." && tr_nothing_ran'
-git -C "$r" switch --quiet main
-
 # --- The approval source -------------------------------------------------------
 
 # Galaxy names no approval source; a signer's profile does. The sandbox HOME
 # has no file where this one names.
-tr_source="RK_APPROVAL_SOURCE_PATH=$HOME/lib/approval-source.sh"
 tr_args=()
-tr_release CLAUDECODE=1 "$tr_source"
-tr_check "a bare agent run with no approval source is refused" test "$status" = 1
-tr_check "a bare agent run with no approval source is refused: names where it looked" \
-  tr_says "Approving at this machine: there's no approval source at ~/lib/approval-source.sh"
-tr_check "a bare agent run with no approval source is refused: says nothing can approve it" \
-  tr_says "bin/release: no approval source could be loaded, so nothing can approve this release; a dry run needs none."
-tr_check "a bare agent run with no approval source is refused: before anything runs" tr_nothing_ran
-
-tr_release CLAUDECODE=1 "$tr_source"
-tr_check "an agent's dry run needs no approval source" eval 'test "$status" = 3 && tr_packaged'
-
-tr_release CLAUDECODE=1
-tr_check "names no approval source of its own" \
-  eval 'test "$status" = 3 && tr_packaged && ! grep -qF "Approving at this machine" "$tmp/out"'
+tr_release CLAUDECODE=1 "RK_APPROVAL_SOURCE_PATH=$HOME/lib/approval-source.sh"
+tr_check "a real release with no approval source is refused, naming where it looked" \
+  eval 'test "$status" = 1 && tr_says "Approving at this machine: there'"'"'s no approval source at ~/lib/approval-source.sh"'
+tr_check "a real release with no approval source is refused: before anything runs" tr_nothing_ran
 
 echo "release: $passed passed, $failed failed"
 [ "$failed" = 0 ]

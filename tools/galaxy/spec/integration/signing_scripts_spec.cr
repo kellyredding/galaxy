@@ -3,7 +3,6 @@ require "../spec_helper"
 private REPO            = File.expand_path("../../../..", __DIR__)
 private REAL_HOME       = ENV["HOME"]
 private SIGNING_ACCOUNT = "example.1password.com"
-private SIGNING_ITEM    = "op://Example Vault/Example Signing"
 
 # ReleaseKit's words, by Galaxy's variable names.
 private ACCOUNT_GUIDANCE = "GALAXY_SIGNING_OP_ACCOUNT is not set. Set it in your shell profile to the 1Password " \
@@ -13,9 +12,9 @@ private ITEM_GUIDANCE = "GALAXY_SIGNING_OP_ITEM is not set. Set it in your shell
                         "(bin/signing-identity create prints it):\n  export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'\n"
 private MALFORMED_GUIDANCE = "GALAXY_SIGNING_OP_ITEM must be a 1Password item, op://VAULT/ITEM, with no field:\n" \
                              "  export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'\n"
-private ADHOC_HINT      = "bin/package --local --sign adhoc"
-private MALFORMED_ITEMS = ["Example Vault/Example Signing", "op://Example Vault", "op://Example Vault/",
-                           "op://Example Vault/Example Signing/signing/p12", "op:// /Example Signing",
+private ADHOC_HINT = "bin/package --local --sign adhoc"
+# The malformed shapes ReleaseKit's own specs don't try.
+private MALFORMED_ITEMS = ["Example Vault/Example Signing", "op://Example Vault/", "op:// /Example Signing",
                            "op://Example Vault/ "]
 
 # Stand-ins every run gets: an Apple Silicon Mac on macOS 26 with every tool
@@ -67,82 +66,35 @@ end
 
 private OP_SIGNED_OUT = "echo '[ERROR] You are not currently signed in. Please run `op signin --help`' >&2\nexit 1"
 
+# ReleaseKit's own specs cover the signing variables' refusals; these hold the
+# scripts to Galaxy's variable names, and keep what those specs don't try.
 describe "the signing scripts" do
   account = {"GALAXY_SIGNING_OP_ACCOUNT" => SIGNING_ACCOUNT}
-  item = {"GALAXY_SIGNING_OP_ITEM" => SIGNING_ITEM}
 
   # create refuses first while certificates/release.der pins the identity.
-  it "signing-identity exits 2 naming an unset or empty account, or an item that isn't op://VAULT/ITEM" do
-    ["show"].each do |command|
-      code, stdout, stderr = run_script("bin/signing-identity", [command], {} of String => String)
-      code.should eq(2), command
-      stderr.should eq("bin/signing-identity: #{ACCOUNT_GUIDANCE}"), command
-      stdout.should be_empty
-
-      code, _, stderr = run_script("bin/signing-identity", [command], item.merge({"GALAXY_SIGNING_OP_ACCOUNT" => ""}))
-      code.should eq(2), command
-      stderr.should eq("bin/signing-identity: #{ACCOUNT_GUIDANCE}"), command
-
-      MALFORMED_ITEMS.each do |reference|
-        code, _, stderr = run_script("bin/signing-identity", [command], account.merge({"GALAXY_SIGNING_OP_ITEM" => reference}))
-        code.should eq(2), reference
-        stderr.should eq("bin/signing-identity: #{MALFORMED_GUIDANCE}"), reference
-        stderr.should_not contain("Example")
-      end
-    end
-  end
-
-  # PATH holds no op, so a run past the check stops there rather than reaching 1Password.
-  it "signing-identity gets past the check with the account alone, or both" do
-    ["show"].each do |command|
-      [account, account.merge(item)].each do |signing|
-        code, _, stderr = run_script("bin/signing-identity", [command], signing)
-        code.should eq(1), command
-        stderr.should eq("bin/signing-identity: the 1Password CLI (op) is not installed.\n")
-      end
-    end
-  end
-
-  # The kit's default, local_sign=op: a local build signs with the release identity or not at all.
-  it "bin/package refuses a local build without op before any check, offering ad hoc" do
-    code, stdout, stderr = run_script("bin/package", ["--local", "--out", "/nonexistent/dist"], account.merge(item))
-    code.should eq(1)
-    stderr.should start_with("bin/package: local_sign=op signs a local build with the release identity, and the " \
-                             "1Password CLI (op) is not installed.\n")
-    stderr.should contain(ADHOC_HINT)
+  it "signing-identity exits 2 naming an unset account, or an item that isn't op://VAULT/ITEM" do
+    code, stdout, stderr = run_script("bin/signing-identity", ["show"], {} of String => String)
+    code.should eq(2)
+    stderr.should eq("bin/signing-identity: #{ACCOUNT_GUIDANCE}")
     stdout.should be_empty
+
+    MALFORMED_ITEMS.each do |reference|
+      code, _, stderr = run_script("bin/signing-identity", ["show"], account.merge({"GALAXY_SIGNING_OP_ITEM" => reference}))
+      code.should eq(2), reference
+      stderr.should eq("bin/signing-identity: #{MALFORMED_GUIDANCE}"), reference
+    end
   end
 
-  it "bin/package exits 2 naming each variable that is unset or empty, offering ad hoc" do
-    args = ["--local", "--out", "/nonexistent/dist"]
-    op = {"op" => OP_SIGNED_OUT}
-    code, stdout, stderr = run_script("bin/package", args, {} of String => String, op)
+  it "bin/package exits 2 naming each unset variable, offering ad hoc" do
+    code, stdout, stderr = run_script("bin/package", ["--local", "--out", "/nonexistent/dist"],
+      {} of String => String, {"op" => OP_SIGNED_OUT})
     code.should eq(2)
     stderr.should start_with("bin/package: #{ACCOUNT_GUIDANCE}bin/package: #{ITEM_GUIDANCE}")
     stderr.should contain(ADHOC_HINT)
     stdout.should be_empty
-
-    code, _, stderr = run_script("bin/package", args, item.merge({"GALAXY_SIGNING_OP_ACCOUNT" => ""}), op)
-    code.should eq(2)
-    stderr.should start_with("bin/package: #{ACCOUNT_GUIDANCE}")
-    stderr.should_not contain("GALAXY_SIGNING_OP_ITEM")
-
-    MALFORMED_ITEMS.each do |reference|
-      code, _, stderr = run_script("bin/package", args, account.merge({"GALAXY_SIGNING_OP_ITEM" => reference}), op)
-      code.should eq(2), reference
-      stderr.should start_with("bin/package: #{MALFORMED_GUIDANCE}"), reference
-    end
   end
 
-  it "bin/package gets past the check when both are set, stopping at its checks" do
-    code, _, stderr = run_script("bin/package", ["--local", "--out", "/nonexistent/dist"], account.merge(item),
-      {"op" => OP_SIGNED_OUT})
-    code.should eq(1)
-    stderr.should_not contain("GALAXY_SIGNING_OP")
-    # The sweep and the build fail side by side, either first.
-    stderr.should match(/^bin\/package: [a-z, -]+ failed; nothing was packaged or signed\.$/m)
-  end
-
+  # ReleaseKit's specs have no case for this refusal.
   it "bin/package refuses an Intel Mac before any check, signing either way" do
     [["--local", "--out", "/nonexistent/dist"], ["--local", "--sign", "adhoc", "--out", "/nonexistent/dist"]].each do |args|
       code, _, stderr = run_script("bin/package", args, {} of String => String, {"uname" => "echo x86_64"})
