@@ -33,6 +33,124 @@ private def read_artifacts_log(log_path : Path) : Array(String)
   File.read_lines(log_path).reject(&.empty?)
 end
 
+# Runs the block with a listener on the spec's galaxy.sock and returns the
+# paths of the file.written events it heard.
+private def capture_written_paths(&) : Array(String)
+  socket_path = (SPEC_GALAXY_DIR / "galaxy.sock").to_s
+  lines = [] of String
+  server = UNIXServer.new(socket_path)
+  spawn do
+    while client = server.accept?
+      if line = client.gets
+        lines << line
+      end
+      client.close
+    end
+  end
+
+  yield
+  sleep 100.milliseconds
+
+  lines.compact_map do |line|
+    parsed = JSON.parse(line)
+    next unless parsed["event"].as_s == GalaxyLedger::Hooks::OnPostToolUse::WRITTEN_EVENT
+    parsed["ref"].as_s
+  end
+ensure
+  server.try(&.close)
+  File.delete?(socket_path) if socket_path
+end
+
+private def post_tool_use_input(
+  session_id : String, tool_name : String, file_path : String, cwd : String? = nil,
+) : String
+  input = {
+    "session_id"      => JSON::Any.new(session_id),
+    "tool_name"       => JSON::Any.new(tool_name),
+    "tool_input"      => JSON::Any.new({"file_path" => JSON::Any.new(file_path)}),
+    "tool_response"   => JSON::Any.new("success"),
+    "hook_event_name" => JSON::Any.new("PostToolUse"),
+  }
+  input["cwd"] = JSON::Any.new(cwd) if cwd
+  input.to_json
+end
+
+describe "OnPostToolUse.written_path" do
+  it "keeps an absolute path, normalised" do
+    GalaxyLedger::Hooks::OnPostToolUse
+      .written_path("/work/app/./src/../lib/a.cr", "/elsewhere")
+      .should eq("/work/app/lib/a.cr")
+  end
+
+  it "resolves a relative path against the session's working folder" do
+    GalaxyLedger::Hooks::OnPostToolUse
+      .written_path("src/a.cr", "/work/app")
+      .should eq("/work/app/src/a.cr")
+    GalaxyLedger::Hooks::OnPostToolUse
+      .written_path("../notes.md", "/work/app")
+      .should eq("/work/notes.md")
+  end
+
+  it "gives nothing for a relative path with no absolute folder to resolve it by" do
+    GalaxyLedger::Hooks::OnPostToolUse.written_path("src/a.cr", nil).should be_nil
+    GalaxyLedger::Hooks::OnPostToolUse.written_path("src/a.cr", "work").should be_nil
+  end
+
+  it "gives nothing for an empty path" do
+    GalaxyLedger::Hooks::OnPostToolUse.written_path("", "/work").should be_nil
+  end
+end
+
+describe "OnPostToolUse telling Galaxy what was written" do
+  it "sends the path an Edit touched" do
+    session_id = "post-tool-written-#{rand(100000)}"
+    GalaxyLedger::Database.create_session(session_id)
+
+    paths = capture_written_paths do
+      input = post_tool_use_input(session_id, "Edit", "/work/app/src/a.cr", cwd: "/work/app")
+      run_binary(["on-post-tool-use"], stdin: input)[:status].should eq(0)
+    end
+
+    paths.should eq(["/work/app/src/a.cr"])
+  end
+
+  it "sends a Write's relative path resolved against the session's folder" do
+    session_id = "post-tool-written-#{rand(100000)}"
+    GalaxyLedger::Database.create_session(session_id)
+
+    paths = capture_written_paths do
+      input = post_tool_use_input(session_id, "Write", "notes/new.md", cwd: "/work/app")
+      run_binary(["on-post-tool-use"], stdin: input)[:status].should eq(0)
+    end
+
+    paths.should eq(["/work/app/notes/new.md"])
+  end
+
+  it "sends nothing for a relative path the hook cannot resolve" do
+    session_id = "post-tool-written-#{rand(100000)}"
+    GalaxyLedger::Database.create_session(session_id)
+
+    paths = capture_written_paths do
+      input = post_tool_use_input(session_id, "Write", "notes/new.md")
+      run_binary(["on-post-tool-use"], stdin: input)[:status].should eq(0)
+    end
+
+    paths.should be_empty
+  end
+
+  it "sends nothing for a Read" do
+    session_id = "post-tool-written-#{rand(100000)}"
+    GalaxyLedger::Database.create_session(session_id)
+
+    paths = capture_written_paths do
+      input = post_tool_use_input(session_id, "Read", "/work/app/src/a.cr", cwd: "/work/app")
+      run_binary(["on-post-tool-use"], stdin: input)[:status].should eq(0)
+    end
+
+    paths.should be_empty
+  end
+end
+
 describe "OnPostToolUse GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
     ENV["GALAXY_SKIP_HOOKS"] = "1"

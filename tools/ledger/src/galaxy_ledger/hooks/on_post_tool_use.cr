@@ -6,10 +6,25 @@ module GalaxyLedger
     # - Resolves session by Claude Code PID
     # - Tracks file operations (Read, Edit, Write, Glob, Grep) via session_files DB table
     # - Detects file types via path-convention matching
+    # - Tells Galaxy.app the path an Edit or Write touched, for its file index
     class OnPostToolUse
+      # The socket event naming a file an agent just edited or wrote.
+      WRITTEN_EVENT = "file.written"
+
       @stdin_session_identifier : String?
+      @stdin_cwd : String?
       @tool_name : String?
       @tool_input : JSON::Any?
+
+      # `file_path` as an absolute path, a relative one resolved against the
+      # session's working folder; nil when there is nothing to resolve it by.
+      def self.written_path(file_path : String, cwd : String?) : String?
+        return nil if file_path.empty?
+        path = Path.posix(file_path)
+        return path.normalize.to_s if path.absolute?
+        return nil unless cwd && Path.posix(cwd).absolute?
+        Path.posix(cwd).join(path).normalize.to_s
+      end
 
       def run
         # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from claude -p one-shots)
@@ -60,6 +75,7 @@ module GalaxyLedger
 
           json = JSON.parse(input)
           @stdin_session_identifier = json["session_id"]?.try(&.as_s?)
+          @stdin_cwd = json["cwd"]?.try(&.as_s?)
           @tool_name = json["tool_name"]?.try(&.as_s?)
           @tool_input = json["tool_input"]?
         rescue
@@ -93,6 +109,8 @@ module GalaxyLedger
           ledger_session_id, file_path, :edit,
           file_type: file_type,
         )
+
+        publish_written(ledger_session_id, file_path)
       end
 
       private def process_write(ledger_session_id : Int64)
@@ -108,7 +126,21 @@ module GalaxyLedger
           file_type: file_type,
         )
 
+        publish_written(ledger_session_id, file_path)
         detect_and_store_artifact(ledger_session_id, file_path) unless Helpers.driven?
+      end
+
+      # The file index's event stream reports a write seconds late, or drops
+      # it, so Galaxy is told directly.
+      private def publish_written(ledger_session_id : Int64, file_path : String)
+        path = self.class.written_path(file_path, @stdin_cwd)
+        return unless path
+
+        EventPublisher.publish(
+          ledger_session_id: ledger_session_id,
+          event: WRITTEN_EVENT,
+          ref: path,
+        )
       end
 
       private def process_search(ledger_session_id : Int64)
