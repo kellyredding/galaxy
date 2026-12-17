@@ -38,8 +38,12 @@ def with_helper_dir(&)
   end
 end
 
+# Answers --start-check alone, as the real helper does, before BODY runs.
+START_CHECK = %(if [ "$#" = 1 ] && [ "$1" = --start-check ]; then\n) +
+              %(  echo "releasekit-update starts"\n  exit 0\nfi)
+
 def write_script(path : Path, body : String)
-  File.write(path, "#!/bin/sh\n#{body}\n")
+  File.write(path, "#!/bin/sh\n#{START_CHECK}\n#{body}\n")
   File.chmod(path, 0o755)
 end
 
