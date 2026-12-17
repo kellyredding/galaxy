@@ -57,7 +57,7 @@ describe Galaxy::Doctor do
 
     # Crystal's Process.run would run a file that isn't a program through a
     # shell, as galaxy update's forwarder never does.
-    it "runs nothing for a helper that isn't a program, then its own checks" do
+    it "says ReleaseKit's doctor line for a helper that isn't a program, running nothing, then its own checks" do
       with_helper_dir do |dir|
         helper = dir / "releasekit-update"
         File.write(helper, "touch '#{dir}/ran'\n")
@@ -65,7 +65,7 @@ describe Galaxy::Doctor do
         output = IO::Memory.new
         error = IO::Memory.new
         Galaxy::Doctor.run(dir, output, error, fine).should eq(1)
-        error.to_s.should eq("Error: could not run #{helper}.\n")
+        error.to_s.should start_with("Error: there's no releasekit-update in #{dir}, so this copy of Galaxy can't check its install; ")
         File.exists?(dir / "ran").should be_false
         output.to_s.should contain("ok   Newest backup")
       end

@@ -48,19 +48,18 @@ module Galaxy
     # Runs the helper beside this executable with the words as given and
     # returns its status; galaxy doctor forwards through it too. `missing` is
     # ReleaseKit's line for a folder with no helper, `cant_run` its line for a
-    # helper there that can't be run. With no `cant_run` (the doctor's: the kit
-    # has no such line for it), a helper that isn't executable counts as missing.
+    # helper there that can't be run. With no `cant_run` (the doctor's), a
+    # helper that isn't a program counts as missing, as the kit's doctor has it.
     def forward(args : Array(String), folder : Path, error : IO,
                 missing : Path -> String, cant_run : (Path -> String)?,
                 output : Process::Stdio = Process::Redirect::Inherit) : Int32
       helper = folder / HELPER
-      # Nothing there, a link to nothing included.
-      present = cant_run ? File.exists?(helper) : File.file?(helper) && File::Info.executable?(helper)
-      unless present
+      unless program?(helper)
+        # Nothing there, a link to nothing included, is missing to the update.
+        return not_run(helper, cant_run, error) if cant_run && File.exists?(helper)
         error.puts missing.call(folder)
         return 1
       end
-      return not_run(helper, cant_run, error) unless program?(helper)
 
       # Ctrl-C, or a hang-up or TERM to the group, reaches the helper too: it
       # ends first, and its status says so. Trapped, so it starts with defaults.
