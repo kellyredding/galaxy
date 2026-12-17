@@ -176,7 +176,7 @@ describe GalaxyLedger::EventPublisher do
             event: "session:ready",
             ref: "clear",
             socket_path: socket_path,
-            backoff: [50.milliseconds, 50.milliseconds],
+            backoff: [50.milliseconds, 1.second],
             failure_log_path: log_path,
           ).should be_true
         end
@@ -187,7 +187,8 @@ describe GalaxyLedger::EventPublisher do
         sleep 150.milliseconds
         accepted.should eq(1)
         elapsed.should be >= 50.milliseconds
-        elapsed.should be < 100.milliseconds
+        # A third attempt would first wait out the second, longer pause.
+        elapsed.should be < 1.second
         File.exists?(log_path).should be_false
       ensure
         server.try(&.close)
