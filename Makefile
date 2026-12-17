@@ -245,19 +245,20 @@ RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
 
 # The tests of the repository's own scripts, in make check, which scripts/land
 # runs whenever a landing touches anything outside one tool or the app.
-scripts-check: hooks-test releasekit-check package-test release-test signing-test
+SCRIPT_TESTS = hooks-test releasekit-check package-test release-test signing-test
+scripts-check: $(SCRIPT_TESTS)
 
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy
 
-# The pre-commit gate: the audit and the scripts' tests, then every tool's own
-# lint + build + specs, side by side, each tool's output whole in its own log
+# The pre-commit gate: the audit, then the scripts' tests and every tool's own
+# lint + build + specs, all side by side, each one's output whole in its own log
 # (scripts/checks, through ReleaseKit's runner), then ReleaseKit's forwarder
 # test on the galaxy they built. make 3.81, the one macOS ships, can't keep -j's output
 # apart by target, which is why the runner runs them rather than -j.
 #
 # Deliberately not wired into `all`, which is a build target. A release gate:
 # run on a clean commit, its last line records it for that commit's release.
-check: audit scripts-check
-	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(TOOLS)
+check: audit
+	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(SCRIPT_TESTS) $(TOOLS)
 	@$(MAKE) --no-print-directory forwarder-test
 	@$(RK_GATE_PASSED)

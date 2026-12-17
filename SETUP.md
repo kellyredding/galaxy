@@ -116,8 +116,8 @@ fails there.
 
 ```bash
 make hooks                 # once per checkout: turn on the commit hooks
-make check                 # disclosure audit, the scripts' tests and the vendored
-                           # ReleaseKit's check, then every tool's lint + specs
+make check                 # disclosure audit, then side by side the scripts' tests,
+                           # the vendored ReleaseKit's check and every tool's lint + specs
 make app-check             # the app's Debug build and its smoke checks
 make install-test          # install.sh held to ReleaseKit's rules, on an ad hoc archive
 make -C tools/ledger dev   # one tool's development binary

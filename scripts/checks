@@ -2,10 +2,11 @@
 #
 # checks: run the named checks side by side through ReleaseKit's runner, each
 # tool's `make check` (or the app's, for `app`) by its target in the root
-# Makefile. The root `make check` runs every tool's through it, and
+# Makefile, and a root target named NAME-test or NAME-check as it is. The root
+# `make check` runs every tool's and the scripts' tests through it, and
 # scripts/land runs the ones its change needs.
 #
-#   scripts/checks <tool | app> ...
+#   scripts/checks <tool | app | NAME-test | NAME-check> ...
 #
 # Exit 0 every check passed; 1 one failed; 2 usage.
 
@@ -15,15 +16,20 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 ck_usage() {
-  echo "usage: scripts/checks <tool | app> ...  (tools:$(cd tools && for m in */Makefile; do printf ' %s' "${m%/Makefile}"; done))" >&2
+  echo "usage: scripts/checks <tool | app | NAME-test | NAME-check> ...  (tools:$(cd tools && for m in */Makefile; do printf ' %s' "${m%/Makefile}"; done))" >&2
   exit 2
 }
 [ $# -gt 0 ] || ck_usage
 
 targets=()
 for name in "$@"; do
-  [ "$name" = app ] || [ -f "tools/$name/Makefile" ] || ck_usage
-  targets+=("$name-check")
+  case "$name" in
+    ?*-test | ?*-check) targets+=("$name") ;;
+    *)
+      [ "$name" = app ] || [ -f "tools/$name/Makefile" ] || ck_usage
+      targets+=("$name-check")
+      ;;
+  esac
 done
 
 # The tool's own make runs its steps in order, so it isn't handed this make's
