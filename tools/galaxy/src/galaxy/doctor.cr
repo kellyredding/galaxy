@@ -1,32 +1,23 @@
 module Galaxy
-  # `galaxy doctor`: ReleaseKit's install check (releasekit-update --doctor
-  # beside this executable, through galaxy update's forwarder), then Galaxy's
-  # own checks of what isn't the install's.
+  # `galaxy doctor`: ReleaseKit's install check, through the kit's forwarder,
+  # then Galaxy's own checks of what isn't the install's.
   module Doctor
     extend self
 
     record Finding, ok : Bool, text : String
 
     def run(
-      folder : Path = Updater.own_folder,
+      program : String = Updater.program,
       output : IO = STDOUT,
       error : IO = STDERR,
       own_findings : -> Array(Finding) = -> { [backup_finding_for_config] },
     ) : Int32
-      install_ok = Updater.forward(["--doctor"], folder, error, missing: ->missing_helper(Path), cant_run: nil,
-        output: output).zero?
+      install_ok = Updater.doctor(program, output, error).zero?
 
       findings = own_findings.call
       output.puts
       findings.each { |f| output.puts "#{f.ok ? "ok " : "off"}  #{f.text}" }
       install_ok && findings.all?(&.ok) ? 0 : 1
-    end
-
-    # ReleaseKit's doctor line for a copy with no helper beside it, word for
-    # word (its README, "The app's `doctor`, when it has one, forwards the same way").
-    def missing_helper(folder : Path) : String
-      "Error: there's no #{Updater::HELPER} in #{folder}, so this copy of Galaxy can't check its install; " \
-      "run the installed copy's doctor, or install Galaxy again."
     end
 
     STALE_BACKUP_DAYS = 2

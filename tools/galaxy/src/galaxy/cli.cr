@@ -354,7 +354,7 @@ module Galaxy
     end
 
     private def self.handle_update_command(args : Array(String))
-      exit(Updater.run(args))
+      exit(Updater.update(args))
     end
 
     def self.command_exists?(cmd : String) : Bool
