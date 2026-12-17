@@ -3,7 +3,7 @@ require "../spec_helper"
 private REPO      = File.expand_path("../../../..", __DIR__)
 private REAL_HOME = ENV["HOME"]
 
-private NO_SOURCE = "Approving at this machine: there's no approval source at ~/.a-plus/lib/approval-source.sh\n"
+private NO_SOURCE = "Approving at this machine: there's no approval source at ~/lib/approval-source.sh\n"
 private REFUSAL   = "bin/release: no approval source could be loaded, so nothing can approve this release; " \
                     "a dry run needs none.\n"
 private OFF_MAIN = "bin/release: releases are made from main (currently on spec). Merge into main, then release from it.\n"
@@ -19,7 +19,9 @@ end
 # are made from main" before it fetches, checks, packages or publishes
 # anything. Stand-ins first on PATH record every call to what a release would
 # reach for, and fail it. HOME is a sandbox holding a real login keychain file,
-# and this machine's keychain search list must be as it was after each run.
+# and this machine's keychain search list must be as it was after each run. A
+# run names an approval source where HOME holds none, as a signer's profile
+# would, unless told not to.
 private def with_release_copy(stand_ins : Array(String), &)
   root = Path.new(Dir.tempdir) / "galaxy-release-spec-#{Random.rand(100000)}"
   repo = root / "repo"
@@ -48,11 +50,12 @@ private def with_release_copy(stand_ins : Array(String), &)
     File.chmod(fakes / name, 0o755)
   end
 
-  run = ->(args : Array(String), agent : Bool) do
+  run = ->(args : Array(String), agent : Bool, source : Bool) do
     stdout = IO::Memory.new
     stderr = IO::Memory.new
     env = {"PATH" => "#{fakes}:/usr/bin:/bin", "HOME" => root.to_s}.merge(git)
     env["CLAUDECODE"] = "1" if agent
+    env["RK_APPROVAL_SOURCE_PATH"] = (root / "lib" / "approval-source.sh").to_s if source
     list_before = real_keychain_list
     status = Process.run((repo / "bin" / "release").to_s, args, env: env, clear_env: true,
       output: stdout, error: stderr)
@@ -71,11 +74,10 @@ private def tags(repo : Path) : String
 end
 
 describe "bin/release" do
-  # HOME is the sandbox, with no ~/.a-plus/lib/approval-source.sh.
   it "refuses a real release with no approval source before it runs anything" do
     with_release_copy(["git", "gh", "make", "op", "codesign", "curl", "a-plus"]) do |run, repo, calls|
       [[] of String, ["--fresh"]].each do |args|
-        code, stdout, stderr = run.call(args, true)
+        code, stdout, stderr = run.call(args, true, true)
         code.should eq(1), args.inspect
         stdout.should be_empty
         stderr.should eq(NO_SOURCE + REFUSAL)
@@ -90,7 +92,7 @@ describe "bin/release" do
     with_release_copy(["gh", "make", "op", "codesign", "curl", "a-plus"]) do |run, repo, calls|
       [true, false].each do |agent|
         [["--dry-run"], ["--fresh", "--dry-run"]].each do |args|
-          code, stdout, stderr = run.call(args, agent)
+          code, stdout, stderr = run.call(args, agent, true)
           code.should eq(1), args.inspect
           stdout.should be_empty
           stderr.should eq(NO_SOURCE + OFF_MAIN)
@@ -99,6 +101,16 @@ describe "bin/release" do
       File.exists?(calls).should be_false
       Dir.exists?(repo / "dist").should be_false
       tags(repo).should be_empty
+    end
+  end
+
+  it "names no approval source of its own" do
+    with_release_copy(["gh", "make", "op", "codesign", "curl", "a-plus"]) do |run, repo, calls|
+      code, stdout, stderr = run.call(["--dry-run"], true, false)
+      code.should eq(1)
+      stdout.should be_empty
+      stderr.should eq(OFF_MAIN)
+      File.exists?(calls).should be_false
     end
   end
 end

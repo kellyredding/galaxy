@@ -230,7 +230,7 @@ release-test:
 	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-release
 
 # ReleaseKit's signing over Galaxy's settings, as bin/package runs it, with and
-# without A+'s key source, against stand-ins: only the pinned identity signs.
+# without a key source, against stand-ins: only the pinned identity signs.
 signing-test:
 	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-signing
 

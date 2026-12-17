@@ -7,7 +7,8 @@
 # check, or one that changes the tree, stops the release, naming it, before
 # anything is packaged; that a release off main, or with galaxy --version's
 # source apart from VERSION, is refused; and that a real release with no
-# approval source where A+ installs it is refused, while a dry run goes on.
+# approval source where RK_APPROVAL_SOURCE_PATH names one is refused, while a
+# dry run goes on.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -183,18 +184,24 @@ git -C "$r" switch --quiet main
 
 # --- The approval source -------------------------------------------------------
 
-# The sandbox HOME has no ~/.a-plus/lib/approval-source.sh.
+# Galaxy names no approval source; a signer's profile does. The sandbox HOME
+# has no file where this one names.
+tr_source="RK_APPROVAL_SOURCE_PATH=$HOME/lib/approval-source.sh"
 tr_args=()
-tr_release CLAUDECODE=1
+tr_release CLAUDECODE=1 "$tr_source"
 tr_check "a bare agent run with no approval source is refused" test "$status" = 1
 tr_check "a bare agent run with no approval source is refused: names where it looked" \
-  tr_says "Approving at this machine: there's no approval source at ~/.a-plus/lib/approval-source.sh"
+  tr_says "Approving at this machine: there's no approval source at ~/lib/approval-source.sh"
 tr_check "a bare agent run with no approval source is refused: says nothing can approve it" \
   tr_says "bin/release: no approval source could be loaded, so nothing can approve this release; a dry run needs none."
 tr_check "a bare agent run with no approval source is refused: before anything runs" tr_nothing_ran
 
-tr_release CLAUDECODE=1
+tr_release CLAUDECODE=1 "$tr_source"
 tr_check "an agent's dry run needs no approval source" eval 'test "$status" = 3 && tr_packaged'
+
+tr_release CLAUDECODE=1
+tr_check "names no approval source of its own" \
+  eval 'test "$status" = 3 && tr_packaged && ! grep -qF "Approving at this machine" "$tmp/out"'
 
 echo "release: $passed passed, $failed failed"
 [ "$failed" = 0 ]

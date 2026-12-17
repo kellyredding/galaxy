@@ -41,7 +41,9 @@ installing your changes, and making releases.
 
 For releases, also the 1Password CLI (`op`) and the GitHub CLI (`gh`), both
 signed in, and the two signing variables in your shell profile
-([The signing identity](#the-signing-identity)).
+([The signing identity](#the-signing-identity)). A key source or an approval
+source is set there too, when you have one ([A key source](#a-key-source),
+[Release](#release)).
 
 ## Install your changes
 
@@ -69,8 +71,8 @@ ReleaseKit's install guard, the first line of each tool's `install` recipe
 `~/.local/bin`.
 
 The app is signed with the release identity, which the 1Password CLI (`op`)
-reads from 1Password, or A+'s key source brings
-([Approving a signing on your phone](#approving-a-signing-on-your-phone));
+reads from 1Password, or a key source brings
+([A key source](#a-key-source));
 without either, or without the two variables that say where the identity is
 ([The signing identity](#the-signing-identity)), the build refuses. macOS
 keys an app's privacy permissions to its signature, so a build signed any
@@ -190,12 +192,14 @@ Releases are made from `main` after it catches up with `development`:
    bin/release             # tag vX.Y.Z and publish the GitHub release
    ```
 
-A release is Kelly's. A real release is approved through A+'s approval
-source, `~/.a-plus/lib/approval-source.sh`, which every A+ install writes and
-ReleaseKit loads (`RK_APPROVAL_SOURCE_PATH` in `bin/release`); its options
-are in `bin/release --help`. With no approval source there, a real release is
-refused. `--dry-run` needs none, so any agent may run it and show him what it
-prints.
+A release is Kelly's. A real release is approved through an approval source,
+a bash file another app installs, which ReleaseKit loads from the path
+`RK_APPROVAL_SOURCE_PATH` holds (its README, "An installed approval
+source"). Galaxy names none: a signer with one exports the variable in their
+own shell profile. Its options are then in `bin/release --help`. With the
+variable set and no file there, a real release is refused; unset, there is no
+approval check. `--dry-run` needs none, so any agent may run it and show him
+what it prints.
 
 `bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
 tag in `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
@@ -263,34 +267,24 @@ archive signed ad hoc passes the pin. Signing refuses any other identity, and
 `install.sh` and `bin/release` anything another certificate signed, whatever
 its name.
 
-### Approving a signing on your phone
+### A key source
 
-With A+ installed, Galaxy.app signs through A+'s key source,
-`~/.a-plus/lib/key-source.sh`, which every A+ install writes and ReleaseKit
-loads (`RK_KEY_SOURCE_PATH` in `bin/lib/signing-env.sh`), so a signing can be
-approved on the phone paired with A+ instead of at the machine: when A+ shows
-you away, or when 1Password's approval at the machine times out. That covers
-`galaxy update --local` and `bin/release` alike. The phone's card reads
-"Galaxy.app" and names the version and commit being signed, and hears how the
-signing ended. Whichever way the identity comes, it must be the pinned one,
-and A+'s key source says which way it chose, the phone or this machine.
-Setting `RK_KEY_SOURCE_PATH` points signing at another copy.
+Signing can take the identity through a key source, a bash file another app
+installs, which ReleaseKit loads from the path `RK_KEY_SOURCE_PATH` holds
+(its README, "An installed key source"). Galaxy names none: a signer with one
+exports the variable in their own shell profile, and without it signing is
+1Password at the machine alone. A key source may bring the identity another
+way than 1Password's approval at the machine, and says which way it chose.
+That covers `galaxy update --local` and `bin/release` alike. Whichever way the
+identity comes, it must be the pinned one.
 
 ReleaseKit signs at the machine, saying why in one line, when the key source
-can't be used: `a-plus` is neither on `PATH` nor in `~/.local/bin`, where A+
-links it; users other than its owner can change the file; or it doesn't
-define what Galaxy's signing needs (installing A+ again brings it up to
-date). Without it,
-signing is 1Password at the machine alone.
+can't be used: the command it runs is neither on `PATH` nor in
+`~/.local/bin`; users other than its owner can change the file; or it doesn't
+define what Galaxy's signing needs (installing its app again brings it up to
+date).
 
-Galaxy joins A+'s signing bundle once, from the repository root, approving the
-1Password prompt at the machine (A+'s `SETUP.md` has the rest):
-
-```bash
-. bin/lib/signing-env.sh
-a-plus signing keys enroll "$RK_SIGNING_NAME" --item "$GALAXY_SIGNING_OP_ITEM" \
-  --kind mac-p12 --pin "sha1:$(bin/signing-identity pin)" --title "Galaxy.app"
-```
-
-The item must be in the 1Password account that holds A+'s signing bundle.
-Enrolling changes neither the identity nor its certificate.
+A key source that keeps the identity itself takes it once from the item
+`GALAXY_SIGNING_OP_ITEM` names, under the signing's name, `RK_SIGNING_NAME` in
+`bin/lib/signing-env.sh`, pinned to `bin/signing-identity pin`; its own guide
+says how. That changes neither the identity nor its certificate.

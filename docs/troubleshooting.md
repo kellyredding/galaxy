@@ -50,7 +50,7 @@ and relaunch Galaxy.
 - `OP_BIOMETRIC_UNLOCK_ENABLED=true` does not avoid the App Data prompt.
   MEASURED in a freshly launched Galaxy.
 - An ad-hoc signature: it gives Galaxy a different identity, and the grant
-  stops matching. `bin/package` refuses without `op` or A+'s key source rather
+  stops matching. `bin/package` refuses without `op` or a key source rather
   than falling back, and `install.sh` refuses an archive holding anything
   the release certificate didn't sign.
 

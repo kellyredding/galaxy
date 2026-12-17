@@ -2,9 +2,10 @@
 #
 # test-signing: runs ReleaseKit's vendored sign.sh (rk_sign op) over Galaxy's
 # settings (bin/lib/app.sh), as bin/package does, with a stand-in for A+'s key-source.sh and stand-in op,
-# a-plus, security and codesign first on PATH. Checks that without A+ it signs
-# with 1Password at this machine; that ReleaseKit loads the key source from
-# where A+ installs it, and finds a-plus in ~/.local/bin when PATH lacks it,
+# a-plus, security and codesign first on PATH. Checks that without a key source
+# it signs with 1Password at this machine; that ReleaseKit loads the key source
+# RK_KEY_SOURCE_PATH names, Galaxy naming none, and finds a-plus in
+# ~/.local/bin when PATH lacks it,
 # saying so when it can't use the key source; that the key source names the way
 # it takes; that
 # through it the phone's file and password sign and the card hears how it
@@ -170,17 +171,15 @@ EOF
 
 # Runs rk_sign op, over Galaxy's settings, on a stand-in app with op's outcomes ($1, words) and the
 # variables in TSG_ENV, in an environment of its own. HOME is a fresh $tmp/d
-# with a real login keychain file, so the real ~/.a-plus and ~/.local/bin are
+# with a real login keychain file, so the real home and ~/.local/bin are
 # never seen. TSG_APLUS puts the stand-in a-plus on PATH (path, the default),
 # only in HOME's .local/bin (home), or nowhere (none); PATH holds only the
 # system's own commands besides. TSG_LIB is the file RK_KEY_SOURCE_PATH names
-# (default the stand-in); installed and uninstalled leave that unset, so
-# Galaxy's own path is used, with A+'s key-source.sh or nothing where A+
-# installs it. Its exit status goes to $status, its output to $tmp/out, every
-# stand-in's call to $tmp/d/calls.
+# (default the stand-in); none leaves the variable unset. Its exit status goes
+# to $status, its output to $tmp/out, every stand-in's call to $tmp/d/calls.
 status=0
 tsg_sign() {
-  local path="$tmp/bin:/usr/bin:/bin" lib="${TSG_LIB:-$tmp/key-source.sh}" vars=() aplus_lib="$tmp/d/.a-plus/lib"
+  local path="$tmp/bin:/usr/bin:/bin" lib="${TSG_LIB:-$tmp/key-source.sh}" vars=()
   rm -rf "${tmp:?}/d"
   mkdir -p "$tmp/d/Library/Preferences" "$tmp/d/Library/Keychains"
   : >"$tmp/d/Library/Keychains/login.keychain-db"
@@ -190,11 +189,7 @@ tsg_sign() {
     path) path="$tmp/bin:$tmp/aplus:/usr/bin:/bin" ;;
     home) mkdir -p "$tmp/d/.local/bin" && cp "$tmp/aplus/a-plus" "$tmp/d/.local/bin/" ;;
   esac
-  case "$lib" in
-    installed) mkdir -p "$aplus_lib" && cp "$tmp/key-source.sh" "$aplus_lib/" ;;
-    uninstalled) ;;
-    *) vars+=("RK_KEY_SOURCE_PATH=$lib") ;;
-  esac
+  if [ "$lib" != none ]; then vars+=("RK_KEY_SOURCE_PATH=$lib"); fi
   # shellcheck disable=SC2086 # one outcome a word
   printf '%s\n' $1 >"$tmp/d/op"
   status=0
@@ -273,28 +268,22 @@ tsg_check "a key source but no a-plus: says why it signs at this machine" \
   tsg_says "Signing at this machine: the key source at $tmp/key-source.sh needs a-plus, which isn't on PATH or in ~/.local/bin"
 tsg_check "a key source but no a-plus: names no way" tsg_silent_on "$TSG_WAY_LINE"
 
-# Where A+ installs it, under HOME.
+# The path comes from the environment alone.
 tsg_key_source_path() {
-  env -i HOME="$1" PATH=/usr/bin:/bin ${2:+RK_KEY_SOURCE_PATH="$2"} /bin/bash -c \
-    '. "$1/bin/lib/signing-env.sh" && printf "%s\n" "$RK_KEY_SOURCE_PATH"' _ "$root"
+  env -i HOME="$tmp/d" PATH=/usr/bin:/bin ${1:+RK_KEY_SOURCE_PATH="$1"} /bin/bash -c \
+    '. "$1/bin/lib/signing-env.sh" && printf "%s\n" "${RK_KEY_SOURCE_PATH-unset}"' _ "$root"
 }
-tsg_check "the key source path is HOME's .a-plus/lib/key-source.sh" \
-  test "$(tsg_key_source_path "$tmp/home-lib")" = "$tmp/home-lib/.a-plus/lib/key-source.sh"
-tsg_check "RK_KEY_SOURCE_PATH set before it wins" \
-  test "$(tsg_key_source_path "$tmp/home-lib" "$tmp/elsewhere.sh")" = "$tmp/elsewhere.sh"
+tsg_check "names no key source of its own" test "$(tsg_key_source_path)" = unset
+tsg_check "takes RK_KEY_SOURCE_PATH from the environment" \
+  test "$(tsg_key_source_path "$tmp/elsewhere.sh")" = "$tmp/elsewhere.sh"
 
-TSG_LIB=uninstalled tsg_sign "ok"
-tsg_check "A+'s key source not installed: signs at this machine without it" \
+TSG_LIB=none tsg_sign "ok"
+tsg_check "RK_KEY_SOURCE_PATH unset: signs at this machine without a key source" \
   eval 'test "$status" = 0 && tsg_never "^source " && tsg_never "^a-plus " && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
-tsg_check "A+'s key source not installed: says nothing of A+ or a key source" \
+tsg_check "RK_KEY_SOURCE_PATH unset: says nothing of A+ or a key source" \
   eval 'tsg_silent_on "A+" && tsg_silent_on "key source"'
 
-TSG_LIB=installed tsg_sign "ok"
-tsg_check "A+'s key source installed: takes it" \
-  eval 'test "$status" = 0 && tsg_calls "^source galaxy-mac-release|" 1 && tsg_signed_with "$TSG_PIN"'
-tsg_check "A+'s key source installed: names its way" tsg_says "$TSG_WAY_LINE this machine"
-
-TSG_LIB=installed TSG_APLUS=home TSG_ENV=TSG_ROUTE=phone tsg_sign "ok"
+TSG_APLUS=home TSG_ENV=TSG_ROUTE=phone tsg_sign "ok"
 tsg_check "a-plus only in ~/.local/bin: the key source finds it and takes the phone's way" \
   eval 'test "$status" = 0 && tsg_calls "^a-plus signing source galaxy-mac-release$" 2 && tsg_never "^op " && tsg_signed_with "$TSG_PIN"'
 tsg_check "a-plus only in ~/.local/bin: names its way" tsg_says "$TSG_WAY_LINE the phone"
