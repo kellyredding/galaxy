@@ -197,7 +197,7 @@ tsg_sign() {
   env -i ${TSG_ENV:-} ${vars[@]+"${vars[@]}"} \
     PATH="$path" HOME="$tmp/d" TMPDIR="$tmp/t" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" RK_SIGNING_PAUSE=0 \
     GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM \
-    /bin/bash -c 'set -euo pipefail; RK_ROOT="$1"; . "$RK_ROOT/bin/lib/app.sh"; . "$RK_ROOT/vendor/ReleaseKit/scripts/sign.sh"; rk_sign op "$2"' \
+    /bin/bash -c 'set -euo pipefail; . "$1/bin/lib/app.sh"; . "$1/vendor/ReleaseKit/scripts/sign.sh"; rk_sign op "$2"' \
     _ "$root" "$tmp/Galaxy.app" >"$tmp/out" 2>&1 || status=$?
 }
 
