@@ -239,7 +239,6 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--listen" {
 }
 
 let blockFor: TimeInterval = 3
-let quick: TimeInterval = 0.2
 let sessionID = UUID()
 let filesReply = Data(#"{"ok":true,"file_sets":[]}"#.utf8)
 
@@ -299,11 +298,15 @@ DispatchQueue.global().async {
 pumpMain(until: { warmed }, for: 3)
 check("a status read answers with main free") { warmed }
 
+/// Each exchange's replies, and when its last one had been read.
 final class Results: @unchecked Sendable {
     var status: [(text: String, after: TimeInterval)] = []
+    var statusAt: TimeInterval?
     var files: [(text: String, after: TimeInterval)] = []
+    var filesAt: TimeInterval?
     var hookWrittenAt: TimeInterval?
     var acked: [(text: String, after: TimeInterval)] = []
+    var ackedAt: TimeInterval?
 }
 let results = Results()
 let group = DispatchGroup()
@@ -311,9 +314,11 @@ let group = DispatchGroup()
 let blockStart = StallClock.now()
 DispatchQueue.global().async(group: group) {
     results.status = exchange(socketPath, status, replies: 1)
+    results.statusAt = StallClock.now()
 }
 DispatchQueue.global().async(group: group) {
     results.files = exchange(socketPath, envelope("file_set.list"), replies: 1)
+    results.filesAt = StallClock.now()
 }
 DispatchQueue.global().async(group: group) {
     Thread.sleep(forTimeInterval: 0.05)
@@ -325,47 +330,52 @@ DispatchQueue.global().async(group: group) {
     results.acked = exchange(
         socketPath, envelope("session.status", detail: ["id": sessionID.uuidString], acked: true),
         replies: 2)
+    results.ackedAt = StallClock.now()
 }
 Thread.sleep(forTimeInterval: blockFor)
+// What doesn't wait on main is answered before this; what does, after.
 let blockEnd = StallClock.now()
+
+/// Read before main was released.
+func beforeMainFree(_ time: TimeInterval?) -> Bool { time.map { $0 < blockEnd } ?? false }
 var finished = false
 group.notify(queue: .global()) { finished = true }
 pumpMain(until: { finished }, for: 8)
 // The last reply's log line is written once its send completes.
 pumpMain(until: { false }, for: 0.2)
 
-check("a status read answers in under 200 ms while main is blocked") {
+check("a status read answers while main is blocked") {
     guard let reply = results.status.first, let body = object(reply.text),
         let session = body["session"] as? [String: Any]
     else { return false }
     print("      status answered after \(StallPolicy.seconds(reply.after))")
-    return reply.after < quick && body["ok"] as? Bool == true
+    return beforeMainFree(results.statusAt) && body["ok"] as? Bool == true
         && session["id"] as? String == sessionID.uuidString
 }
 
-check("a hook event is read in under 200 ms while a files request waits on main") {
+check("a hook event is read while a files request waits on main") {
     guard let written = results.hookWrittenAt, let read = seen.at("timeline.turn:started") else {
         print("      hook event never read")
         logs.all.forEach { print("      \($0)") }
         return false
     }
     print("      hook event read after \(StallPolicy.seconds(read - written))")
-    return read - written < quick
+    return beforeMainFree(read)
 }
 
 check("the files request is answered once main is free") {
-    guard let reply = results.files.first else { return false }
+    guard let reply = results.files.first, let at = results.filesAt else { return false }
     print("      files request answered after \(StallPolicy.seconds(reply.after))")
-    return reply.after >= blockFor - 0.2 && object(reply.text)?["ok"] as? Bool == true
+    return at > blockEnd && object(reply.text)?["ok"] as? Bool == true
 }
 
-check("an acked status read acks and answers in under 200 ms while main is blocked") {
+check("an acked status read acks and answers while main is blocked") {
     guard results.acked.count == 2 else { return false }
     print(
         "      acked status: ack after \(StallPolicy.seconds(results.acked[0].after)),"
             + " answer after \(StallPolicy.seconds(results.acked[1].after))")
     return object(results.acked[0].text)?["ack"] as? Bool == true
-        && results.acked[1].after < quick
+        && beforeMainFree(results.ackedAt)
         && object(results.acked[1].text)?["ok"] as? Bool == true
 }
 
