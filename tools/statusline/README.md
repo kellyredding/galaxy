@@ -122,7 +122,7 @@ Statusline › Install points Claude Code at it.
 
 ```bash
 cd tools/statusline
-make check    # Format, build dev binary, run specs, lint
+make check    # Lint, build dev binary, run specs
 make install  # Build release and install to ~/.claude/galaxy/bin/
 ```
 

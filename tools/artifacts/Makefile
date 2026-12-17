@@ -15,10 +15,10 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 # Development
-test: format
+test:
 	../spec-split $(SPEC_SPLIT_N)
 
-test-serial: format
+test-serial:
 	crystal spec
 
 lint:
@@ -28,9 +28,9 @@ format:
 	crystal tool format src spec
 
 # check builds dev binary first (integration specs need it)
-check: dev test lint
+check: lint dev test
 
-dev: deps format
+dev: deps
 	@mkdir -p $(BUILDDIR)
 	crystal build -o $(BUILDDIR)/galaxy-artifacts src/galaxy_artifacts.cr
 

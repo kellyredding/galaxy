@@ -14,10 +14,10 @@ lib/.shards-installed: shard.yml
 	shards install
 	@touch lib/.shards-installed
 
-test: format
+test:
 	../spec-split $(SPEC_SPLIT_N)
 
-test-serial: format
+test-serial:
 	crystal spec
 
 lint:
@@ -26,9 +26,10 @@ lint:
 format:
 	crystal tool format src spec
 
-check: dev test lint
+# check builds dev binary first (integration specs need it)
+check: lint dev test
 
-dev: deps format
+dev: deps
 	@mkdir -p $(BUILDDIR)
 	crystal build -o $(BUILDDIR)/galaxy-agents \
 	  src/galaxy_agents.cr

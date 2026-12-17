@@ -71,6 +71,6 @@ galaxy-agents stats --ledger-session-id 1 --json
 
 ```bash
 cd tools/agents
-make check    # Format, build dev binary, run specs, lint
+make check    # Lint, build dev binary, run specs
 make install  # Build release and install to ~/.claude/galaxy/bin/
 ```

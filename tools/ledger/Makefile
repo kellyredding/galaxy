@@ -17,10 +17,10 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 # Development
-test: format
+test:
 	../spec-split $(SPEC_SPLIT_N)
 
-test-serial: format
+test-serial:
 	crystal spec
 
 # End-to-end accrual checks against a throwaway database.
@@ -46,12 +46,12 @@ format:
 	crystal tool format src spec
 
 # check builds dev binary first (integration specs need it)
-check: dev test lint
+check: lint dev test
 
 # Everything, including the sandbox scenarios.
 check-all: check sandbox
 
-dev: deps format
+dev: deps
 	@mkdir -p $(BUILDDIR)
 	crystal build -o $(BUILDDIR)/galaxy-ledger src/galaxy_ledger.cr
 
