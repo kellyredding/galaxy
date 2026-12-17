@@ -7,7 +7,6 @@
 
 gx_lib="$(dirname "${BASH_SOURCE[0]}")"
 
-RK_DESCRIPTION_NOUN="the app"
 RK_BINARY_ID_PREFIX="com.kellyredding.Galaxy"
 # Runs on macOS 15, but builds only on 26, the machine that builds a release.
 RK_BUILD_MIN_MACOS=26
