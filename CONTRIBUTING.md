@@ -83,11 +83,13 @@ Use placeholders instead:
 `scripts/check-disclosure.sh`, which describe the *shape* of a leak and so
 catch cases nobody anticipated; and a literal denylist kept deliberately
 outside the repository, since a committed list of forbidden strings would be
-the disclosure it prevents. Point at it with `GALAXY_DENYLIST`, or leave it at
-`~/.claude/galaxy/denylist.txt` — sharing one file with the other public repos
-rather than keeping copies that drift. Absent, the audit fails closed rather
-than covering less than it claims; `GALAXY_ALLOW_NO_DENYLIST=1` accepts the
-structural layer alone.
+the disclosure it prevents. Keep it at `~/.claude/galaxy/denylist.txt` —
+sharing one file with the other public repos rather than keeping copies that
+drift — or point one run at another with `GALAXY_DENYLIST`. Absent, the audit
+fails closed rather than covering less than it claims;
+`GALAXY_ALLOW_NO_DENYLIST=1` accepts the structural layer alone. Set either
+for a single command, never in a shell's exports: both are gate variables
+(SETUP.md), and `bin/package` and `bin/release` refuse to run while one is set.
 
 The audit scans git-*tracked* files, so a new file is invisible to it until
 staged. And a leak that reaches a commit is not fixable by a later one — git
