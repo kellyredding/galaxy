@@ -25,12 +25,12 @@ RK_PACKAGE_GATES="app-sweep"
 
 # One build, or the smoke checks, run by ReleaseKit's runner. The kit puts it
 # back inside the build's job, where rk_build runs it, and after its own run.
-# The kit's preflight has just checked the Metal toolchain (RK_XCODE_COMPONENTS),
-# so the app's build doesn't ask xcodebuild again.
+# The kit's preflight has just checked Xcode's components (RK_XCODE_COMPONENTS),
+# so the app's build skips releasekit-xcode-components rather than ask again.
 # shellcheck disable=SC2329 # called by ReleaseKit's side-by-side.sh
 rk_job() {
   case "$1" in
-    build-app) make -C GalaxyApp -o generate -o metal-toolchain release ;;
+    build-app) make -C GalaxyApp -o generate -o releasekit-xcode-components release ;;
     smoke-release) make -C GalaxyApp -o generate -o sweep smoke-release ;;
     build-*) make -C "tools/${1#build-}" build ;;
   esac
