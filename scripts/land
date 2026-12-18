@@ -10,8 +10,8 @@
 # that lands, outside the lock: a change only under tools/<tool>/ runs that
 # tool's check, one under GalaxyApp/ the app's, and any other path the release
 # gates, make check and make app-check, side by side, so each records its pass
-# for the commit and a release of it runs neither again. A check that a record
-# the kit would trust says passed on this very commit, on a clean tree, as
+# for the tree and a release of it runs neither again. A check that a record
+# the kit would trust says passed on this same tree, a clean one, as
 # make full-check leaves, isn't run again (ReleaseKit's gate-record --has).
 # The tree is audited again under the lock before anything moves, since a
 # pushed leak can't be taken back, and a merge commit is refused, so history
@@ -72,7 +72,7 @@ land_checks_for() {
 }
 
 # Of the make targets given, those to run: the rest, a record the kit would
-# trust says passed on this very commit, on a clean tree (gate-record --has,
+# trust says passed on this same tree, a clean one (gate-record --has,
 # README.md "A gate's record"), and are said on stderr as not run again.
 land_untrusted() {
   local target run="" trusted=""
@@ -85,7 +85,7 @@ land_untrusted() {
   done
   trusted="${trusted# }"
   [ -z "$trusted" ] ||
-    echo "land: already passed on $(git rev-parse --short=12 HEAD), so not run again: ${trusted// make / and make }" >&2
+    echo "land: already passed on this same tree (ReleaseKit's record), so not run again: ${trusted// make / and make }" >&2
   echo "${run# }"
 }
 
@@ -168,7 +168,7 @@ if [ -z "${LAND_LOCKED:-}" ]; then
     echo "land: running make audit" >&2
     make --no-print-directory audit </dev/null >&2 ||
       land_refuse "make audit failed: fix it, commit, and land again; nothing moved"
-    # Only the checks no record says passed on this commit run.
+    # Only the checks no record says passed on this same tree run.
     if [ "$checks" = gates ]; then
       run="$(land_untrusted check app-check)"
       if [ -n "$run" ]; then
