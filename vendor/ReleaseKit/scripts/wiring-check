@@ -25,9 +25,10 @@
 #   --approves MESSAGE       a message that approves a release, held as an
 #                            answered question is, the message as both texts
 #   --refuses MESSAGE        one that approves none
-#   --sandbox                runs in a sandboxed HOME (rk_sandbox_home), and
-#                            fails if this machine's keychain search list
-#                            changed meanwhile
+#   --sandbox                runs in a sandboxed HOME (rk_sandbox_home),
+#                            keeping the caller's key and approval source
+#                            paths, and fails if this machine's keychain
+#                            search list changed meanwhile
 #   --root DIR               the app's root (default: the app this copy is
 #                            vendored into, or RK_ROOT, else the working folder)
 #   --package PATH, --release PATH
@@ -97,7 +98,17 @@ rkw_root="${rkw_root:-$PWD}"
 
 rkw_tmp="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-wiring-check.XXXXXX")"
 trap 'rm -rf "${rkw_tmp:?}"; rk_sandbox_guard' EXIT
-if $rkw_sandbox; then rk_sandbox_home "$rkw_tmp/home"; fi
+if $rkw_sandbox; then
+  # The caller's installed key and approval sources count here, as at a
+  # release (the check loads a source, never asks it for anything), so they
+  # outlast the sandbox, which unsets them for a test.
+  rkw_kept=""
+  for rkw_name in $(rk_sandbox_machine_settings); do
+    [[ -z "${!rkw_name+set}" ]] || rkw_kept+="$(declare -p "$rkw_name")"$'\n'
+  done
+  rk_sandbox_home "$rkw_tmp/home"
+  eval "$rkw_kept"
+fi
 : >"$rkw_tmp/messages"
 for rkw_text in ${rkw_texts[@]+"${rkw_texts[@]}"}; do printf '%s\0' "$rkw_text" >>"$rkw_tmp/messages"; done
 

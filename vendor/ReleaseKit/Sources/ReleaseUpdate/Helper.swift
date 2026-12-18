@@ -76,12 +76,17 @@ public enum UpdateHelper {
 
     /// The whole helper, given where it runs from and the words after it:
     /// its settings from the install record, then `Updater.run(arguments:)`.
-    /// 1, said in one line on stderr, when the record can't give them.
+    /// 1, said in one line on stderr, when the record can't give them, or when
+    /// `TestUpdateGuard` refuses the update as a test's.
     /// `--doctor` first runs ReleaseKit's install check instead (`Doctor`),
     /// and `startCheck` alone answers `startedToken`, 0, reading nothing.
+    /// `accountHome` (this account's own home, from the password database)
+    /// and `testMarker` (`RK_SANDBOX` set) are given only by specs.
     public static func run(executable: URL, arguments: [String], runner: UpdateRunner = ProcessUpdateRunner(),
                            console: UpdateConsole = .standard,
-                           home: String = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()) async -> Int32 {
+                           home: String = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(),
+                           accountHome: String? = TestUpdateGuard.accountHome(),
+                           testMarker: Bool = !(ProcessInfo.processInfo.environment["RK_SANDBOX"] ?? "").isEmpty) async -> Int32 {
         if arguments == [startCheck] {
             console.out(startedToken)
             return 0
@@ -102,6 +107,73 @@ public enum UpdateHelper {
             console.err("\(error)")
             return 1
         }
+        // Words it doesn't take are the updater's to refuse, and help changes
+        // nothing; anything else reaches the installer, so it is asked first.
+        if let options = try? UpdateArguments.parse(arguments), !options.help,
+           let refusal = TestUpdateGuard.refusal(executable: executable, settings: settings, home: home,
+                                                 accountHome: accountHome, testMarker: testMarker) {
+            console.err(refusal)
+            return 1
+        }
         return await Updater(settings: settings, runner: runner, console: console).run(arguments: arguments)
+    }
+}
+
+/// The guard on a test's update: no update a test runs replaces the app
+/// installed in this account's own home, which every running copy uses. A
+/// test is known two ways, neither needing more of it than it does already:
+/// the kit's marker, `RK_SANDBOX`, which every harness of the kit's sets; and
+/// a helper that isn't the installed one, as a test's copy of a build is,
+/// since a person's or an agent's `APP update` always runs the installed
+/// copy's. Either, with `HOME` this account's own, refuses before anything is
+/// fetched or run; a sandboxed `HOME` always goes on.
+public enum TestUpdateGuard {
+    /// This account's own home, from the password database, never `HOME`;
+    /// nil when it has none that is a path.
+    public static func accountHome() -> String? {
+        guard let entry = getpwuid(getuid()), let dir = entry.pointee.pw_dir else { return nil }
+        let path = String(cString: dir)
+        return path.hasPrefix("/") ? path : nil
+    }
+
+    /// A path as the filesystem sees it, links resolved.
+    private static func resolved(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// The installed app's root in `home`: the folder above the one its
+    /// command's link in `.local/bin` reaches, when an install record is
+    /// there. Nil when the app isn't installed that way.
+    static func installedRoot(command: String, home: String) -> String? {
+        guard let tool = command.split(separator: " ").first.map(String.init),
+              !tool.isEmpty, !tool.contains("/") else { return nil }
+        let link = URL(fileURLWithPath: home).appendingPathComponent(".local/bin").appendingPathComponent(tool)
+        guard FileManager.default.fileExists(atPath: link.path) else { return nil }
+        let root = link.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: root.appendingPathComponent(UpdateHelper.recordName).path) else {
+            return nil
+        }
+        return resolved(root.path)
+    }
+
+    /// Nil to go on, else the refusal's one line. `home` is `HOME`,
+    /// `accountHome` this account's own (nil when it can't tell), and
+    /// `testMarker` whether `RK_SANDBOX` is set.
+    public static func refusal(executable: URL, settings: UpdateSettings, home: String, accountHome: String?,
+                               testMarker: Bool) -> String? {
+        let ownHome = accountHome.map { resolved($0) == resolved(home) }
+        if testMarker && ownHome != false {
+            return "Error: RK_SANDBOX is set, so this is a test's update, but HOME (\(home)) is this account's own"
+                + " home, or it can't tell; nothing was updated. A test updates only in a sandboxed HOME."
+        }
+        guard ownHome == true, let installed = installedRoot(command: settings.command, home: home) else { return nil }
+        let own = resolved(executable.resolvingSymlinksInPath().deletingLastPathComponent()
+            .deletingLastPathComponent().path)
+        guard own != installed else { return nil }
+        let tool = settings.command.split(separator: " ").first.map(String.init) ?? settings.command
+        let app = settings.displayName ?? tool
+        return "Error: this copy of \(app), at \(own), isn't the install at \(installed) its update would replace,"
+            + " and HOME is this account's own, as when a test runs a build's update; nothing was updated."
+            + " A test updates only in a sandboxed HOME; to update \(app), run \(settings.command)."
     }
 }
