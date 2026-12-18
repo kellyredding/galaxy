@@ -29,7 +29,8 @@ SPEC_SPLIT_N ?= 4
 
 # The linker takes each binary's minimum macOS from this. Unset, it is the
 # building Mac's own version, and older Macs refuse to start the tool.
-export MACOSX_DEPLOYMENT_TARGET = 15.0
+# bin/package sets it from RK_MIN_MACOS for every build it runs, and that wins.
+export MACOSX_DEPLOYMENT_TARGET ?= 15.0
 
 # A release binary for Apple Silicon and Intel in one file. Crystal only
 # compiles the Intel object and prints the link command, so that command is
