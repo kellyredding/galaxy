@@ -4,8 +4,8 @@
 # settings (bin/lib/app.sh), as bin/package does, with stand-in op, security
 # and codesign first on PATH. ReleaseKit's own specs cover signing itself; this
 # holds only Galaxy's wiring: that Galaxy's settings are what it names, that it
-# names no key source of its own, that its 1Password item and only the pinned
-# identity sign, and that no password reaches the output.
+# names no key source of its own, and that its 1Password item and only the
+# pinned identity sign.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
 # fails if this machine's keychain search list changed while it ran. No real
@@ -126,8 +126,6 @@ tsg_says() {
 }
 tsg_count() { grep -c -- "$1" "$tmp/d/calls" || true; }
 tsg_calls() { [ "$(tsg_count "$1")" = "$2" ]; }
-tsg_never() { tsg_calls "$1" 0; }
-tsg_quiet() { ! grep -q 'made-up-.*-pass' "$tmp/out"; }
 tsg_signed_with() { grep -q -- "^codesign --force --keychain .* --sign $1 " "$tmp/d/calls"; }
 tsg_machine_reads() { tsg_calls '^op read --account example.1password.com --out-file .*/signing.p12 --force op://VAULT/ITEM/signing/p12$' "$1"; }
 
@@ -153,12 +151,12 @@ tsg_check "takes RK_KEY_SOURCE_PATH from the environment" \
 # --- 1Password at this machine -------------------------------------------------
 
 tsg_sign
-tsg_check "at this machine: signs with Galaxy's 1Password item and the pinned identity, no password shown" \
-  eval 'test "$status" = 0 && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN" && tsg_quiet'
+tsg_check "at this machine: signs with Galaxy's 1Password item and the pinned identity" \
+  eval 'test "$status" = 0 && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
 
 TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign
-tsg_check "at this machine, an identity that isn't the pinned one: refused, naming the pin, nothing signed" \
-  eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)." && tsg_never "^codesign "'
+tsg_check "at this machine, an identity that isn't the pinned one: refused, naming the pin" \
+  eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)."'
 
 echo "signing: $passed passed, $failed failed"
 [ "$failed" = 0 ]

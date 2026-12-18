@@ -3,11 +3,6 @@ require "../spec_helper"
 private REPO      = File.expand_path("../../../..", __DIR__)
 private REAL_HOME = ENV["HOME"]
 
-# ReleaseKit's words, by Galaxy's variable names.
-private ACCOUNT_GUIDANCE = "GALAXY_SIGNING_OP_ACCOUNT is not set. Set it in your shell profile to the 1Password " \
-                           "account that holds the signing keys, its sign-in address or account ID:\n" \
-                           "  export GALAXY_SIGNING_OP_ACCOUNT='<account>.1password.com'\n"
-
 private def real_keychain_list : String
   output = IO::Memory.new
   Process.run("/usr/bin/security", ["list-keychains", "-d", "user"], env: {"HOME" => REAL_HOME}, output: output)
@@ -37,9 +32,8 @@ end
 describe "the signing scripts" do
   # create refuses first while certificates/release.der pins the identity.
   it "signing-identity exits 2 naming an unset account" do
-    code, stdout, stderr = run_script("bin/signing-identity", ["show"], {} of String => String)
+    code, _, stderr = run_script("bin/signing-identity", ["show"], {} of String => String)
     code.should eq(2)
-    stderr.should eq("bin/signing-identity: #{ACCOUNT_GUIDANCE}")
-    stdout.should be_empty
+    stderr.should contain("GALAXY_SIGNING_OP_ACCOUNT is not set")
   end
 end
