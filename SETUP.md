@@ -193,8 +193,9 @@ types `yes` at their own terminal, and an agent's shell is refused
 (ReleaseKit's README, "Who may release"). `--dry-run` needs neither, so any
 agent may run it and show him what it prints.
 
-`bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
-tag in `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
+`bin/package` and `bin/release` are built over ReleaseKit's cores, vendored at
+a ReleaseKit commit (named in `vendor/ReleaseKit/VERSION`) in
+`vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
 Galaxy's choices, `install.app.sh` the names the installer shares with them,
 `bin/lib/app.sh` the rest, and each script its hooks: `bin/package`'s
 `rk_after_build` runs the optimized smoke checks once every build has ended.
