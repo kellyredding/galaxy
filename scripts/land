@@ -73,19 +73,18 @@ land_checks_for() {
 
 # Of the make targets given, those to run: the rest, a record the kit would
 # trust says passed on this same tree, a clean one (gate-record --has,
-# README.md "A gate's record"), and are said on stderr as not run again.
+# README.md "A gate's record"), and the kit says them as not run again.
 land_untrusted() {
   local target run="" trusted=""
   for target in "$@"; do
     if vendor/ReleaseKit/scripts/gate-record --has "$target"; then
-      trusted="$trusted make $target"
+      trusted="$trusted $target"
     else
       run="$run $target"
     fi
   done
-  trusted="${trusted# }"
-  [ -z "$trusted" ] ||
-    echo "land: already passed on this same tree (ReleaseKit's record), so not run again: ${trusted// make / and make }" >&2
+  # shellcheck disable=SC2086 # a list of make targets
+  rk_gate_say_land_trusted $trusted
   echo "${run# }"
 }
 
@@ -111,6 +110,8 @@ checkout="$(git rev-parse --show-toplevel 2>/dev/null)" ||
 [ "$checkout" != "$canon" ] ||
   land_refuse "run it from the checkout to land, not from the main checkout"
 cd "$checkout"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/gates.sh
+. vendor/ReleaseKit/scripts/gates.sh
 
 branch="$(git symbolic-ref --quiet --short HEAD)" ||
   land_refuse "this checkout is detached: switch to the branch to land"
