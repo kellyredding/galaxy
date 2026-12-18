@@ -1,6 +1,6 @@
 module Galaxy
-  # `galaxy update` and the doctor's install check run ReleaseKit's forwarder
-  # through /bin/bash (its README, "A program in another language").
+  # `galaxy update` and `galaxy doctor` exec ReleaseKit's forwarder through
+  # /bin/bash (its README, "A program in another language").
   module Updater
     extend self
 
@@ -16,40 +16,32 @@ module Galaxy
     end
 
     # bash's arguments for the forwarder's COMMAND, update or doctor, run for
-    # PROGRAM with the words after it.
-    def forward_args(command : String, program : String, words : Array(String)) : Array(String)
-      ["-c", RK_FORWARD, "releasekit-forward", command, "Galaxy", program] + words
+    # PROGRAM with the words after it; OWN_CHECKS the doctor's entry back.
+    def forward_args(command : String, program : String, words : Array(String), own_checks : String? = nil) : Array(String)
+      head = own_checks ? [command, "--own-checks", own_checks] : [command]
+      ["-c", RK_FORWARD, "releasekit-forward"] + head + ["Galaxy", program] + words
     end
 
     # Becomes bash, which runs the helper and exits with its status; returns 1
     # only when bash itself can't start.
     def update(words : Array(String), program : String = self.program, error : IO = STDERR, bash : String = BASH) : Int32
+      hand_over(bash, forward_args("update", program, words), error)
+    end
+
+    # Becomes bash, which runs the helper's doctor, then execs Galaxy's own
+    # checks (Doctor::ENTRY) given its status; returns 1 only as update does.
+    def doctor(program : String = self.program, error : IO = STDERR, bash : String = BASH) : Int32
+      hand_over(bash, forward_args("doctor", program, [] of String, own_checks: Doctor::ENTRY), error)
+    end
+
+    private def hand_over(bash : String, args : Array(String), error : IO) : Int32
       # Crystal ignores SIGPIPE as it starts and exec keeps that; bash can't
       # set it back, so the helper and its installer would err, not end.
       Signal::PIPE.reset
-      Process.exec(bash, forward_args("update", program, words))
+      Process.exec(bash, args)
     rescue IO::Error # File::Error is one
       error.puts NO_BASH
       1
-    end
-
-    # Waited out while the doctor's bash runs: trapped, never ignored, so bash
-    # and the helper start with each one's default.
-    STOP = [Signal::INT, Signal::QUIT, Signal::HUP, Signal::TERM]
-
-    # Runs the kit's doctor as a child, SIGPIPE at its default as for the
-    # update, and returns its status, 128 + N after a signal N.
-    def doctor(program : String = self.program, output : IO = STDOUT, error : IO = STDERR, bash : String = BASH) : Int32
-      Signal::PIPE.reset
-      STOP.each { |signal| signal.trap { } }
-      CLI.exit_code_for(Process.run(bash, forward_args("doctor", program, [] of String),
-        input: :inherit, output: output, error: error))
-    rescue IO::Error # File::Error is one
-      error.puts NO_BASH
-      1
-    ensure
-      STOP.each(&.reset)
-      Signal::PIPE.ignore
     end
   end
 end

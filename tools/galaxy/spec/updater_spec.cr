@@ -2,13 +2,6 @@ require "./spec_helper"
 
 private VENDORED_FORWARD = File.expand_path("../../../vendor/ReleaseKit/scripts/update-forward.sh", __DIR__)
 private NO_BASH          = "Error: /bin/bash can't be started, so this copy of Galaxy can't update itself or check its install.\n"
-private PIPE_DEFAULT     = "#{128 + Signal::PIPE.value}\n"
-
-# A script line writing FILE with the status of a command that writes to a
-# closed pipe: PIPE_DEFAULT when SIGPIPE ends it, as at its default.
-private def pipe_probe(file : Path) : String
-  %((yes 2>/dev/null; echo $? > '#{file}') | head -n 1 > /dev/null)
-end
 
 # Galaxy's hand-off alone: what the forwarder does is held to the built
 # program by ReleaseKit's forwarder test (make forwarder-test).
@@ -18,6 +11,11 @@ describe Galaxy::Updater do
       words = ["--local", "/tmp/my checkout", "", "preview"]
       Galaxy::Updater.forward_args("update", "/x/galaxy", words).should eq(
         ["-c", File.read(VENDORED_FORWARD), "releasekit-forward", "update", "Galaxy", "/x/galaxy"] + words)
+    end
+
+    it "puts the doctor's entry back into Galaxy after doctor, ahead of Galaxy's name" do
+      Galaxy::Updater.forward_args("doctor", "/x/galaxy", [] of String, own_checks: "doctor-own-checks").should eq(
+        ["-c", File.read(VENDORED_FORWARD), "releasekit-forward", "doctor", "--own-checks", "doctor-own-checks", "Galaxy", "/x/galaxy"])
     end
   end
 
@@ -50,48 +48,17 @@ describe Galaxy::Updater do
     end
   end
 
+  # Execs bash as the update does, so only the built program shows the rest,
+  # held there by the forwarder test's checks 4 and 6 to 8.
   describe ".doctor" do
-    it "runs the helper beside the program with --doctor alone and returns its status" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", %(echo "helper $*"\nexit 3))
-        output = IO::Memory.new
-        Galaxy::Updater.doctor((dir / "galaxy").to_s, output, IO::Memory.new).should eq(3)
-        output.to_s.should eq("helper --doctor\n")
-      end
-    end
-
-    it "returns 128 + N when a signal N ends the helper" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", "kill -TERM $$")
-        Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new).should eq(128 + Signal::TERM.value)
-      end
-    end
-
-    it "starts the helper with SIGPIPE at its default though Galaxy ignores it" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", pipe_probe(dir / "pipe"))
-        Signal::PIPE.ignore
-        Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new).should eq(0)
-        File.read(dir / "pipe").should eq(PIPE_DEFAULT)
-      end
-    end
-
-    it "ignores SIGPIPE again once it's done, bash started or not" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", "exit 0")
-        write_script(dir / "probe", pipe_probe(dir / "pipe"))
-        [Galaxy::Updater::BASH, (dir / "no-bash").to_s].each do |bash|
-          Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new, bash: bash)
-          Process.run((dir / "probe").to_s)
-          File.read(dir / "pipe").should_not eq(PIPE_DEFAULT)
-        end
-      end
-    end
-
     it "says ReleaseKit's line and returns 1 when bash can't start" do
       with_helper_dir do |dir|
         error = IO::Memory.new
-        Galaxy::Updater.doctor((dir / "galaxy").to_s, IO::Memory.new, error, bash: (dir / "no-bash").to_s).should eq(1)
+        begin
+          Galaxy::Updater.doctor((dir / "galaxy").to_s, error, bash: (dir / "no-bash").to_s).should eq(1)
+        ensure
+          Signal::PIPE.ignore
+        end
         error.to_s.should eq(NO_BASH)
       end
     end

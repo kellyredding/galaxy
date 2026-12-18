@@ -1,19 +1,20 @@
 module Galaxy
-  # `galaxy doctor`: ReleaseKit's install check, through the kit's forwarder,
-  # then Galaxy's own checks of what isn't the install's.
+  # `galaxy doctor`'s own checks, of what isn't the install's: ReleaseKit's
+  # forwarder runs them once its doctor has ended (Updater.doctor).
   module Doctor
     extend self
 
+    # The word the forwarder calls Galaxy back with, then the helper's status;
+    # left out of the help, as no user types it.
+    ENTRY = "doctor-own-checks"
+
     record Finding, ok : Bool, text : String
 
-    def run(
-      program : String = Updater.program,
+    def own_checks(
+      status : Int32,
       output : IO = STDOUT,
-      error : IO = STDERR,
       own_findings : -> Array(Finding) = -> { [backup_finding_for_config] },
     ) : Int32
-      status = Updater.doctor(program, output, error)
-
       findings = own_findings.call
       output.puts
       findings.each { |f| output.puts "#{f.ok ? "ok " : "off"}  #{f.text}" }

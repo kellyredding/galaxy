@@ -8,6 +8,11 @@ module Galaxy
     GALAXY_COMMANDS = %w[help version update doctor config backups session marker]
 
     def self.run(args : Array(String))
+      # The doctor's forwarder calls back with the helper's status, first of all.
+      if args.first? == Doctor::ENTRY
+        exit(Doctor.own_checks(args[1]?.try(&.to_i?) || 1))
+      end
+
       # Ahead of the option parser, which would reject `--local` as an unknown
       # flag and take `--version` as a request for this CLI's own version.
       if args.first? == "update"
@@ -103,7 +108,7 @@ module Galaxy
         puts "galaxy #{VERSION}"
         return
       when "doctor"
-        exit(Doctor.run)
+        exit(Updater.doctor)
       when "config"
         handle_config_command(rest)
         return

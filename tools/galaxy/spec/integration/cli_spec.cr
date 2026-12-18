@@ -197,6 +197,30 @@ describe "galaxy CLI" do
     end
   end
 
+  # What ReleaseKit's forwarder execs once the doctor's helper has ended.
+  describe "the doctor's entry" do
+    env = {"GALAXY_DIR" => (SPEC_GALAXY_DIR / "doctor-entry").to_s}
+
+    it "runs Galaxy's own checks and exits with the helper's status, else 1 with one off" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      [{"3", 3}, {"0", 1}].each do |given, want|
+        exit_code, stdout, _ = CLITestHelper.run_cli([Galaxy::Doctor::ENTRY, given], env)
+
+        exit_code.should eq(want)
+        stdout.should contain("off  No backups yet.")
+      end
+    end
+
+    it "is left out of the help" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      _, stdout, _ = CLITestHelper.run_cli(["--help"])
+
+      stdout.should_not contain(Galaxy::Doctor::ENTRY)
+    end
+  end
+
   describe "graceful degradation" do
     it "shows install hint when delegating without claude-persona" do
       pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?

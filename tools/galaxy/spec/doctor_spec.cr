@@ -1,55 +1,28 @@
 require "./spec_helper"
 
-# Stand-in helpers only: the real releasekit-update --doctor unregisters Xcode
-# builds' Launch Services copies.
 describe Galaxy::Doctor do
-  describe ".run" do
+  # Given the helper's status by ReleaseKit's forwarder, once its doctor ended.
+  describe ".own_checks" do
     fine = -> { [Galaxy::Doctor::Finding.new(true, "Newest backup: 2026-12-01")] }
     stale = -> { [Galaxy::Doctor::Finding.new(false, "No backups yet.")] }
 
-    it "runs the helper beside it with --doctor alone, then its own checks" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", %(echo "helper $*"))
-        output = IO::Memory.new
-        Galaxy::Doctor.run((dir / "galaxy").to_s, output, IO::Memory.new, fine).should eq(0)
-        output.to_s.should eq("helper --doctor\n\nok   Newest backup: 2026-12-01\n")
-      end
+    it "says each of its own checks after the helper's lines, and passes when all are fine" do
+      output = IO::Memory.new
+      Galaxy::Doctor.own_checks(0, output, fine).should eq(0)
+      output.to_s.should eq("\nok   Newest backup: 2026-12-01\n")
     end
 
-    it "fails when the helper finds the install off" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", "exit 1")
-        Galaxy::Doctor.run((dir / "galaxy").to_s, IO::Memory.new, IO::Memory.new, fine).should eq(1)
-      end
+    it "fails when one of its own checks is off" do
+      output = IO::Memory.new
+      Galaxy::Doctor.own_checks(0, output, stale).should eq(1)
+      output.to_s.should contain("off  No backups yet.")
     end
 
     it "exits with the helper's status when it isn't 0, its own checks run, off or not" do
       [fine, stale].each do |findings|
-        with_helper_dir do |dir|
-          write_script(dir / "releasekit-update", "exit 3")
-          output = IO::Memory.new
-          Galaxy::Doctor.run((dir / "galaxy").to_s, output, IO::Memory.new, findings).should eq(3)
-          output.to_s.should contain(findings.call.first.text)
-        end
-      end
-    end
-
-    it "fails when one of its own checks is off" do
-      with_helper_dir do |dir|
-        write_script(dir / "releasekit-update", "exit 0")
         output = IO::Memory.new
-        Galaxy::Doctor.run((dir / "galaxy").to_s, output, IO::Memory.new, stale).should eq(1)
-        output.to_s.should contain("off  No backups yet.")
-      end
-    end
-
-    it "fails with no helper beside it, and still runs its own checks" do
-      with_helper_dir do |dir|
-        output = IO::Memory.new
-        error = IO::Memory.new
-        Galaxy::Doctor.run((dir / "galaxy").to_s, output, error, fine).should eq(1)
-        error.to_s.should_not be_empty
-        output.to_s.should contain("ok   Newest backup")
+        Galaxy::Doctor.own_checks(3, output, findings).should eq(3)
+        output.to_s.should contain(findings.call.first.text)
       end
     end
   end
