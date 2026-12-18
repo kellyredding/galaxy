@@ -86,26 +86,11 @@ final class EnrichmentService {
         maxConcurrent: Int = 4,
         timeout: TimeInterval = 10.0
     ) {
-        self.ledgerPath = ledgerPath ?? EnrichmentService.findLedgerPath()
+        self.ledgerPath = ledgerPath
+            ?? "\(NSHomeDirectory())/.claude/galaxy/bin/galaxy-ledger"
         self.maxConcurrent = maxConcurrent
         self.timeout = timeout
         self.circuitBreaker = CircuitBreaker()
-    }
-
-    /// Find the galaxy-ledger binary path
-    private static func findLedgerPath() -> String {
-        let searchPaths = [
-            NSHomeDirectory() + "/.claude/galaxy/bin/galaxy-ledger",
-            NSHomeDirectory() + "/.local/bin/galaxy-ledger",
-            "/usr/local/bin/galaxy-ledger",
-        ]
-        for path in searchPaths {
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return path
-            }
-        }
-        // Fallback
-        return NSHomeDirectory() + "/.claude/galaxy/bin/galaxy-ledger"
     }
 
     /// Enrich session data by calling `galaxy-ledger sessions --json`.
