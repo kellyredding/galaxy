@@ -229,8 +229,8 @@ package-test:
 release-test:
 	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-release
 
-# ReleaseKit's signing over Galaxy's settings, as bin/package runs it, with and
-# without a key source, against stand-ins: only the pinned identity signs.
+# ReleaseKit's signing over Galaxy's settings, as bin/package runs it, against
+# stand-ins: Galaxy's 1Password item, and only the pinned identity, sign.
 signing-test:
 	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-signing
 
