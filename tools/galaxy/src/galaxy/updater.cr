@@ -8,8 +8,9 @@ module Galaxy
 
     BASH = "/bin/bash"
 
-    # ReleaseKit's line for a /bin/bash that won't start, word for word.
-    NO_BASH = "Error: /bin/bash can't be started, so this copy of Galaxy can't update itself or check its install."
+    # ReleaseKit's line for a /bin/bash that won't start: its printf format,
+    # one %s for the app's name, ending in its own newline.
+    NO_BASH = {{ read_file("#{__DIR__}/../../../../vendor/ReleaseKit/scripts/update-forward-no-bash.txt") }} % "Galaxy"
 
     def program : String
       Process.executable_path.not_nil!
@@ -40,7 +41,7 @@ module Galaxy
       Signal::PIPE.reset
       Process.exec(bash, args)
     rescue IO::Error # File::Error is one
-      error.puts NO_BASH
+      error.print NO_BASH
       1
     end
   end
