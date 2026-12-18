@@ -115,6 +115,7 @@ final class EventCoordinator {
     private let debouncer: EventDebouncer
     private let enrichmentService: EnrichmentService
     private weak var sessionManager: SessionManager?
+    private let busyActivity: BusyActivity
 
     /// Event buffer for startup (events received before sync completes)
     private var eventBuffer: [EventEnvelope] = []
@@ -145,8 +146,9 @@ final class EventCoordinator {
     /// mode so it fires regardless of UI mode.
     private var heartbeatTimer: Timer?
 
-    init(sessionManager: SessionManager) {
+    init(sessionManager: SessionManager, busyActivity: BusyActivity) {
         self.sessionManager = sessionManager
+        self.busyActivity = busyActivity
         self.socketListener = SocketListener()
         self.watchListener = WatchSocketListener()
         self.debouncer = EventDebouncer()
@@ -169,7 +171,8 @@ final class EventCoordinator {
                 guard let self else { return RequestAdmission.unknownReply(event: envelope.event) }
                 let data = await self.answerOnMain(envelope)
                 return data
-            })
+            },
+            sendArrived: { [busyActivity] in busyActivity.beginEarly() })
         watchListener.isKnownSession = { SessionsSnapshotStore.shared.isOpen($0) }
         watchListener.isDismissedSession = { SessionsSnapshotStore.shared.isDismissed($0) }
         DrivenWatch.publisher = { [weak self] event, sessionID, detail in

@@ -940,6 +940,26 @@ check("busy: quitting with nothing held logs nothing") {
     return fake.ended == 0 && fake.lines.isEmpty
 }
 
+check("busy: a driver's message begins it off main while main is blocked, and main ends it") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    let begun = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        busy.beginEarly()
+        begun.signal()
+    }
+    let atOnce = begun.wait(timeout: .now() + 2) == .success
+        && fake.begun == 1 && busy.status == "busy activity held, 0 busy sessions"
+    busy.update(busySessions: 1)
+    busy.update(busySessions: 0)
+    fake.advance(BusyActivity.releaseAfter + 0.1)
+    return atOnce && fake.begun == 1 && fake.ended == 1 && fake.live.isEmpty
+        && fake.lines == [
+            "busy activity began early, a driver's message arrived",
+            "busy activity ended, no session busy for 5s",
+        ]
+}
+
 // MARK: - Result
 
 if failures == 0 {

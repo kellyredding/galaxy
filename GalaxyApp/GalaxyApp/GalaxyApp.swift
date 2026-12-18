@@ -274,7 +274,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         stallWatchdog = watchdog
 
         // Start the event system (socket listener + enrichment pipeline)
-        let coordinator = EventCoordinator(sessionManager: SessionManager.shared)
+        let coordinator = EventCoordinator(sessionManager: SessionManager.shared, busyActivity: busy)
         eventCoordinator = coordinator
         coordinator.start()
         watchdog.setSocketProbe { [weak coordinator] answer in

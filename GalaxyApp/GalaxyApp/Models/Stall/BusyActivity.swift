@@ -3,7 +3,8 @@ import Foundation
 /// Tells macOS Galaxy is doing user-initiated work while any session is in a
 /// turn, so a hidden Galaxy isn't put in App Nap while an agent works, and
 /// lets go once none has been for `releaseAfter`, so an idle Galaxy still naps.
-/// `update` and `terminate` are for the main thread; `status`, any thread.
+/// `update` and `terminate` are for the main thread; `beginEarly` and
+/// `status`, any thread.
 final class BusyActivity: @unchecked Sendable {
     /// Not `.userInitiated`, which also holds off idle system sleep: an agent
     /// mid-turn is no reason to keep the Mac awake.
@@ -39,13 +40,12 @@ final class BusyActivity: @unchecked Sendable {
     private let schedule: Schedule
     private let releaseAfter: TimeInterval
 
-    private var token: NSObjectProtocol? // main
-    private var cancelRelease: (() -> Void)? // main
-    private var terminated = false // main
-
     private let lock = NSLock()
+    private var token: NSObjectProtocol? // lock
+    private var cancelRelease: (() -> Void)? // lock
+    private var releaseID = 0 // lock
+    private var terminated = false // lock
     private var busy = 0 // lock
-    private var held = false // lock
 
     init(
         activities: Activities = .process,
@@ -61,60 +61,77 @@ final class BusyActivity: @unchecked Sendable {
 
     var status: String {
         lock.lock(); defer { lock.unlock() }
-        return "busy activity \(held ? "held" : "not held"), \(Self.sessions(busy))"
+        return "busy activity \(token != nil ? "held" : "not held"), \(Self.sessions(busy))"
+    }
+
+    /// A driver's message has arrived for a turn. A napped main thread starts
+    /// the turn only once it wakes, so the activity is taken here instead.
+    /// The release still runs on main, so a message that never becomes a turn
+    /// lets go after `releaseAfter`, as an ended turn does.
+    func beginEarly() {
+        lock.lock()
+        guard !terminated else { return lock.unlock() }
+        let began = token == nil
+        if began { token = activities.begin() }
+        if busy == 0 { scheduleRelease() }
+        lock.unlock()
+        if began { log("busy activity began early, a driver's message arrived") }
     }
 
     func update(busySessions count: Int) {
-        guard !terminated else { return }
-        setState(busy: count, held: token != nil)
+        lock.lock()
+        guard !terminated else { return lock.unlock() }
+        busy = count
+        var began = false
         if count > 0 {
             cancelRelease?()
             cancelRelease = nil
-            guard token == nil else { return }
-            token = activities.begin()
-            setState(busy: count, held: true)
-            log("busy activity began, \(Self.sessions(count))")
+            if token == nil {
+                token = activities.begin()
+                began = true
+            }
         } else if token != nil, cancelRelease == nil {
-            cancelRelease = schedule(releaseAfter) { [weak self] in self?.release() }
+            scheduleRelease()
         }
+        lock.unlock()
+        if began { log("busy activity began, \(Self.sessions(count))") }
     }
 
     func terminate() {
-        guard !terminated else { return }
+        lock.lock()
+        guard !terminated else { return lock.unlock() }
         terminated = true
         cancelRelease?()
         cancelRelease = nil
-        guard let token else { return }
-        activities.end(token)
-        self.token = nil
-        let count = setHeld(false)
-        log("busy activity ended at quit, \(Self.sessions(count))")
+        let ended = token
+        if let ended { activities.end(ended) }
+        token = nil
+        let count = busy
+        lock.unlock()
+        if ended != nil { log("busy activity ended at quit, \(Self.sessions(count))") }
     }
 
-    private func release() {
+    /// Restarts the countdown when one is already running; a release already
+    /// under way on main when it's restarted stands down. The caller holds
+    /// the lock.
+    private func scheduleRelease() {
+        cancelRelease?()
+        releaseID += 1
+        let id = releaseID
+        cancelRelease = schedule(releaseAfter) { [weak self] in self?.release(id) }
+    }
+
+    private func release(_ id: Int) {
+        lock.lock()
+        guard id == releaseID else { return lock.unlock() }
         cancelRelease = nil
-        guard let token, currentBusy() == 0 else { return }
-        activities.end(token)
-        self.token = nil
-        _ = setHeld(false)
-        log("busy activity ended, no session busy for \(Int(releaseAfter))s")
-    }
-
-    private func setState(busy: Int, held: Bool) {
-        lock.lock(); defer { lock.unlock() }
-        self.busy = busy
-        self.held = held
-    }
-
-    private func setHeld(_ value: Bool) -> Int {
-        lock.lock(); defer { lock.unlock() }
-        held = value
-        return busy
-    }
-
-    private func currentBusy() -> Int {
-        lock.lock(); defer { lock.unlock() }
-        return busy
+        let ended = busy == 0 ? token : nil
+        if let ended {
+            activities.end(ended)
+            token = nil
+        }
+        lock.unlock()
+        if ended != nil { log("busy activity ended, no session busy for \(Int(releaseAfter))s") }
     }
 
     private static func sessions(_ count: Int) -> String {
