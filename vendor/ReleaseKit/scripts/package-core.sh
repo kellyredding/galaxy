@@ -440,11 +440,11 @@ rk_gate_check() {
   fi
 }
 # A gate the environment or make's options would narrow is refused before
-# anything is built, as its last line would refuse to record it.
-if (( ${#rkp_gates_run[@]} > 0 )); then
-  rkp_gate_why="$(rk_gate_why)"
-  [[ -z "$rkp_gate_why" ]] || rk_die "the checks wouldn't run as their Makefile says: $rkp_gate_why, then package again."
-fi
+# anything is built, as its last line would refuse to record it. Asked every
+# time, a gate to run or none: a variable the Makefile names may be read by
+# rk_build's own make too, which a record trusted for its gate never covers.
+rkp_gate_why="$(rk_gate_why)"
+[[ -z "$rkp_gate_why" ]] || rk_die "the checks wouldn't run as their Makefile says: $rkp_gate_why, then package again."
 
 # Local builds sign with the release identity whenever op is installed, and
 # fail rather than fall back: an ad-hoc build makes macOS announce a launch

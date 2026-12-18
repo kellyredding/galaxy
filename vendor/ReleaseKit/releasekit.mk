@@ -1,12 +1,15 @@
-# ReleaseKit's three targets, under the same names in every app (README.md,
+# ReleaseKit's four targets, under the same names in every app (README.md,
 # "In every app"), the line that ends each of the app's gates, and the target
 # the cores ask before they run one (releasekit-gate-why). The app's
 # Makefile includes it, wherever it likes, and sets what its installer test
-# expects and what its forwarder test runs:
+# expects, what its forwarder test runs, and what its full check runs:
 #
 #   include vendor/ReleaseKit/releasekit.mk
 #   RK_INSTALL_TEST_ARGS = --expect .example-tool/bin/example-tool --version-cmd .local/bin/example-tool
 #   RK_FORWARDER_TEST_ARGS = --app "Example Tool" .build/release/example-tool
+#   RK_FULL_CHECK_UNIT = check
+#   RK_FULL_CHECK_APP = app-check
+#   RK_FULL_CHECK_INSTALL = install-test
 #
 # A gate its release runs ends with RK_GATE_PASSED, naming what it ran, so a
 # release of the commit it passed on trusts it ("A gate's record"):
@@ -16,7 +19,7 @@
 #
 # and the app names, once, every variable its gates read that the environment
 # could set to change what they run, so a run with one of them set there
-# records nothing, and bin/release and bin/package refuse to run a gate then:
+# records nothing, and bin/release and bin/package refuse to run then:
 #
 #   RK_GATE_VARIABLES = TOOLS SPEC_FILTER
 #
@@ -26,7 +29,7 @@
 RK_MK_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 RK_MK_DEFAULT_GOAL := $(.DEFAULT_GOAL)
 
-.PHONY: releasekit-check install-test forwarder-test
+.PHONY: releasekit-check install-test forwarder-test full-check
 
 releasekit-check:
 	$(RK_MK_DIR)/bin/check
@@ -36,6 +39,14 @@ install-test:
 
 forwarder-test:
 	$(RK_MK_DIR)/test/forwarder $(RK_FORWARDER_TEST_ARGS)
+
+# Every check the app names: its unit and app checks side by side, then its
+# install test once they all passed, then a line for each, inside the keychain
+# guard. Each runs as its Makefile says, as from a shell: make's options to this
+# make (-j's job server, -i, -k) reach none of them through MAKEFLAGS.
+full-check:
+	@env -u MAKEFLAGS -u MFLAGS $(RK_MK_DIR)/bin/keychain-list-guard $(RK_MK_DIR)/bin/full-check \
+	  --unit "$(RK_FULL_CHECK_UNIT)" --app "$(RK_FULL_CHECK_APP)" --install "$(RK_FULL_CHECK_INSTALL)"
 
 # The tree as the first make here found it, read once, as it reads this file:
 # its commit when clean. Exported, so the makes a gate starts in this folder
@@ -69,8 +80,9 @@ RK_GATE_PASSED = $(RK_MK_DIR)/scripts/gate-record --passed $@
 RK_GATE_HAS = $(RK_MK_DIR)/scripts/gate-record --has
 
 # Why a gate run here and now wouldn't run as the Makefile says, and what to
-# change, or nothing: bin/release and bin/package run it before any gate of
-# theirs, into RK_GATE_WHY, and refuse on anything it says.
+# change, or nothing: bin/release and bin/package run it before every package
+# or release, a trusted record or not, into RK_GATE_WHY, and refuse on
+# anything it says.
 .PHONY: releasekit-gate-why
 releasekit-gate-why:
 	@$(RK_MK_DIR)/scripts/gate-record --why >"$${RK_GATE_WHY:-/dev/stdout}"

@@ -193,6 +193,31 @@ fw_cleanup() {
   if $fw_passed; then rm -rf "${fw_sandbox:?}"; fi
 }
 trap fw_cleanup EXIT
+# The reader and the stand-in helper below are the same on every run, so this
+# kit's own spec keeps one of each for all its runs: under its harness's
+# marker, RK_SANDBOX, as RKT_FORWARDER_SETTLE_WAIT is below, and with
+# RKT_FORWARDER_TOOLS a folder of this user's that is no link, a run hard-links
+# them from there rather than build or write them again, so neither is a new
+# file, which macOS checks the first time it starts. The first run to make one
+# keeps it there. Without both, or where a link can't be made, a run makes its
+# own, as every app's does. No app sets RKT_FORWARDER_TOOLS.
+fw_kept=""
+if [ "${RK_SANDBOX:-}" = 1 ] && [ -n "${RKT_FORWARDER_TOOLS:-}" ] && [ -d "$RKT_FORWARDER_TOOLS" ] \
+  && [ ! -L "$RKT_FORWARDER_TOOLS" ] && [ -O "$RKT_FORWARDER_TOOLS" ]; then
+  fw_kept="$RKT_FORWARDER_TOOLS"
+fi
+# Usage: fw_reuse NAME PATH: PATH a hard link to the kept NAME; fails when
+# none is kept, or the link can't be made.
+fw_reuse() { [ -n "$fw_kept" ] && [ -f "$fw_kept/$1" ] && ln "$fw_kept/$1" "$2" 2>/dev/null; }
+# Usage: fw_keep NAME PATH: PATH, just made, kept as NAME for the runs after,
+# read-only, so no write through a link changes it, and by a link and a
+# rename, so a run beside this one finds it whole or not at all.
+fw_keep() {
+  [ -n "$fw_kept" ] || return 0
+  if chmod 555 "$2" && ln "$2" "$fw_kept/.$1.$$" 2>/dev/null; then
+    mv -f "$fw_kept/.$1.$$" "$fw_kept/$1" 2>/dev/null || true
+  fi
+}
 # The reader, `calls PID`, prints the count of Unix system calls the process
 # PID has made, as proc_pidinfo's PROC_PIDTASKINFO gives it (pti_syscalls_unix
 # in <sys/proc_info.h>'s struct proc_taskinfo), and exits 1 once it has ended.
@@ -201,6 +226,7 @@ if ! command -v cc >/dev/null 2>&1; then
   echo "forwarder: no C compiler (cc), which it needs to build its reader of the program's system calls: install Xcode's command line tools (xcode-select --install)" >&2
   exit 2
 fi
+fw_reuse calls "$fw_tools/calls" || {
 cc -O2 -x c -o "$fw_tools/calls" - <<'EOF' || { fw_passed=true; echo "forwarder: cc couldn't build its reader of the program's system calls" >&2; exit 2; }
 #include <libproc.h>
 #include <stdio.h>
@@ -213,6 +239,8 @@ int main(int argc, char **argv) {
   return 0;
 }
 EOF
+fw_keep calls "$fw_tools/calls"
+}
 
 fw_ok() { printf 'ok    %s\n' "$*"; }
 fw_fail() {
@@ -252,6 +280,7 @@ chmod +x "$fw_copy"
 # program to end or settle, never for a moment, and notes whether it was still
 # there; an exit or a signal of its own goes on at once when the behaviour
 # file's second line is waits-unread, its check never reading that note.
+fw_reuse releasekit-update "$fw_sandbox/releasekit-update" || {
 cat >"$fw_sandbox/releasekit-update" <<'EOF'
 #!/bin/bash
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -439,6 +468,8 @@ case "$how" in
 esac
 EOF
 chmod +x "$fw_sandbox/releasekit-update"
+fw_keep releasekit-update "$fw_sandbox/releasekit-update"
+}
 # This test's own process, the parent of every program it runs, which the
 # stand-in never signals.
 echo "$$" >"$fw_sandbox/forwarder.pid"

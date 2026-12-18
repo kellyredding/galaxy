@@ -24,7 +24,7 @@ set -euo pipefail
 
 rkv_paths() {
   printf '%s\n' scripts test/installer test/forwarder bin/side-by-side bin/keychain-list-guard \
-    bin/install-test releasekit.mk Package.swift Sources
+    bin/install-test bin/full-check releasekit.mk Package.swift Sources
 }
 if [[ $# -eq 1 && "$1" == paths ]]; then rkv_paths; exit 0; fi
 

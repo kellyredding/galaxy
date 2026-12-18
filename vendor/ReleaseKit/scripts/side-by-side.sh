@@ -24,6 +24,7 @@ rk_side_by_side() {
   local rk_sbs_pending rk_sbs_stopping=false rk_sbs_traps rk_sbs_monitor=false
   local rk_sbs_grace rk_sbs_started rk_sbs_pids=() rk_sbs_ignored=false
   local rk_sbs_interrupted="" rk_sbs_forking=false rk_sbs_quiet=false
+  local rk_sbs_left rk_sbs_reaped=""
   if [ "${1:-}" = --stop-on-failure ]; then
     rk_sbs_stop_on_failure=true
     shift
@@ -115,10 +116,12 @@ rk_side_by_side() {
       [ -z "$rk_sbs_interrupted" ] || return 130
       [ -z "${rk_sbs_ended[$rk_sbs_i]}" ] || continue
       # The status is written last, so a job is done once it is there, or once
-      # its process is gone, should a signal have ended it first.
-      if $rk_sbs_stopping || [ -f "$rk_sbs_logdir/${rk_sbs_names[$rk_sbs_i]}.status" ] \
+      # its process is gone, should a signal have ended it first, or once the
+      # wait for the last job reaped it.
+      if $rk_sbs_stopping || [ -n "$rk_sbs_reaped" ] \
+        || [ -f "$rk_sbs_logdir/${rk_sbs_names[$rk_sbs_i]}.status" ] \
         || ! kill -0 "${rk_sbs_pids[$rk_sbs_i]}" 2>/dev/null; then
-        rk_sbs_end "$rk_sbs_i" "$rk_sbs_stopping"
+        rk_sbs_end "$rk_sbs_i" "$rk_sbs_stopping" "$rk_sbs_reaped"
         [ -z "$rk_sbs_interrupted" ] || return 130
         rk_sbs_ended[rk_sbs_i]="$rk_sbs_how"
         rk_sbs_pending=$((rk_sbs_pending - 1))
@@ -127,9 +130,16 @@ rk_side_by_side() {
           rk_sbs_stopping=true
           rk_sbs_stop
         fi
+      else
+        rk_sbs_left=$rk_sbs_i
       fi
     done
-    [ "$rk_sbs_pending" = 0 ] || $rk_sbs_stopping || sleep 0.2
+    # The last job is waited for, not polled, so its line comes as it ends.
+    if [ "$rk_sbs_pending" = 1 ] && ! $rk_sbs_stopping; then
+      rk_sbs_await "$rk_sbs_left"
+    else
+      [ "$rk_sbs_pending" = 0 ] || $rk_sbs_stopping || sleep 0.2
+    fi
   done
   [ -z "$rk_sbs_interrupted" ] || return 130
   trap - INT TERM HUP
@@ -198,12 +208,45 @@ rk_sbs_run() {
   exit "$rk_sbs_status"
 }
 
-# Usage: rk_sbs_end INDEX STOPPING. Reaps the job at INDEX, prints how it
-# ended, and sets rk_sbs_how to passed, failed or stopped. With STOPPING true,
-# a job that wrote no status was ended by the stop, not by itself.
+# Usage: rk_sbs_await INDEX: waits for the job at INDEX, the last one
+# running, to end, and sets rk_sbs_reaped to the status its wait reaped, or
+# leaves it empty when none did (the job ended before the wait), for
+# rk_sbs_end to reap it then. A trapped signal ends a wait at once with a
+# status above 128, then runs its trap: an interrupt's sets
+# rk_sbs_interrupted; any other is the caller's own trap (INT, TERM and HUP
+# are this run's), so a status above 128 for a signal it traps is taken for
+# that signal's, not the job's, and the wait goes on.
+rk_sbs_await() {
+  local rk_sbs_pid="${rk_sbs_pids[$1]}" rk_sbs_got rk_sbs_trapped
+  while kill -0 "$rk_sbs_pid" 2>/dev/null; do
+    wait "$rk_sbs_pid" && rk_sbs_got=0 || rk_sbs_got=$?
+    [ -z "$rk_sbs_interrupted" ] || return 0
+    rk_sbs_trapped=""
+    if [ "$rk_sbs_got" -gt 128 ]; then
+      case $((rk_sbs_got - 128)) in
+        1 | 2 | 15) ;;
+        *) rk_sbs_trapped="$(trap -p "$((rk_sbs_got - 128))" 2>/dev/null)" || rk_sbs_trapped="" ;;
+      esac
+    fi
+    if [ -z "$rk_sbs_trapped" ]; then
+      rk_sbs_reaped=$rk_sbs_got
+      return 0
+    fi
+  done
+}
+
+# Usage: rk_sbs_end INDEX STOPPING [STATUS]. Reaps the job at INDEX, or takes
+# STATUS for it when rk_sbs_await's wait reaped it already, so no job is
+# waited for twice; prints how it ended, and sets rk_sbs_how to passed, failed
+# or stopped. With STOPPING true, a job that wrote no status was ended by the
+# stop, not by itself.
 rk_sbs_end() {
   local rk_sbs_status=0 rk_sbs_seconds rk_sbs_job="${rk_sbs_names[$1]}"
-  wait "${rk_sbs_pids[$1]}" || rk_sbs_status=$?
+  if [ -n "${3:-}" ]; then
+    rk_sbs_status=$3
+  else
+    wait "${rk_sbs_pids[$1]}" || rk_sbs_status=$?
+  fi
   [ -z "$rk_sbs_interrupted" ] || return 0
   rk_sbs_pids[$1]=""
   if [ -f "$rk_sbs_logdir/$rk_sbs_job.status" ]; then

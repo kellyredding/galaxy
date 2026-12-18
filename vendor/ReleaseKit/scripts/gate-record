@@ -26,9 +26,9 @@
 #       so a Makefile can skip work a record covers.
 #   gate-record --why
 #       releasekit-gate-why's recipe, which bin/release and bin/package run
-#       before a gate of theirs (rk_gate_why, gates.sh): prints why a gate
-#       make ran here and now wouldn't run as its Makefile says, for the same
-#       reasons, and what to change, two lines; nothing when it would.
+#       before every package or release (rk_gate_why, gates.sh): prints why
+#       a gate make ran here and now wouldn't run as its Makefile says, for
+#       the same reasons, and what to change, two lines; nothing when it would.
 #
 # The record holds the toolchain as the app's own bin/package --toolchain
 # prints it, read from the app's settings. Exit 2 for words it doesn't take,
