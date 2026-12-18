@@ -87,6 +87,23 @@ describe GalaxyLedger::SkillsManager do
       target = File.readlink(symlink_path.to_s)
       target.should eq((GalaxyLedger::SKILLS_DIR / "handoff").to_s)
     end
+
+    it "leaves another Galaxy tool's skill alone" do
+      other_source = GalaxyLedger::SKILLS_DIR.parent.parent / "artifacts" / "skills" / "galaxy:artifact"
+      Dir.mkdir_p(other_source)
+      Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
+      other_symlink = GalaxyLedger::CLAUDE_SKILLS_DIR / "galaxy:artifact"
+      File.symlink(other_source.to_s, other_symlink.to_s)
+
+      GalaxyLedger::SkillsManager.install
+      GalaxyLedger::SkillsManager.uninstall
+
+      File.symlink?(other_symlink).should be_true
+      Dir.exists?(other_source).should be_true
+
+      File.delete(other_symlink)
+      FileUtils.rm_rf(other_source.to_s)
+    end
   end
 
   describe ".uninstall" do
@@ -274,106 +291,6 @@ describe GalaxyLedger::SkillsManager do
       content = GalaxyLedger::SkillsManager::RESUME_SKILL
       content.should contain("lighter than")
       content.should contain("conversation history is intact")
-    end
-  end
-
-  describe "removed skills" do
-    it "does not include ledger:snapshot in LEDGER_SKILLS" do
-      GalaxyLedger::SkillsManager::LEDGER_SKILLS.has_key?("ledger:snapshot").should be_false
-    end
-
-    it "does not include ledger:prune in LEDGER_SKILLS" do
-      GalaxyLedger::SkillsManager::LEDGER_SKILLS.has_key?("ledger:prune").should be_false
-    end
-
-    it "does not include ledger:name in LEDGER_SKILLS" do
-      GalaxyLedger::SkillsManager::LEDGER_SKILLS.has_key?("ledger:name").should be_false
-    end
-
-    it "does not include ledger:artifact in LEDGER_SKILLS" do
-      GalaxyLedger::SkillsManager::LEDGER_SKILLS.has_key?("ledger:artifact").should be_false
-    end
-
-    it "does not include galaxy:artifact in LEDGER_SKILLS (moved to galaxy-artifacts tool)" do
-      GalaxyLedger::SkillsManager::LEDGER_SKILLS.has_key?("galaxy:artifact").should be_false
-    end
-  end
-
-  describe "old skill cleanup" do
-    it "cleans up old skill symlinks on install" do
-      # Seed an old skill directory and symlink
-      old_source = GalaxyLedger::SKILLS_DIR / "ledger:artifact"
-      Dir.mkdir_p(old_source)
-      File.write(old_source / "SKILL.md", "old content")
-      Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
-      old_symlink = GalaxyLedger::CLAUDE_SKILLS_DIR / "ledger:artifact"
-      File.symlink(old_source.to_s, old_symlink.to_s)
-
-      GalaxyLedger::SkillsManager.install
-
-      # Old name cleaned up
-      File.symlink?(old_symlink).should be_false
-      Dir.exists?(old_source).should be_false
-
-      # galaxy:artifact now also cleaned up (moved to galaxy-artifacts tool)
-      Dir.exists?(GalaxyLedger::SKILLS_DIR / "galaxy:artifact").should be_false
-      File.symlink?(GalaxyLedger::CLAUDE_SKILLS_DIR / "galaxy:artifact").should be_false
-    end
-
-    it "cleans up old ledger:snapshot on install" do
-      old_source = GalaxyLedger::SKILLS_DIR / "ledger:snapshot"
-      Dir.mkdir_p(old_source)
-      File.write(old_source / "SKILL.md", "old snapshot skill")
-      Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
-      old_symlink = GalaxyLedger::CLAUDE_SKILLS_DIR / "ledger:snapshot"
-      File.symlink(old_source.to_s, old_symlink.to_s)
-
-      GalaxyLedger::SkillsManager.install
-
-      File.symlink?(old_symlink).should be_false
-      Dir.exists?(old_source).should be_false
-    end
-
-    it "cleans up old ledger:prune on install" do
-      old_source = GalaxyLedger::SKILLS_DIR / "ledger:prune"
-      Dir.mkdir_p(old_source)
-      File.write(old_source / "SKILL.md", "old prune skill")
-      Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
-      old_symlink = GalaxyLedger::CLAUDE_SKILLS_DIR / "ledger:prune"
-      File.symlink(old_source.to_s, old_symlink.to_s)
-
-      GalaxyLedger::SkillsManager.install
-
-      File.symlink?(old_symlink).should be_false
-      Dir.exists?(old_source).should be_false
-    end
-
-    it "cleans up old ledger:name on install" do
-      old_source = GalaxyLedger::SKILLS_DIR / "ledger:name"
-      Dir.mkdir_p(old_source)
-      File.write(old_source / "SKILL.md", "old name skill")
-      Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
-      old_symlink = GalaxyLedger::CLAUDE_SKILLS_DIR / "ledger:name"
-      File.symlink(old_source.to_s, old_symlink.to_s)
-
-      GalaxyLedger::SkillsManager.install
-
-      File.symlink?(old_symlink).should be_false
-      Dir.exists?(old_source).should be_false
-    end
-
-    it "cleans up old skills on uninstall" do
-      old_source = GalaxyLedger::SKILLS_DIR / "ledger:snapshot"
-      Dir.mkdir_p(old_source)
-      File.write(old_source / "SKILL.md", "old snapshot skill")
-      Dir.mkdir_p(GalaxyLedger::CLAUDE_SKILLS_DIR)
-      old_symlink = GalaxyLedger::CLAUDE_SKILLS_DIR / "ledger:snapshot"
-      File.symlink(old_source.to_s, old_symlink.to_s)
-
-      GalaxyLedger::SkillsManager.uninstall
-
-      File.symlink?(old_symlink).should be_false
-      Dir.exists?(old_source).should be_false
     end
   end
 end

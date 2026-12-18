@@ -343,16 +343,6 @@ module GalaxyLedger
       "galaxy:recall"          => RECALL_SKILL,
     }
 
-    # Old skill names to clean up on install (renamed or removed)
-    OLD_SKILL_NAMES = [
-      "ledger:snapshot",
-      "ledger:artifact",
-      "ledger:prune",
-      "ledger:name",
-      "galaxy:artifact", # Moved to galaxy-artifacts tool
-      "ledger:resume",   # Renamed to galaxy:resume
-    ]
-
     struct SkillInfo
       getter name : String
       getter installed : Bool
@@ -375,17 +365,6 @@ module GalaxyLedger
     # symlinks. Skips if a non-Galaxy file/symlink already exists at the
     # target path (won't clobber user-created skills).
     def self.install : Bool
-      # Clean up old skill names (renamed or removed skills)
-      OLD_SKILL_NAMES.each do |old_name|
-        old_source = SKILLS_DIR / old_name
-        old_symlink = CLAUDE_SKILLS_DIR / old_name
-
-        if File.symlink?(old_symlink) && galaxy_symlink?(old_symlink)
-          File.delete(old_symlink)
-        end
-        FileUtils.rm_rf(old_source.to_s) if Dir.exists?(old_source)
-      end
-
       LEDGER_SKILLS.each do |name, content|
         source_dir = SKILLS_DIR / name
         source_file = source_dir / "SKILL.md"
@@ -419,17 +398,6 @@ module GalaxyLedger
 
         # Remove source directory
         FileUtils.rm_rf(source_dir.to_s) if Dir.exists?(source_dir)
-      end
-
-      # Also clean up any old skill names
-      OLD_SKILL_NAMES.each do |old_name|
-        old_source = SKILLS_DIR / old_name
-        old_symlink = CLAUDE_SKILLS_DIR / old_name
-
-        if File.symlink?(old_symlink) && galaxy_symlink?(old_symlink)
-          File.delete(old_symlink)
-        end
-        FileUtils.rm_rf(old_source.to_s) if Dir.exists?(old_source)
       end
 
       true
