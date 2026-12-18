@@ -1667,7 +1667,7 @@ struct ArtifactsView: View {
         }
         presentRevealNotice(
             message: "No app can open this artifact",
-            detail: "\(why), and no app on this Mac is set to "
+            detail: "\(why), and no app on this machine is set to "
                 + "open files like it.",
             path: path
         )
