@@ -70,14 +70,12 @@ ReleaseKit's install guard, the first line of each tool's `install` recipe
 (`tools/build.mk`), refuses anything in or around `~/.claude/galaxy` and
 `~/.local/bin`.
 
-The app is signed with the release identity, which the 1Password CLI (`op`)
-reads from 1Password, or a key source brings
-([A key source](#a-key-source));
-without either, or without the two variables that say where the identity is
-([The signing identity](#the-signing-identity)), the build refuses. macOS
-keys an app's privacy permissions to its signature, so a build signed any
-other way loses them, and `install.sh` refuses an archive holding anything
-not signed with the certificate in `certificates/release.der`.
+The app is signed with the release identity, so it keeps its privacy
+permissions. `op` reads the identity from 1Password, or a key source brings it
+([A key source](#a-key-source)). Without either, or without Galaxy's two
+signing variables ([The signing identity](#the-signing-identity)), the build
+refuses, and `install.sh` takes nothing `certificates/release.der` didn't sign
+(ReleaseKit's README, "Choices" and "The installer").
 `make install-test` runs the installer on an ad hoc archive in a sandboxed
 `HOME`, giving ReleaseKit's installer test that certificate.
 
@@ -87,17 +85,15 @@ setting starts off, and macOS asks when you turn the first one on in Settings
 
 Underneath, that is `bin/package --local`, which writes
 `galaxy-darwin.tar.gz`, and `install.sh --from` that archive. `galaxy update`
-hands both, and every other update, to ReleaseKit's `releasekit-update`, which
-`bin/package` builds into every archive and `install.sh` puts beside `galaxy`
-in `~/.claude/galaxy/bin`, never linked onto `PATH`. `galaxy doctor` runs on
-demand, never after an install: it runs the same helper's install check
-(`releasekit-update --doctor`), then checks Galaxy's backups. The installer
-checks what matters at the end of an install itself.
+hands both, and every other update, to ReleaseKit's `releasekit-update`,
+installed beside `galaxy` in `~/.claude/galaxy/bin`. `galaxy doctor` runs that
+helper's install check, then checks Galaxy's backups (ReleaseKit's README,
+"`releasekit-update --doctor`").
 
 `install.sh` is ReleaseKit's installer, assembled from Galaxy's names and
-hooks in `install.app.sh` by `vendor/ReleaseKit/bin/assemble`. Change
-`install.app.sh`, then assemble again; never edit `install.sh` by hand
-(`make check` refuses one that isn't the assembly).
+hooks in `install.app.sh`. Change `install.app.sh`, then run
+`vendor/ReleaseKit/bin/assemble`; `make check` refuses an `install.sh` edited
+by hand (ReleaseKit's README, "The installer").
 
 ## Apple Silicon and Intel
 
@@ -107,10 +103,8 @@ no slower. Each tool's `build` compiles natively, cross-compiles for Intel and
 joins the two with `lipo` (`tools/build.mk`); the app's `release` builds both
 (`GalaxyApp/Makefile`). The minimum macOS lives in three places that must move
 together: `tools/build.mk`, `GalaxyApp/project.yml` and `RK_MIN_MACOS` in
-`install.app.sh`. `bin/package` and `bin/release` refuse any Mach-O, the
-app's own and every one inside it, missing an architecture `RK_ARCHS` names or
-built for a newer macOS, so a floor moved in one place but not the others
-fails there.
+`install.app.sh`. A floor moved in one place but not the others fails
+packaging (ReleaseKit's README, "Packaging").
 
 ## Build and check without installing
 
@@ -125,15 +119,14 @@ make -C tools/ledger dev   # one tool's development binary
 
 Run `make check` before committing. `make audit` on its own is quick: this
 repository is public, and it refuses employer- and deployment-specific details.
+`make check` runs ReleaseKit's forwarder test, which needs `cc` from Xcode's
+command line tools.
 
-`make check` and `make app-check` are the release's gates. Run on a clean
-committed tree, as written (no `-i`, `-o` or `VAR=value`), each records that
-it passed on that commit (ReleaseKit's README, "A gate's record"), and a
-release of that commit doesn't run it again. `make app-check`'s record covers
-`make app-sweep`, the gate `bin/package` runs beside the build. A gate run
-with one of `RK_GATE_VARIABLES` (the Makefile) set in its environment, each of
-which has it check less, records nothing, and `bin/release` and `bin/package`
-refuse to run one then.
+`make check` and `make app-check` are the release's gates. Run as written on
+a clean commit, each records its pass, and a release of that commit doesn't
+run it again (ReleaseKit's README, "A gate's record"). `make app-check`'s
+record covers `make app-sweep`, the gate `bin/package` runs beside the build.
+The variables that narrow a gate are `RK_GATE_VARIABLES`, in the Makefile.
 
 ## Branches
 
@@ -192,14 +185,13 @@ Releases are made from `main` after it catches up with `development`:
    bin/release             # tag vX.Y.Z and publish the GitHub release
    ```
 
-A release is Kelly's. A real release is approved through an approval source,
-a bash file another app installs, which ReleaseKit loads from the path
-`RK_APPROVAL_SOURCE_PATH` holds (its README, "An installed approval
-source"). Galaxy names none: a signer with one exports the variable in their
-own shell profile. Its options are then in `bin/release --help`. With the
-variable set and no file there, a real release is refused; unset, there is no
-approval check. `--dry-run` needs none, so any agent may run it and show him
-what it prints.
+A release is Kelly's. Galaxy names no approval source: a signer with one
+exports `RK_APPROVAL_SOURCE_PATH` in their own shell profile, and its options
+are then in `bin/release --help` (ReleaseKit's README, "An installed approval
+source"). Without one, a real release goes on only when the person running it
+types `yes` at their own terminal, and an agent's shell is refused
+(ReleaseKit's README, "Who may release"). `--dry-run` needs neither, so any
+agent may run it and show him what it prints.
 
 `bin/package` and `bin/release` are built over ReleaseKit's cores, vendored by
 tag in `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
@@ -208,33 +200,26 @@ Galaxy's choices, `install.app.sh` the names the installer shares with them,
 `rk_after_build` runs the optimized smoke checks once every build has ended.
 `bin/release` refuses without the notes file. It runs its gates,
 `RK_RELEASE_GATES` (`make check` and `make app-check`, side by side), but for
-any whose record says it passed on this very commit, then packages,
-verifies the archive (versions, commit, a clean tree, every signature by the
-pinned certificate, both architectures and the minimum macOS of every
-binary and of every Mach-O in the app), then tags and publishes, with the notes under the install
-instructions as the release description. Users get it with `galaxy update`. It commits nothing,
-only a tag, so `main` and `development` stay on the same commit; switch back to
-`development` afterwards.
+any whose record says it passed on this very commit. Then it packages,
+verifies the archive, installs that signed archive in a throwaway home with
+`make install-test`, and tags and publishes, with the notes under the install
+instructions as the release description (ReleaseKit's README, "Releasing").
+Users get it with `galaxy update`. It commits nothing, only a tag, so `main`
+and `development` stay on the same commit; switch back to `development`
+afterwards.
 
-A release right after a dry run of the same commit reuses that run's archive:
-it skips the checks and the build (several minutes), verifies the archive
-again, and publishes. Any new commit means a full run. `bin/release --fresh`
-forces one anyway, say after changing a toolchain, and trusts no gate's
-record.
-
-If a release fails partway, run `bin/release` again. It picks up where the
-earlier run stopped: a tag that was made but not pushed is pushed, and a
-GitHub release left incomplete gets its files and notes and is published.
-Once the release is complete it says so and exits, so running it twice is
-harmless. A tag for this version on a different commit is refused: bump
-`VERSION` instead.
+A release right after a dry run of the same commit reuses that run's archive,
+skipping Galaxy's checks and build (several minutes); `bin/release --fresh`
+forces a full run, say after changing a toolchain. If a release fails partway,
+run `bin/release` again: it finishes what was left (both in ReleaseKit's
+README, "Releasing"). A tag for this version on a different commit is
+refused: bump `VERSION` instead.
 
 ### The signing identity
 
 Releases are signed with a self-signed identity, whose certificate's common
-name is "Galaxy Release Signing", kept only in 1Password. Packaging fetches it
-into a throwaway keychain, signs Galaxy.app and every tool with it, and deletes
-the keychain afterwards.
+name is "Galaxy Release Signing", kept only in 1Password. Packaging signs
+Galaxy.app and every tool with it (ReleaseKit's README, "Signing").
 
 Signing finds the identity through two variables, which you set in your own
 shell profile. The repository names no 1Password account, vault or item, and
@@ -245,11 +230,10 @@ export GALAXY_SIGNING_OP_ACCOUNT='<account>.1password.com'   # sign-in address o
 export GALAXY_SIGNING_OP_ITEM='op://<vault>/<item>'          # the identity's item
 ```
 
-Without either, or with an item that is not `op://VAULT/ITEM`, `bin/package`
-(and so `galaxy update --local`) and `bin/release` refuse with exit 2 before
-doing any work. `bin/package --local --sign adhoc`
-needs neither, and `bin/signing-identity --help` says what it does without
-the item variable.
+Without them, `bin/package` (and so `galaxy update --local`) and `bin/release`
+refuse before doing any work. `bin/package --local --sign adhoc` needs
+neither, and `bin/signing-identity --help` says what it does without the item
+variable.
 
 ```bash
 bin/signing-identity show     # its SHA-1, read from 1Password
@@ -263,26 +247,18 @@ certificate, public, is `certificates/release.der`, which
 `RK_CERTIFICATE` in `install.app.sh` names: packaging pins its SHA-1, and
 `install.sh`, which runs on its own when downloaded, carries the same pin.
 `make install-test` gives ReleaseKit's installer test that certificate so an
-archive signed ad hoc passes the pin. Signing refuses any other identity, and
-`install.sh` and `bin/release` anything another certificate signed, whatever
-its name.
+archive signed ad hoc passes the pin. Anything another identity signed is
+refused at every step (ReleaseKit's README, "Signing").
 
 ### A key source
 
 Signing can take the identity through a key source, a bash file another app
-installs, which ReleaseKit loads from the path `RK_KEY_SOURCE_PATH` holds
-(its README, "An installed key source"). Galaxy names none: a signer with one
-exports the variable in their own shell profile, and without it signing is
-1Password at the machine alone. A key source may bring the identity another
-way than 1Password's approval at the machine, and says which way it chose.
-That covers `galaxy update --local` and `bin/release` alike. Whichever way the
-identity comes, it must be the pinned one.
-
-ReleaseKit signs at the machine, saying why in one line, when the key source
-can't be used: the command it runs is neither on `PATH` nor in
-`~/.local/bin`; users other than its owner can change the file; or it doesn't
-define what Galaxy's signing needs (installing its app again brings it up to
-date).
+installs, which ReleaseKit loads from the path `RK_KEY_SOURCE_PATH` holds.
+Galaxy names none: a signer with one exports the variable in their own shell
+profile, and without it signing is 1Password at the machine alone. That covers
+`galaxy update --local` and `bin/release` alike, and whichever way the
+identity comes, it must be the pinned one. When ReleaseKit signs at the
+machine instead is in its README, "An installed key source".
 
 A key source that keeps the identity itself takes it once from the item
 `GALAXY_SIGNING_OP_ITEM` names, under the signing's name, `RK_SIGNING_NAME` in

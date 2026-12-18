@@ -27,10 +27,9 @@ builds share, at the same path. MEASURED: it held across a relaunch.
 A grant made for an earlier signing identity goes stale without saying so. The
 Full Disk Access switch reads off while Files & Folders still lists Full Disk
 Access under Galaxy, and the prompt returns on every launch. The installer
-reports one from the last half hour at the end of every install, and so does
-`galaxy doctor`, run on demand, through ReleaseKit's install check
-(`releasekit-update --doctor`). The privacy log names it, and reading the log
-prompts for nothing:
+reports one at the end of an install, and so does `galaxy doctor`
+(ReleaseKit's README, "A privacy grant the app holds"). The privacy log names
+it, and reading the log prompts for nothing:
 
 ```bash
 log show --last 10m --style compact --predicate \
@@ -50,9 +49,8 @@ and relaunch Galaxy.
 - `OP_BIOMETRIC_UNLOCK_ENABLED=true` does not avoid the App Data prompt.
   MEASURED in a freshly launched Galaxy.
 - An ad-hoc signature: it gives Galaxy a different identity, and the grant
-  stops matching. `bin/package` refuses without `op` or a key source rather
-  than falling back, and `install.sh` refuses an archive holding anything
-  the release certificate didn't sign.
+  stops matching. Packaging never falls back to one, and `install.sh` refuses
+  one (ReleaseKit's README, "Choices" and "The installer").
 
 ### "You are not currently signed in"
 
@@ -145,12 +143,11 @@ stat -f '%Sm' ~/Applications/Galaxy.app/Contents/MacOS/Galaxy
 
 Copies of Galaxy.app share a bundle id, and macOS can route `galaxy://` links
 to any registered copy. The only one that should be registered is
-`~/Applications/Galaxy.app`. `galaxy doctor` reports when that one isn't
-registered, unregisters every copy an Xcode build left (a path under
-`/DerivedData/` or `/Build/Products/`), and lists any other copy for you to
-remove. It never deletes a file, and a dev Galaxy that's running keeps
-running; only `galaxy://` links, Spotlight and `open -a` move to the installed
-copy.
+`~/Applications/Galaxy.app`. `galaxy doctor` checks that, and unregisters the
+copies Xcode builds left
+(ReleaseKit's README, "`releasekit-update --doctor`"). A dev Galaxy that's
+running keeps running; only `galaxy://` links, Spotlight and `open -a` move to
+the installed copy.
 
 Every xcodebuild registers the app it builds before the build finishes.
 `GalaxyApp/Makefile`'s `build` and `release` unregister their own product
