@@ -18,7 +18,7 @@
   RK_SIGNING_OP_ACCOUNT_VAR=GALAXY_SIGNING_OP_ACCOUNT
   RK_SIGNING_OP_ITEM_VAR=GALAXY_SIGNING_OP_ITEM
   # The signing's name, as a key source knows it.
-  RK_SIGNING_NAME="galaxy-mac-release"
+  RK_SIGNING_NAME="galaxy-macos-release"
   # What the 1Password prompt and a key source's approval call it.
   RK_SIGNING_LABEL="Galaxy.app"
   RK_SIGNING_PROGRESS_LABEL="Galaxy.app and the tools"
