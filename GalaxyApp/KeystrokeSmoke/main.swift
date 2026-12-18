@@ -855,6 +855,74 @@ check("search: a word query stays narrow over the real catalog") {
     }
 }
 
+// MARK: - The settings file
+
+// Every key but `textEntry`, which is Galactic's shape and asserted there, each
+// set to something other than its default. The decoder answers a missing or
+// renamed key with the default rather than an error, so the values are what
+// say a key was read.
+check("the settings file's current shape decodes to what it holds") {
+    let file = """
+    {"sidebarPosition":"right","sidebarWidth":300,"isSidebarVisible":false,"themePreference":"dark",\
+    "bellSound":"Glass","bellVisualFlash":true,"permissionRequestSound":"Ping","showUnreadIndicator":false,\
+    "showDockBadge":true,"terminalFontFamily":"Menlo","chromeFontSize":14,"defaultTerminalFontSize":15,\
+    "terminalColorThemeName":"night","terminalScrollbackLines":20000,"fileSearchContextLines":4,\
+    "terminalEngine":"swiftTerm","shellDefaultHeightRatio":0.4,"terminalCursorStyle":"verticalBar",\
+    "terminalCursorBlink":true,"blockRewind":true,"shellBellAudible":true,"shellBellSound":"Tink",\
+    "shellBellVisualFlash":false,"gitStatusStyle":"arrows","scrollToEnterScrollback":true,\
+    "autoClearEnabled":false,"autoClearThreshold":80,"notifySessionIdle":true,"notifySessionIdleMinBusy":5,\
+    "notifySessionIdleMinIdle":7,"notifySessionIdleSound":"Pop","notifySessionExitedUnexpectedly":true,\
+    "notifyHighContext":true,"notifyHighContextThreshold":75,"notifyAutoClearOccurred":true,\
+    "notifyTerminalBell":true,"notifyPermissionRequest":true,"restoreColNameWidth":260,\
+    "restoreColPersonaWidth":110,"restoreColDirectoryWidth":120,"restoreColClosedWidth":130,\
+    "newSessionDefaultDir":"~/work","newSessionLastPersona":"lead"}
+    """
+    var expected = AppSettings()
+    expected.sidebarPosition = .right
+    expected.sidebarWidth = 300
+    expected.isSidebarVisible = false
+    expected.themePreference = .dark
+    expected.bellSound = .glass
+    expected.bellVisualFlash = true
+    expected.permissionRequestSound = .ping
+    expected.showUnreadIndicator = false
+    expected.showDockBadge = true
+    expected.terminalFontFamily = "Menlo"
+    expected.chromeFontSize = 14
+    expected.defaultTerminalFontSize = 15
+    expected.terminalColorThemeName = "night"
+    expected.terminalScrollbackLines = 20000
+    expected.fileSearchContextLines = 4
+    expected.shellDefaultHeightRatio = 0.4
+    expected.terminalCursorStyle = .verticalBar
+    expected.terminalCursorBlink = true
+    expected.blockRewind = true
+    expected.shellBellAudible = true
+    expected.shellBellSound = .tink
+    expected.shellBellVisualFlash = false
+    expected.gitStatusStyle = .arrows
+    expected.scrollToEnterScrollback = true
+    expected.autoClearEnabled = false
+    expected.autoClearThreshold = 80
+    expected.notifySessionIdle = true
+    expected.notifySessionIdleMinBusy = 5
+    expected.notifySessionIdleMinIdle = 7
+    expected.notifySessionIdleSound = .pop
+    expected.notifySessionExitedUnexpectedly = true
+    expected.notifyHighContext = true
+    expected.notifyHighContextThreshold = 75
+    expected.notifyAutoClearOccurred = true
+    expected.notifyTerminalBell = true
+    expected.notifyPermissionRequest = true
+    expected.restoreColNameWidth = 260
+    expected.restoreColPersonaWidth = 110
+    expected.restoreColDirectoryWidth = 120
+    expected.restoreColClosedWidth = 130
+    expected.newSessionDefaultDir = "~/work"
+    expected.newSessionLastPersona = "lead"
+    return try JSONDecoder().decode(AppSettings.self, from: Data(file.utf8)) == expected
+}
+
 print(failures == 0
     ? "\n✅ all smoke checks passed"
     : "\n❌ \(failures) smoke check(s) failed")

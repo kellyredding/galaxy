@@ -56,7 +56,7 @@ targets:
   # AppKit of its own, no WebView, no window. Mirrors assist-ant's ItemsSmoke.
   #
   # Listing sources file-by-file rather than by directory is deliberate: the
-  # target compiles exactly these five files, so a catalog that grew a
+  # target compiles exactly these six files, so a catalog that grew a
   # dependency on app state — SettingsManager, a coordinator, a view — fails
   # to link here rather than quietly moving the sheet's decisions somewhere
   # nothing can assert them. `Models/Keystrokes/` stays `import Foundation`
@@ -79,6 +79,8 @@ targets:
       # strings, not Image initializers.
       - GalaxyApp/Models/SessionTab.swift
       - GalaxyApp/Models/LedgerSubTab.swift
+      # The settings file's shape, which the smoke decodes a fixture of.
+      - GalaxyApp/Models/AppSettings.swift
       - KeystrokeSmoke
     dependencies:
       # CheatSheetSearch, CheatSheetGlyphs and FuzzyMatch live in Galactic,
@@ -223,6 +225,7 @@ targets:
       - GalaxyApp/Models/Sidebar/SidebarRequest.swift
       - GalaxyApp/Models/Sidebar/SidebarDragGate.swift
       - GalaxyApp/Models/Sidebar/PersistedSessionMarker.swift
+      - GalaxyApp/Models/PersistedSidebarState.swift
       - GalaxyApp/Models/Driven/DrivenReply.swift
       - GalaxyApp/Models/Driven/DrivenState.swift
       - GalaxyApp/Models/Driven/WatchLine.swift

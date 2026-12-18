@@ -529,6 +529,42 @@ check("an agent's marker round-trips with its maker and digest, and never its to
         && !String(decoding: data, as: UTF8.self).contains("m1-token")
 }
 
+func persistedSessionJSON(_ n: Int) -> String {
+    """
+    {"id":"\(id(n).uuidString)","sessionRef":"s\(n)","givenName":"Atlas","claudeSessionId":"c0ffee",\
+    "workingDirectory":"/work/atlas","personaName":"lead","isVibe":false,"createdAt":"2026-03-01T10:00:00Z",\
+    "driven":{"owner":"lead","token":"tok","settings":"{}","locked":false,\
+    "lastLockedAt":"2026-03-01T10:00:00Z","lastReleasedAt":"2026-03-01T10:01:00Z","lastReleasedBy":"owner"},\
+    "ledgerSessionId":7,"ledgerSessionIdentifiers":["c0ffee"],"ledgerSuggestedName":"Atlas work",\
+    "ledgerCwd":"/work/atlas","ledgerProjectDir":"/work","ledgerGitBranch":"main",\
+    "ledgerModelDisplayName":"Opus","ledgerContextPercentage":42.5,"ledgerTokensUsed":85000,\
+    "ledgerTokensMax":200000,"ledgerCostUsd":1.25,"ledgerLinesAdded":10,"ledgerLinesRemoved":3,\
+    "ledgerStartedAt":"2026-03-01T10:00:00Z","ledgerUpdatedAt":"2026-03-01T10:05:00Z",\
+    "inboxDepth":2,"submitBlockReason":"awaiting-reset","lostReadyRecoverable":true}
+    """
+}
+
+check("the sidebar file's current shape decodes and writes back as it was read") {
+    let file = """
+    {"version":1,"activeSessionId":"\(id(1).uuidString)","sidebarItems":[\
+    {"kind":"session","session":\(persistedSessionJSON(1))},\
+    {"kind":"marker","marker":{"id":"\(id(11).uuidString)","name":"Fixes","emoji":"🔧",\
+    "createdBy":"a-plus-lead:gx","tokenDigest":"abc123"}}],\
+    "closedSessions":[{"session":\(persistedSessionJSON(2)),"closedAt":"2026-03-02T09:00:00Z"}]}
+    """
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let state = try decoder.decode(PersistedSidebarState.self, from: Data(file.utf8))
+    guard state.sessions.count == 1, state.closedSessions.count == 1, state.sidebarItems.count == 2 else {
+        return false
+    }
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let written = try JSONSerialization.jsonObject(with: encoder.encode(state)) as? NSDictionary
+    let read = try JSONSerialization.jsonObject(with: Data(file.utf8)) as? NSDictionary
+    return written != nil && written == read
+}
+
 check("a digest is 64 hex characters and differs from its token") {
     let digest = MarkerToken.digest(of: "m1-token")
     return digest.count == 64 && digest.allSatisfy(\.isHexDigit) && digest == MarkerToken.digest(of: "m1-token")
