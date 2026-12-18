@@ -125,15 +125,6 @@ enum PersistedSidebarItem: Codable {
 /// Top-level persisted state: version, active session, ordered
 /// sidebar item list (array position = sidebar position), and
 /// archived closed sessions for recovery.
-///
-/// v3 introduced `sidebarItems` to interleave sessions and markers
-/// in a single ordered list. The decoder transparently upgrades v2
-/// files (which had a flat `sessions` field) by wrapping each
-/// session as `.session(...)`. The first write after a v2 read
-/// produces a v3 file — no explicit migration step needed.
-///
-/// Old (v2) Galaxy builds cannot decode v3 files (missing required
-/// `sessions` field). This is an accepted one-way migration.
 struct PersistedSidebarState: Codable {
     let version: Int
     let activeSessionId: UUID?
@@ -150,8 +141,7 @@ struct PersistedSidebarState: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, activeSessionId, sidebarItems,
-             closedSessions, sessions
+        case version, activeSessionId, sidebarItems, closedSessions
     }
 
     init(from decoder: Decoder) throws {
@@ -164,22 +154,10 @@ struct PersistedSidebarState: Codable {
             [PersistedClosedSession].self,
             forKey: .closedSessions
         ) ?? []
-
-        // v3: prefer sidebarItems if present.
-        // v2 fallback: build sidebarItems from the legacy
-        // sessions field. The next markDirty() rewrites in v3.
-        if let items = try c.decodeIfPresent(
+        sidebarItems = try c.decode(
             [PersistedSidebarItem].self,
             forKey: .sidebarItems
-        ) {
-            sidebarItems = items
-        } else {
-            let legacy = try c.decodeIfPresent(
-                [PersistedSession].self,
-                forKey: .sessions
-            ) ?? []
-            sidebarItems = legacy.map { .session($0) }
-        }
+        )
     }
 
     init(
@@ -194,9 +172,6 @@ struct PersistedSidebarState: Codable {
         self.closedSessions = closedSessions
     }
 
-    /// Encode v3 only. Legacy `sessions` field is not written —
-    /// old Galaxy builds will fail to decode (acceptable per
-    /// migration plan).
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(version, forKey: .version)
