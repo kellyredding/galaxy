@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assembled from install.app.sh and ReleaseKit main's install-core.sh
+# Assembled from install.app.sh and ReleaseKit v0.9.0's install-core.sh
 # (vendor/ReleaseKit/scripts). Edit install.app.sh, then run
 # vendor/ReleaseKit/bin/assemble; vendor/ReleaseKit/bin/check refuses any
 # other edit.
