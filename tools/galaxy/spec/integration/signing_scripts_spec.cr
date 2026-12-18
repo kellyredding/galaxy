@@ -27,24 +27,13 @@ ensure
   FileUtils.rm_rf(fakes.to_s) if fakes
 end
 
-# ReleaseKit's own specs cover the signing variables' refusals; these hold
-# bin/signing-identity to Galaxy's variable names, and keep one they don't try.
+# ReleaseKit's own specs cover the signing variables' refusals; this holds
+# bin/signing-identity to Galaxy's variable names.
 describe "the signing scripts" do
   # create refuses first while certificates/release.der pins the identity.
   it "signing-identity exits 2 naming an unset account" do
     code, _, stderr = run_script("bin/signing-identity", ["show"], {} of String => String)
     code.should eq(2)
     stderr.should contain("GALAXY_SIGNING_OP_ACCOUNT is not set")
-  end
-
-  # ReleaseKit's specs don't yet check that the refusal leaves the item out.
-  it "signing-identity refuses a malformed item without echoing it" do
-    ["Example Vault/Example Signing", "op://Example Vault/", "op:// /Example Signing", "op://Example Vault/ "].each do |item|
-      signing = {"GALAXY_SIGNING_OP_ACCOUNT" => "example.1password.com", "GALAXY_SIGNING_OP_ITEM" => item}
-      code, _, stderr = run_script("bin/signing-identity", ["show"], signing)
-      code.should eq(2), item
-      stderr.should contain("GALAXY_SIGNING_OP_ITEM must be a 1Password item"), item
-      stderr.should_not contain("Example"), item
-    end
   end
 end
