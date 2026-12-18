@@ -60,17 +60,23 @@
 # The names an assembled installer's install.app.sh shares (RK_TOOL and
 # RK_IDENTITY among them), read there as every core reads them, so sign.sh and
 # an app's own signing script get them too; a core that read them first isn't
-# read again.
-if [[ -n "${RK_ROOT:-}" ]]; then
-  rk_settings_shared "bin/${0##*/}" "$RK_ROOT" || exit 2
-fi
+# read again. The app's root is rk_settings_app_root's: RK_ROOT when set, else
+# the app this copy is vendored into, so a script of the app's own that sets
+# no RK_ROOT gets them wherever it runs from, and so do keystore-core.sh and
+# keystore-new.sh, which source this first. From ReleaseKit's own checkout,
+# which is no app's, it reads nothing without RK_ROOT: the caller's settings
+# stand as they are.
+rk_settings_shared_app "bin/${0##*/}" || exit 2
 RK_SIGNING_NAME="${RK_SIGNING_NAME:-${RK_TOOL:-}}"
 # The pinned certificate is set once, in an assembled installer's
 # install.app.sh, whose SHA-1 bin/assemble writes into install.sh: read from
 # there when the app's own settings pin nothing by SHA-1, and refused there
-# set to another file than the app's.
-if [[ -z "${RK_RELEASE_SHA1:-}" && -n "${RK_ROOT:-}" ]]; then
-  rk_settings_from_installer "bin/${0##*/}" "$RK_ROOT" RK_CERTIFICATE || exit 2
+# set to another file than the app's. It is the install.app.sh of the app
+# rk_settings_app_root finds, as for the shared names above, so a script of
+# the app's own that sets no RK_ROOT gets the pin too, wherever it runs from;
+# rk_require_pin finds the file under the same root.
+if [[ -z "${RK_RELEASE_SHA1:-}" ]]; then
+  rk_settings_from_installer "bin/${0##*/}" "$(rk_settings_app_root)" RK_CERTIFICATE || exit 2
 fi
 if [[ -z "${RK_PIN_WHERE:-}" && -n "${RK_CERTIFICATE:-}" ]]; then
   RK_PIN_WHERE="the certificate $RK_CERTIFICATE"
@@ -115,12 +121,14 @@ rk_signing_account() {
 # It asks again for as long as signing waits (RK_SIGNING_WAIT, RK_SIGNING_PAUSE
 # apart), and no more than RK_OP_WAIT_TRIES, a whole number above 0, when set.
 # Refuses at once, with rk_require_signing_account's lines, when there is no
-# account to ask for, and with rk_op_say_ended's line for a missing op when op
-# isn't on PATH (status 127), as rk_op_ask does.
+# account to ask for; stops at once, with rk_op_say_ended's lines, when op
+# isn't on PATH (status 127) or says what no approval changes, its CLI not
+# signed in, or no such account or item (rk_op_ended_by), at the first ask or
+# any later one, as rk_op_ask does.
 # Usage: rk_wait_for_op <the caller's name>
 rk_wait_for_op() {
   local who="$1" tries="" bound start attempt=0 status
-  local RK_OP_PAUSE="${RK_SIGNING_PAUSE-}" RK_OP_WAIT="${RK_SIGNING_WAIT-120}" RK_OP_ENDED=""
+  local RK_OP_PAUSE="${RK_SIGNING_PAUSE-}" RK_OP_WAIT="${RK_SIGNING_WAIT-120}" RK_OP_ENDED="" RK_OP_ERROR=""
   rk_require_signing_account "$who" || return 1
   if [[ "${RK_OP_WAIT_TRIES:-}" =~ ^[0-9]+$ ]] && (( 10#$RK_OP_WAIT_TRIES > 0 )); then
     tries=$(( 10#$RK_OP_WAIT_TRIES ))
@@ -130,10 +138,16 @@ rk_wait_for_op() {
   while :; do
     attempt=$(( attempt + 1 ))
     status=0
-    op vault list --account "$(rk_signing_account)" >/dev/null 2>&1 || status=$?
+    # op's errors kept, its output dropped: the last line is what it said.
+    RK_OP_ERROR="$(op vault list --account "$(rk_signing_account)" 2>&1 >/dev/null)" || status=$?
     (( status != 0 )) || return 0
+    RK_OP_ERROR="${RK_OP_ERROR##*$'\n'}"
     if (( status == 127 )); then
       RK_OP_ENDED=missing
+    else
+      RK_OP_ENDED="$(rk_op_ended_by "$RK_OP_ERROR")" || true
+    fi
+    if [[ -n "$RK_OP_ENDED" ]]; then
       rk_op_say_ended "$who"
       return 1
     fi
@@ -249,14 +263,15 @@ rk_require_signing_env() {
 }
 
 # Exits 2 unless RK_RELEASE_SHA1 holds a SHA-1, saying how to set it. With
-# RK_CERTIFICATE, a DER file under RK_ROOT (or here, for sign.sh alone), it
-# sets RK_RELEASE_SHA1 to its SHA-1, and refuses an RK_RELEASE_SHA1 the app
-# set beside it. Usage: rk_require_pin <the caller's name, for its messages>
+# RK_CERTIFICATE, a DER file under the app's root (rk_settings_app_path:
+# RK_ROOT, else the app this copy is vendored into, never the working
+# directory but in ReleaseKit's own checkout), it sets RK_RELEASE_SHA1 to its
+# SHA-1, and refuses an RK_RELEASE_SHA1 the app set beside it.
+# Usage: rk_require_pin <the caller's name, for its messages>
 rk_require_pin() {
   local who="$1" certificate sha1
   if [[ -n "${RK_CERTIFICATE:-}" ]]; then
-    certificate="$RK_CERTIFICATE"
-    [[ "$certificate" == /* ]] || certificate="${RK_ROOT:-$PWD}/$certificate"
+    certificate="$(rk_settings_app_path "$RK_CERTIFICATE")"
     if [[ ! -f "$certificate" ]]; then
       echo "$who: no signing identity is pinned: the certificate $RK_CERTIFICATE isn't there." >&2
     elif ! sha1="$(rk_certificate_sha1 "$certificate")"; then

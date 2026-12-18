@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # The 1Password wait at this machine: asks op through the caller's FETCH until
 # it provides what it should, the wait or the tries run out, op's CLI turns
-# out not to be signed in or not installed, or the caller's STOP says so. Sourced by
+# out not to be signed in or not installed, op finds no such account or item,
+# or the caller's STOP says so. Sourced by
 # signing-env.sh, and by an app's own script that signs without sign.sh, so
 # everything here keeps to these rules:
 #
@@ -36,6 +37,23 @@ RK_OP_SIGN_IN_ADVICE="Check that the 1Password app is running and unlocked, with
 # Usage: rk_op_signed_out ERROR
 rk_op_signed_out() {
   [[ "$1" == *"not currently signed in"* || "$1" == *"account is not signed in"* ]]
+}
+
+# Prints how op's ERROR ends a wait at once, since no approval changes it, and
+# succeeds: signedout (rk_op_signed_out), noaccount ("no account found for
+# filter EXAMPLE", the account named isn't on this machine) or noitem ("…
+# isn't an item in the "Vault" vault." or "… isn't an item in any vault.").
+# Fails, printing nothing, for any other error. Usage: rk_op_ended_by ERROR
+rk_op_ended_by() {
+  if rk_op_signed_out "$1"; then
+    printf '%s' signedout
+  elif [[ "$1" == *"no account found for filter"* ]]; then
+    printf '%s' noaccount
+  elif [[ "$1" == *"isn't an item in"* ]]; then
+    printf '%s' noitem
+  else
+    return 1
+  fi
 }
 
 # Prints the clock in whole seconds; fails when date fails or prints anything
@@ -113,14 +131,15 @@ rk_op_say_bad_wait() {
 # FETCH runs in this shell inside an if, so set -e is off in it: it ends each
 # op call with || return. Its stdout goes nowhere, its stderr to a file under
 # TMPDIR, removed on every return. STOP, when given, is called inside an if as
-# STOP ERROR after any failure but a signed-out one, before anything is said
-# of it: status 0 ends the ask there.
+# STOP ERROR after any failure but one rk_op_ended_by names, before anything
+# is said of it: status 0 ends the ask there.
 #
 # Returns 0 once FETCH succeeds, RK_OP_ERROR and RK_OP_ENDED empty. Otherwise
 # returns 1, RK_OP_ERROR the last line op printed and RK_OP_ENDED one of:
-# signedout (asked once, nothing said), missing (FETCH returned 127, a command
-# not found: asked once, nothing said, STOP never called), stopped (STOP said
-# so, nothing said of that failure) or never (the wait or the tries ran out).
+# signedout, noaccount or noitem (rk_op_ended_by: asked once, nothing said),
+# missing (FETCH returned 127, a command not found: asked once, nothing said,
+# STOP never called), stopped (STOP said so, nothing said of that failure) or
+# never (the wait or the tries ran out).
 # It prints, each at
 # most once: the bad wait (rk_op_say_bad_wait) before the first ask, "Approve
 # the 1Password prompt to sign LABEL (op said: ERROR)" after the first
@@ -156,8 +175,8 @@ rk_op_ask() {
       RK_OP_ENDED=missing
       break
     fi
-    if rk_op_signed_out "$RK_OP_ERROR"; then
-      RK_OP_ENDED=signedout
+    # Signed out, no such account or no such item: no approval changes it.
+    if RK_OP_ENDED="$(rk_op_ended_by "$RK_OP_ERROR")"; then
       break
     fi
     if [[ -n "$rk_op_stop" ]] && "$rk_op_stop" "$RK_OP_ERROR"; then
@@ -180,13 +199,20 @@ rk_op_ask() {
 }
 
 # The last lines for how the last rk_op_ask ended, on stderr: signedout,
-# missing and never each say so, stopped and an ask that succeeded say
-# nothing, since whoever stopped it says why. Usage: rk_op_say_ended LABEL
+# noaccount, noitem, missing and never each say so, stopped and an ask that
+# succeeded say nothing, since whoever stopped it says why.
+# Usage: rk_op_say_ended LABEL
 rk_op_say_ended() {
   case "${RK_OP_ENDED:-}" in
     signedout)
       echo "Nothing was signed: 1Password's CLI isn't signed in at this machine, so no approval can provide what $1 needs. op said: ${RK_OP_ERROR:-}" >&2
       echo "$RK_OP_SIGN_IN_ADVICE" >&2
+      ;;
+    noaccount)
+      echo "Nothing was signed: the 1Password account this app names isn't on this machine, so no approval can provide what $1 needs. op said: ${RK_OP_ERROR:-}" >&2
+      ;;
+    noitem)
+      echo "Nothing was signed: the item this app names isn't in 1Password, so no approval can provide what $1 needs. op said: ${RK_OP_ERROR:-}" >&2
       ;;
     missing)
       echo "Nothing was signed: 1Password's CLI (op) isn't installed at this machine, so nothing can provide what $1 needs." >&2

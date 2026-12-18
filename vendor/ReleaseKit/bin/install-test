@@ -5,10 +5,17 @@
 # and the sandbox flag, --certificate and --authority when install.app.sh
 # names RK_CERTIFICATE (and RK_IDENTITY), then the app's own arguments
 # (--expect, --absent, --keep, --version-cmd, --helper, --retired). gh's
-# sign-in is lent to the build through the real home, as bin/package lends it.
-# Fails, however it ends, when this machine's keychain search list changed.
+# sign-in is lent to the build through the real home, as bin/package lends it,
+# and a gate's record the real home holds for this commit is the sandbox's
+# too, so a package gate that passed on it isn't run again. Fails, however it
+# ends, when this machine's keychain search list changed.
 #
 #   vendor/ReleaseKit/bin/install-test [INSTALLER-TEST ARG...]
+#
+# Given a ready archive in RK_INSTALL_TEST_ARCHIVE, as bin/release hands it the
+# archive it has just signed and verified, it packages nothing: the installer
+# test runs on that archive, in the same sandbox HOME, under the same guard,
+# with the same arguments.
 #
 # Exits with the installer test's status, or the package script's when that
 # fails.
@@ -20,9 +27,33 @@ rkit_app="$(cd "$rkit_vendored/../.." && pwd)"
 . "$rkit_vendored/scripts/sandbox-home.sh"
 # shellcheck source=SCRIPTDIR/../scripts/settings.sh
 . "$rkit_vendored/scripts/settings.sh"
+# shellcheck source=SCRIPTDIR/../scripts/gates.sh
+. "$rkit_vendored/scripts/gates.sh"
 
-[[ -x "$rkit_app/bin/package" ]] || { echo "install-test: $rkit_app has no bin/package" >&2; exit 2; }
+rkit_ready="${RK_INSTALL_TEST_ARCHIVE:-}"
+if [[ -n "$rkit_ready" ]]; then
+  [[ -f "$rkit_ready" ]] || { echo "install-test: there is no archive at $rkit_ready (RK_INSTALL_TEST_ARCHIVE)" >&2; exit 2; }
+else
+  [[ -x "$rkit_app/bin/package" ]] || { echo "install-test: $rkit_app has no bin/package" >&2; exit 2; }
+fi
 [[ -f "$rkit_app/install.sh" ]] || { echo "install-test: $rkit_app has no install.sh" >&2; exit 2; }
+
+# This user's home, from the password database through bash's ~name for the
+# name id -un gives, as git-credentials.sh finds it, never from HOME;
+# RK_REAL_HOME instead for ReleaseKit's own tests alone. Nothing when there's
+# none. Usage: rkit_real_home
+rkit_real_home() {
+  local rkit_name rkit_home="${RK_REAL_HOME:-}"
+  if [[ -z "$rkit_home" ]]; then
+    rkit_name="$(id -un 2>/dev/null)" || rkit_name=
+    case "$rkit_name" in
+      '' | -* | *[!A-Za-z0-9._-]*) ;;
+      *[!0-9]*) eval "rkit_home=~$rkit_name" ;;
+    esac
+  fi
+  if [[ "$rkit_home" == /* && -d "$rkit_home" ]]; then printf '%s\n' "$rkit_home"; fi
+}
+rkit_real="$(rkit_real_home)"
 
 rkit_tmp="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-install-test.XXXXXX")"
 trap 'rm -rf "${rkit_tmp:?}"; rk_sandbox_guard' EXIT
@@ -30,14 +61,43 @@ rk_sandbox_home "$rkit_tmp/home"
 # The kit's test marker, as every harness sets it: an install under it goes
 # only into a sandboxed HOME, which this is.
 export RK_SANDBOX=1
-"$rkit_app/bin/package" --local --sign adhoc --out "$rkit_tmp/dist"
 
-rkit_archives=()
-for rkit_archive in "$rkit_tmp"/dist/*.tar.gz; do
-  [[ ! -f "$rkit_archive" ]] || rkit_archives+=("$rkit_archive")
-done
-(( ${#rkit_archives[@]} == 1 )) \
-  || { echo "install-test: bin/package wrote ${#rkit_archives[@]} archives, not one" >&2; exit 1; }
+# A ready archive is tested as it is; otherwise the app's checkout is packaged
+# ad hoc, here, first.
+rkit_archive="$rkit_ready"
+if [[ -z "$rkit_archive" ]]; then
+  # The real home's records for this commit, copied into the sandbox's store
+  # only where the kit would trust them there (each folder up to the store and
+  # each record this user's alone, no link), so bin/package holds them to the
+  # same commit, tree, kit and toolchain as it would at the real home. Nothing
+  # is written to the real home's store.
+  rkit_head="$(git -C "$rkit_app" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  if [[ -n "$rkit_real" && "$rkit_head" =~ ^[0-9a-f]{40}$ ]]; then
+    rkit_from="$(HOME="$rkit_real" rk_gate_store)/$rkit_head"
+    rkit_to="$(rk_gate_store)/$rkit_head"
+    if rk_gate_private "${rkit_from%/*/*}" && rk_gate_private "${rkit_from%/*}" && rk_gate_private "$rkit_from"; then
+      mkdir -p "${rkit_to%/*/*/*}"
+      for rkit_dir in "${rkit_to%/*/*}" "${rkit_to%/*}" "$rkit_to"; do mkdir -m 700 "$rkit_dir"; done
+      for rkit_record in "$rkit_from"/*; do
+        if [[ -f "$rkit_record" ]] && rk_gate_name "${rkit_record##*/}" && rk_gate_private "$rkit_record"; then
+          cp -p "$rkit_record" "$rkit_to/"
+        fi
+      done
+    fi
+  fi
+  # This run's own id, by which bin/package, its child, tells the app's hooks
+  # and jobs it is an install test (RK_INSTALL_TEST).
+  export RK_INSTALL_TEST_RUN="$$"
+  "$rkit_app/bin/package" --local --sign adhoc --out "$rkit_tmp/dist"
+
+  rkit_archives=()
+  for rkit_written in "$rkit_tmp"/dist/*.tar.gz; do
+    [[ ! -f "$rkit_written" ]] || rkit_archives+=("$rkit_written")
+  done
+  (( ${#rkit_archives[@]} == 1 )) \
+    || { echo "install-test: bin/package wrote ${#rkit_archives[@]} archives, not one" >&2; exit 1; }
+  rkit_archive="${rkit_archives[0]}"
+fi
 
 # An installer pinned to the app's certificate passes the ad hoc archive when
 # the installer test shows every signature as that certificate's, by its name.
@@ -48,5 +108,5 @@ if [[ -n "$rkit_certificate" ]]; then
   rkit_pinned=(--certificate "$rkit_app/$rkit_certificate")
   [[ -z "$rkit_identity" ]] || rkit_pinned+=(--authority "$rkit_identity")
 fi
-"$rkit_vendored/test/installer" --install-sh "$rkit_app/install.sh" --archive "${rkit_archives[0]}" \
+"$rkit_vendored/test/installer" --install-sh "$rkit_app/install.sh" --archive "$rkit_archive" \
   --pass --no-register ${rkit_pinned[@]+"${rkit_pinned[@]}"} "$@"

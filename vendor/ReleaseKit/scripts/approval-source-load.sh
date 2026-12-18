@@ -29,7 +29,10 @@
 # where it needs it.
 
 # shellcheck source=SCRIPTDIR/source-file.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/source-file.sh"
+# The folder as dirname finds it, in bash: "." for a bare name.
+rkas_dir="${BASH_SOURCE[0]%/*}"
+[[ "${BASH_SOURCE[0]}" == */* ]] || rkas_dir=.
+. "$(cd "${rkas_dir:-/}" && pwd)/source-file.sh"
 
 # Loads the approval source RK_APPROVAL_SOURCE_PATH names, once: called again
 # it returns what it returned before, saying nothing. Returns 0 only when the

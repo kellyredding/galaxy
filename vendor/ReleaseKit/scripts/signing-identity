@@ -32,7 +32,7 @@ set -euo pipefail
 RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # shellcheck source=SCRIPTDIR/settings.sh
 . "$rksi_dir/settings.sh"
-rk_settings_shared bin/signing-identity "$RK_ROOT" || exit 2
+rk_settings_shared_app bin/signing-identity || exit 2
 
 for rksi_setting in RK_TOOL RK_IDENTITY RK_SIGNING_OP_ACCOUNT_VAR RK_SIGNING_OP_ITEM_VAR; do
   [[ -n "${!rksi_setting:-}" ]] || { echo "bin/signing-identity: the app sets no $rksi_setting" >&2; exit 2; }

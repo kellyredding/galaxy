@@ -9,7 +9,7 @@
 #   wrapped=true|false                 default true
 #   hardened_runtime=none|bundles|all  default none
 #   fetch=gh|curl                      default gh
-#   local_sign=auto|op                 default auto
+#   local_sign=op|auto                 default op
 
 # The app's name in words, the same in every core and every file another app
 # installs (an approval source's lines): RK_DISPLAY_NAME, else RK_TOOL, else
@@ -23,7 +23,7 @@ rk_settings_known() {
     'wrapped true false' \
     'hardened_runtime none bundles all' \
     'fetch gh curl' \
-    'local_sign auto op'
+    'local_sign op auto'
 }
 
 # The architectures RK_ARCHS lists (default arm64) as people know them, joined
@@ -81,14 +81,14 @@ rk_install_app_values() {
 # where the installer needs it, for the script that sources this too: unset
 # or empty where the script sees it, it takes install.app.sh's value. Set in
 # both, the two must be the same words, or it returns 2, saying so as WHO, so
-# the build and the installer never disagree. Nothing with installer=own or
-# no install.app.sh: the app sets each where its scripts see it. The file is
-# read once, in one shell, for every NAME.
+# the build and the installer never disagree. Nothing with installer=own, no
+# install.app.sh or no ROOT: the app sets each where its scripts see it. The
+# file is read once, in one shell, for every NAME.
 # Usage: rk_settings_from_installer WHO ROOT NAME...
 rk_settings_from_installer() {
   local who="$1" root="$2" name here there here_words there_words rksf_values=() rksf_i=0
   shift 2
-  [[ "$(rk_setting installer "$root")" == assembled && -f "$root/install.app.sh" ]] || return 0
+  [[ -n "$root" && "$(rk_setting installer "$root")" == assembled && -f "$root/install.app.sh" ]] || return 0
   while IFS= read -r -d '' there; do rksf_values+=("$there"); done < <(rk_install_app_values "$root" "$@")
   for name in "$@"; do
     there="${rksf_values[rksf_i]-}"
@@ -111,7 +111,8 @@ rk_settings_from_installer() {
 # scripts, which the app sets once, there: the app's names, where it runs,
 # what it installs and the identity its installer may pin by name. The pin
 # itself is not among them: RK_CERTIFICATE is read where signing reads it
-# (signing-env.sh), and RK_RELEASE_SHA1, which bin/assemble writes, never.
+# (signing-env.sh), from the same app's install.app.sh, and RK_RELEASE_SHA1,
+# which bin/assemble writes, never.
 rk_settings_shared_names() {
   printf '%s\n' RK_TOOL RK_DISPLAY_NAME RK_REPO RK_ASSET RK_IDENTITY RK_MIN_MACOS RK_ARCHS \
     RK_BINARIES RK_HELPERS RK_PRIVACY_GRANTS
@@ -129,6 +130,44 @@ rk_settings_shared() {
   while IFS= read -r rkss_name; do rkss_names+=("$rkss_name"); done < <(rk_settings_shared_names)
   rk_settings_from_installer "$1" "$2" "${rkss_names[@]}" || return 2
   rk_settings_shared_root="$2"
+}
+
+# The root of the app whose install.app.sh a script of the app's own reads
+# the shared names and signing's pin from, through a core it sources
+# (signing-env.sh, device-push.sh), whose releasekit.conf sign.sh reads, and
+# that a path of the app's is under (rk_settings_app_path): RK_ROOT when set;
+# else the app these scripts are vendored into, found from where
+# this file is (APP/vendor/ReleaseKit/scripts), never from the working
+# directory. Nothing in ReleaseKit's own checkout, which is no app's.
+# Usage: rk_settings_app_root
+rk_settings_app_root() {
+  local rksa_dir
+  if [[ -n "${RK_ROOT:-}" ]]; then printf '%s' "$RK_ROOT"; return 0; fi
+  rksa_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [[ "$rksa_dir" == */vendor/ReleaseKit/scripts ]] || return 0
+  printf '%s' "${rksa_dir%/vendor/ReleaseKit/scripts}"
+}
+
+# PATH, a file of the app's that its settings name (RK_CERTIFICATE,
+# RK_ENTITLEMENTS' plists): as it is when absolute; else under the root
+# rk_settings_app_root finds, never the working directory, wherever the
+# script runs from. Under the working directory only in ReleaseKit's own
+# checkout without RK_ROOT, as before. Usage: rk_settings_app_path PATH
+rk_settings_app_path() {
+  local rksp_root
+  if [[ "$1" == /* ]]; then printf '%s' "$1"; return 0; fi
+  rksp_root="$(rk_settings_app_root)"
+  printf '%s/%s' "${rksp_root:-$PWD}" "$1"
+}
+
+# The shared names (rk_settings_shared) from the install.app.sh of the app
+# rk_settings_app_root finds, first thing in a core that names the app;
+# nothing when it finds none. Returns 2, saying so as WHO, as
+# rk_settings_shared does. Usage: rk_settings_shared_app WHO
+rk_settings_shared_app() {
+  local rkss_root
+  rkss_root="$(rk_settings_app_root)"
+  [[ -z "$rkss_root" ]] || rk_settings_shared "$1" "$rkss_root"
 }
 
 # The pin the installer of the app at ROOT holds: the SHA-1 of the certificate
@@ -163,21 +202,23 @@ rk_settings_file() { [[ -z "$1" ]] || printf '%s/releasekit.conf' "$1"; }
 # Prints the setting's value from ROOT's releasekit.conf, or its default.
 # Usage: rk_setting KEY ROOT
 rk_setting() {
-  local key="$1" conf value="" line default
+  local key="$1" conf value="" line default="" rks_known=()
   conf="$(rk_settings_file "$2")"
   if [[ -f "$conf" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ "$line" == "$key="* ]] && value="${line#*=}"
     done < "$conf"
   fi
-  default="$(rk_settings_known | awk -v k="$key" '$1 == k { print $2 }')"
+  while IFS=$' \t\n' read -r -a rks_known; do
+    if [[ "${rks_known[0]-}" == "$key" ]]; then default="${rks_known[1]-}"; fi
+  done < <(rk_settings_known)
   printf '%s' "${value:-$default}"
 }
 
 # Returns 2, naming each line of ROOT's releasekit.conf that isn't a setting
 # and a value it takes. Usage: rk_settings_check WHO ROOT
 rk_settings_check() {
-  local who="$1" conf line key value bad=() known
+  local who="$1" conf line key value bad=() known rksc_known=() rksc_i rksc_hit rksc_takes=""
   conf="$(rk_settings_file "$2")"
   [[ -f "$conf" ]] || return 0
   known="$(rk_settings_known)"
@@ -185,14 +226,25 @@ rk_settings_check() {
     case "$line" in ''|'#'*) continue ;; esac
     key="${line%%=*}"
     value="${line#*=}"
-    if [[ "$line" != *=* ]] \
-       || ! awk -v k="$key" -v v="$value" '$1 == k { for (i = 2; i <= NF; i++) if ($i == v) hit = 1 } END { exit !hit }' <<<"$known"; then
-      bad+=("$line")
+    rksc_hit=false
+    if [[ "$line" == *=* ]]; then
+      while IFS=$' \t\n' read -r -a rksc_known; do
+        [[ "${rksc_known[0]-}" == "$key" ]] || continue
+        for ((rksc_i = 1; rksc_i < ${#rksc_known[@]}; rksc_i++)); do
+          if [[ "${rksc_known[rksc_i]}" == "$value" ]]; then rksc_hit=true; fi
+        done
+      done <<<"$known"
     fi
+    $rksc_hit || bad+=("$line")
   done < "$conf"
   (( ${#bad[@]} == 0 )) && return 0
   printf '%s: releasekit.conf: not a setting: %s\n' "$who" "${bad[@]}" >&2
-  printf '%s: it takes %s\n' "$who" \
-    "$(awk '{ printf "%s%s=", (NR > 1 ? ", " : ""), $1; for (i = 2; i <= NF; i++) printf "%s%s", (i > 2 ? "|" : ""), $i }' <<<"$known")" >&2
+  while IFS=$' \t\n' read -r -a rksc_known; do
+    rksc_takes+="${rksc_takes:+, }${rksc_known[0]}="
+    for ((rksc_i = 1; rksc_i < ${#rksc_known[@]}; rksc_i++)); do
+      rksc_takes+="${rksc_known[rksc_i]}${rksc_known[rksc_i + 1]+|}"
+    done
+  done <<<"$known"
+  printf '%s: it takes %s\n' "$who" "$rksc_takes" >&2
   return 2
 }

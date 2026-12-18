@@ -1,24 +1,32 @@
 # shellcheck shell=bash
 # The update and doctor commands of an app whose program is bash: each
 # forwards to releasekit-update beside the program, and says ReleaseKit's
-# line when there is none, or, for the update, when the one there can't be
-# run (README.md, "The app's `update` forwards to it", and
-# "`releasekit-update --doctor`"). The app's program sources this, sets
-# RK_DISPLAY_NAME or RK_TOOL, and calls rk_update_forward or
-# rk_doctor_forward. Sourcing it runs nothing.
+# line when there is none, or when the one there can't be run (README.md,
+# "The app's `update` forwards to it", and "`releasekit-update --doctor`").
+# The app's program sources this, sets RK_DISPLAY_NAME or RK_TOOL, may define
+# rk_after_update, and calls rk_update_forward or rk_doctor_forward. Sourcing
+# it runs nothing.
 #
 # A program in another language runs this file's text, embedded when it was
 # built, as bash's command (README.md, "A program in another language"):
 #
 #   /bin/bash -c TEXT releasekit-forward update APP PROGRAM [WORD]...
-#   /bin/bash -c TEXT releasekit-forward doctor APP PROGRAM [WORD]...
+#   /bin/bash -c TEXT releasekit-forward doctor [--own-checks ENTRY] APP PROGRAM [WORD]...
 #
 # APP its name, PROGRAM its own executable's path and WORDS the ones after
-# its update or doctor. For update the program execs bash, which keeps its
-# process and runs the helper as its child, as rk_update_forward does; for
-# doctor it runs bash as its child, then its own checks, and bash, once the
-# helper is there, execs it, so the helper is the program's child and its
-# status bash's.
+# its update or doctor. The program execs bash for either, which keeps its
+# process and runs the helper as its child, waiting out SIGINT, SIGQUIT,
+# SIGHUP and SIGTERM, as rk_update_forward and rk_doctor_forward do. For the
+# doctor, once the helper has ended, or a line said there is none it can run,
+# bash execs `PROGRAM ENTRY STATUS`, the program's own checks, given the
+# helper's status (1 after a line), or with no --own-checks exits with it. A
+# step of the program's own after the update goes in an rk_after_update
+# defined in TEXT ahead of this file's.
+
+# This forwarder's release, the README status line's, handed to the helper
+# alone as RK_FORWARD_RELEASE: releasekit-update ignores it, and
+# test/forwarder's stand-in requires it, so a copy or another release's fails.
+rkuf_release=0.9.0
 
 # The one line every app's update says when there is no releasekit-update
 # beside it, the same word for word whatever the program is written in.
@@ -30,8 +38,8 @@ rk_update_forward_line() {
 }
 
 # The one line every app's update says when there is a releasekit-update
-# beside it that can't be run (not executable, or not a program), as
-# rk_update_forward_line is for none there.
+# beside it that can't be run (not executable, not a program, or one the
+# system won't start), as rk_update_forward_line is for none there.
 # Usage: rk_update_forward_cant_run_line APP FOLDER
 rk_update_forward_cant_run_line() {
   printf "Error: %s/releasekit-update is there but can't be run, so this copy of %s can't update itself; install %s again.\n" \
@@ -40,7 +48,14 @@ rk_update_forward_cant_run_line() {
 
 # Whether HELPER is a file this user may run that is a program: a script's
 # #! or a Mach-O file's magic number first. Bash would run any other file it
-# is given as a script of its own.
+# is given as a script of its own. The first four bytes, in the file's order
+# (od -tx1): a thin Mach-O's magic is in its architecture's byte order, so
+# 64-bit cffaedfe and 32-bit cefaedfe little-endian, feedfacf and feedface
+# big-endian (<mach-o/loader.h>: MH_CIGAM_64, MH_CIGAM, MH_MAGIC_64,
+# MH_MAGIC); a universal file's header is always big-endian on disk, so
+# cafebabe, or cafebabf for 64-bit offsets, and never byte-swapped
+# (<mach-o/fat.h>: FAT_MAGIC, FAT_MAGIC_64). artifacts.sh's rk_is_macho holds
+# the same six.
 # Usage: rk_update_forward_runnable HELPER
 rk_update_forward_runnable() {
   local rkuf_magic
@@ -48,9 +63,24 @@ rk_update_forward_runnable() {
   rkuf_magic="$(od -An -N4 -tx1 -- "$1" 2>/dev/null)" || return 1
   rkuf_magic="${rkuf_magic//[[:space:]]/}"
   case "$rkuf_magic" in
-    2321*|cffaedfe|cefaedfe|cafebabe|cafebabf) return 0 ;;
+    2321*|cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|cafebabf) return 0 ;;
   esac
   return 1
+}
+
+# Whether the system starts HELPER, a file rk_update_forward_runnable takes
+# for a program: run once with --start-check alone, its input /dev/null, its
+# output captured and its errors, bash's own lines about it among them, kept
+# from the caller's stderr, it must answer releasekit-update's token alone and
+# exit 0. MEASURED (/bin/bash 3.2 and bash 5.3): a file for another
+# architecture is refused or killed as it starts, a Mach-O magic number with
+# no Mach-O behind it fails with bash's own error, and one with no NUL byte
+# bash runs as a script of its own, which may exit 0; none answers the token.
+# Usage: rk_update_forward_starts HELPER
+rk_update_forward_starts() {
+  local rkuf_said
+  rkuf_said="$(exec 2>/dev/null; RK_FORWARD_RELEASE="$rkuf_release" "$1" --start-check </dev/null)" || return 1
+  [[ "$rkuf_said" == "releasekit-update starts" ]]
 }
 
 # The one line every app's doctor says when there is no releasekit-update
@@ -59,6 +89,68 @@ rk_update_forward_runnable() {
 rk_doctor_forward_line() {
   printf "Error: there's no releasekit-update in %s, so this copy of %s can't check its install; run the installed copy's doctor, or install %s again.\n" \
     "$2" "$1" "$1"
+}
+
+# The one line every app's doctor says when there is a releasekit-update
+# beside it that can't be run, as rk_update_forward_cant_run_line is for its
+# update. Usage: rk_doctor_forward_cant_run_line APP FOLDER
+rk_doctor_forward_cant_run_line() {
+  printf "Error: %s/releasekit-update is there but can't be run, so this copy of %s can't check its install; install %s again.\n" \
+    "$2" "$1" "$1"
+}
+
+# The one line a program in another language says when it runs this file's
+# text through /bin/bash (releasekit-forward, below) and /bin/bash itself
+# can't be started, the exec or the spawn failing: for its update and its
+# doctor alike, word for word, exit 1, never the system's words for why. Bash
+# never says it, being what failed; it is here so every app's words are the
+# kit's. Usage: rk_update_forward_no_bash_line APP
+rk_update_forward_no_bash_line() {
+  printf "Error: /bin/bash can't be started, so this copy of %s can't update itself or check its install.\n" "$1"
+}
+
+# Whether the helper's status after a run says it never started: 126 or 127,
+# which bash gives a program it couldn't start, and the helper no longer
+# answering --start-check. The helper passes on its installer's status, or a
+# checkout's package script's, so 126 or 127 alone may be theirs.
+# Usage: rk_update_forward_never_started STATUS HELPER
+rk_update_forward_never_started() {
+  [[ "$1" == 126 || "$1" == 127 ]] && ! rk_update_forward_starts "$2"
+}
+
+# The app's rk_after_update STATUS, when it defines one, run once, just before
+# the update exits: STATUS the helper's, or not-started when no helper started
+# (none there, or one that can't be run), never a number a helper could exit
+# with. In a subshell under set -e, never in a ||, so a failing command ends
+# the hook there; its status is ignored, and the caller's errexit given back.
+# Usage: rk_update_forward_after STATUS
+rk_update_forward_after() {
+  local rkuf_errexit=false
+  declare -F rk_after_update >/dev/null || return 0
+  case "$-" in *e*) rkuf_errexit=true ;; esac
+  set +e
+  (set -e; rk_after_update "$1")
+  if $rkuf_errexit; then set -e; fi
+  return 0
+}
+
+# Runs HELPER with WORDS, as a child, never exec, and sets the caller's
+# rkuf_status to its status, 128 + N when a signal N ended it. A signal the
+# helper gets as well (^C, or a hang-up or TERM to the whole process group) is
+# its to act on, and one sent to the caller alone never reaches it: bash waits
+# out SIGINT, SIGQUIT, SIGHUP and SIGTERM until the helper has ended, rather
+# than dying first. A trap, not an ignore, so the helper starts with each
+# signal's default. The four are given back as the caller had them, so a
+# Ctrl-C after the helper stops what follows. The update's and the doctor's
+# alike. Usage: rk_update_forward_run HELPER [WORD]...
+rk_update_forward_run() {
+  local rkuf_traps
+  rkuf_traps="$(trap -p INT QUIT HUP TERM)"
+  trap : INT QUIT HUP TERM
+  rkuf_status=0
+  RK_FORWARD_RELEASE="$rkuf_release" "$@" || rkuf_status=$?
+  trap - INT QUIT HUP TERM
+  eval "$rkuf_traps"
 }
 
 # The folder PROGRAM is in, links resolved, where its releasekit-update is.
@@ -78,21 +170,34 @@ rk_update_forward_folder() {
 
 # Runs releasekit-update --doctor beside PROGRAM (as $0 names it), links
 # resolved, never on PATH, as a child, with the WORDS after it (--apps-dir
-# DIR, say) and the caller's stdin, stdout and stderr, and returns its status,
-# 128 + N when a signal N ended it, so the app's doctor goes on to its own
-# checks and ends non-zero when any is off. Returns 1, saying
-# rk_doctor_forward_line on stderr, when there is no helper there, or none
-# rk_update_forward_runnable takes for a program.
+# DIR, say) and the caller's stdin, stdout and stderr, waiting out SIGINT,
+# SIGQUIT, SIGHUP and SIGTERM while it runs as rk_update_forward does, and
+# returns its status, 128 + N when a signal N ended it, so the app's doctor
+# goes on to its own checks: it exits with this status when it isn't 0, and
+# otherwise 1 when a check of its own is off (README.md, "The app's
+# `doctor`"). Returns 1, saying rk_doctor_forward_line on stderr, when there
+# is no helper there, and rk_doctor_forward_cant_run_line when the one there
+# can't be run (not executable, not a program, or one the system won't start).
 # Usage: rk_doctor_forward PROGRAM [WORD]...
 rk_doctor_forward() {
-  local rkuf_folder rkuf_status=0
+  local rkuf_folder rkuf_name rkuf_status=0
   rkuf_folder="$(rk_update_forward_folder "$1")"
   shift
-  if ! rk_update_forward_runnable "$rkuf_folder/releasekit-update"; then
-    rk_doctor_forward_line "${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}" "$rkuf_folder" >&2
+  rkuf_name="${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}"
+  if [[ ! -e "$rkuf_folder/releasekit-update" ]]; then
+    rk_doctor_forward_line "$rkuf_name" "$rkuf_folder" >&2
     return 1
   fi
-  "$rkuf_folder/releasekit-update" --doctor "$@" || rkuf_status=$?
+  if ! rk_update_forward_runnable "$rkuf_folder/releasekit-update" \
+    || ! rk_update_forward_starts "$rkuf_folder/releasekit-update"; then
+    rk_doctor_forward_cant_run_line "$rkuf_name" "$rkuf_folder" >&2
+    return 1
+  fi
+  rk_update_forward_run "$rkuf_folder/releasekit-update" --doctor "$@"
+  if rk_update_forward_never_started "$rkuf_status" "$rkuf_folder/releasekit-update"; then
+    rk_doctor_forward_cant_run_line "$rkuf_name" "$rkuf_folder" >&2
+    return 1
+  fi
   return "$rkuf_status"
 }
 
@@ -102,44 +207,68 @@ rk_doctor_forward() {
 # anything the app holds around the run stays held until the helper ends.
 # Exits with the helper's status, 128 + N when a signal N ended it, or 1,
 # saying rk_update_forward_line on stderr when there is no helper there, and
-# rk_update_forward_cant_run_line when the one there can't be run.
+# rk_update_forward_cant_run_line when the one there can't be run (not
+# executable, not a program, or one the system won't start: it is asked
+# rk_update_forward_starts first). With --doctor its first word, the kit's
+# doctor through the update (README.md, "Two ways reach ReleaseKit's
+# doctor"), it says the doctor's lines for each instead,
+# rk_doctor_forward_line and rk_doctor_forward_cant_run_line. Just before
+# the exit, the app's rk_after_update STATUS runs, when the app defines it:
+# once the helper has ended, however it ended, given its status, and when no
+# helper started, given not-started, after the line (README.md, "Hooks").
 # Never returns. Usage: rk_update_forward PROGRAM [WORD]...
 rk_update_forward() {
-  local rkuf_folder rkuf_status=0
+  local rkuf_folder rkuf_helper rkuf_name rkuf_status=0
+  local rkuf_none=rk_update_forward_line rkuf_cant_run=rk_update_forward_cant_run_line
   rkuf_folder="$(rk_update_forward_folder "$1")"
   shift
-  if [[ ! -e "$rkuf_folder/releasekit-update" ]]; then
-    rk_update_forward_line "${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}" "$rkuf_folder" >&2
+  rkuf_helper="$rkuf_folder/releasekit-update"
+  rkuf_name="${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}"
+  if [[ "${1:-}" == --doctor ]]; then
+    rkuf_none=rk_doctor_forward_line rkuf_cant_run=rk_doctor_forward_cant_run_line
+  fi
+  if [[ ! -e "$rkuf_helper" ]]; then
+    "$rkuf_none" "$rkuf_name" "$rkuf_folder" >&2
+    rk_update_forward_after not-started
     exit 1
   fi
-  if ! rk_update_forward_runnable "$rkuf_folder/releasekit-update"; then
-    rk_update_forward_cant_run_line "${RK_DISPLAY_NAME:-${RK_TOOL:-this app}}" "$rkuf_folder" >&2
+  if ! rk_update_forward_runnable "$rkuf_helper" || ! rk_update_forward_starts "$rkuf_helper"; then
+    "$rkuf_cant_run" "$rkuf_name" "$rkuf_folder" >&2
+    rk_update_forward_after not-started
     exit 1
   fi
-  # A signal the helper gets as well (^C, or a hang-up or TERM to the whole
-  # process group) is its to act on: bash waits for it and exits with its
-  # status, rather than dying first. A trap, not an ignore, so the helper
-  # starts with each signal's default.
-  trap : INT QUIT HUP TERM
-  "$rkuf_folder/releasekit-update" "$@" || rkuf_status=$?
+  # The four signals waited out while the helper runs, then given back as the
+  # caller had them, for the hook: a Ctrl-C now stops it.
+  rk_update_forward_run "$rkuf_helper" "$@"
+  if rk_update_forward_never_started "$rkuf_status" "$rkuf_helper"; then
+    "$rkuf_cant_run" "$rkuf_name" "$rkuf_folder" >&2
+    rk_update_forward_after not-started
+    exit 1
+  fi
+  rk_update_forward_after "$rkuf_status"
   exit "$rkuf_status"
 }
 
 # Run as bash's command, the text of this file, by a program in another
 # language (above): never when sourced, which runs nothing.
 if [[ -z "${BASH_SOURCE[0]:-}" && "$0" == releasekit-forward ]]; then
+  rkuf_entry=""
+  if [[ "${1:-}" == doctor && "${2:-}" == --own-checks ]]; then
+    rkuf_entry="${3:-}"
+    set -- doctor "${@:4}"
+    [[ -n "$rkuf_entry" ]] || set --
+  fi
   if [[ $# -lt 3 || ( "$1" != update && "$1" != doctor ) ]]; then
-    echo "usage: bash -c TEXT releasekit-forward update|doctor APP PROGRAM [WORD]..." >&2
+    echo "usage: bash -c TEXT releasekit-forward update APP PROGRAM [WORD]..." >&2
+    echo "       bash -c TEXT releasekit-forward doctor [--own-checks ENTRY] APP PROGRAM [WORD]..." >&2
     exit 2
   fi
   RK_DISPLAY_NAME="$2"
   if [[ "$1" == update ]]; then
     rk_update_forward "$3" "${@:4}"
   fi
-  rkuf_folder="$(rk_update_forward_folder "$3")"
-  if ! rk_update_forward_runnable "$rkuf_folder/releasekit-update"; then
-    rk_doctor_forward_line "$RK_DISPLAY_NAME" "$rkuf_folder" >&2
-    exit 1
-  fi
-  exec "$rkuf_folder/releasekit-update" --doctor "${@:4}"
+  rkuf_status=0
+  rk_doctor_forward "$3" "${@:4}" || rkuf_status=$?
+  [[ -n "$rkuf_entry" ]] || exit "$rkuf_status"
+  exec "$3" "$rkuf_entry" "$rkuf_status"
 fi

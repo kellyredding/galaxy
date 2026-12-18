@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Whether an app is wired to ReleaseKit: its bin/package and bin/release
+# source this copy's cores, its settings load as the cores read them, its key
+# source and approval source load through the kit's loaders in the states the
+# app expects, and the words approving a release are held to its names as
+# bin/release holds them. An app's own test runs it, in place of tests of its
+# own that load either source:
+#
+#   vendor/ReleaseKit/scripts/wiring-check [--sandbox] [--key-source STATE]
+#       [--approval-source STATE] [--names NAMES] [--other-apps NAMES]
+#       [--approves MESSAGE]... [--refuses MESSAGE]...
+#
+#   --key-source STATE       RK_KEY_SOURCE_STATE once bin/package's settings
+#                            and signing settings load and the key source is
+#                            loaded, as a signing with op loads it: own, none,
+#                            missing, writable, old, no-command or ready
+#   --approval-source STATE  RK_APPROVAL_SOURCE_STATE once bin/release's
+#                            settings load and the approval source is loaded:
+#                            own, none, missing, writable, old or ready
+#   --names NAMES            the app's names, comma-separated, as
+#                            RK_APPROVAL_NAMES (or RK_DISPLAY_NAME and RK_TOOL
+#                            without it) gives them to the check
+#   --other-apps NAMES       RK_APPROVAL_OTHER_APPS's names, the same way; ""
+#                            for none
+#   --approves MESSAGE       a message that approves a release, held as an
+#                            answered question is, the message as both texts
+#   --refuses MESSAGE        one that approves none
+#   --sandbox                runs in a sandboxed HOME (rk_sandbox_home), and
+#                            fails if this machine's keychain search list
+#                            changed meanwhile
+#   --root DIR               the app's root (default: the app this copy is
+#                            vendored into, or RK_ROOT, else the working folder)
+#   --package PATH, --release PATH
+#                            the app's scripts, under the root (default
+#                            bin/package and bin/release)
+#
+# bin/package runs only for --key-source, bin/release only for the others.
+# Each runs as itself in a shell of its own, with this environment, so a
+# profile's RK_KEY_SOURCE_PATH or RK_APPROVAL_SOURCE_PATH counts as at a
+# release, until it sources its core, which never runs: the kit's loaders run
+# in its place (wiring-core.sh). Nothing builds, signs, reads a secret or
+# asks for anything; op and security, called while the settings load, fail
+# the check. It prints one line for each check, "ok" or "FAIL" first, and
+# exits 1 when one failed, 2 for words it doesn't take.
+
+set -euo pipefail
+
+rkw_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=SCRIPTDIR/approval.sh
+. "$rkw_dir/approval.sh"
+# shellcheck source=SCRIPTDIR/sandbox-home.sh
+. "$rkw_dir/sandbox-home.sh"
+
+rkw_usage() {
+  [[ -z "${1:-}" ]] || echo "wiring-check: $1" >&2
+  echo "usage: wiring-check [--sandbox] [--key-source STATE] [--approval-source STATE]" >&2
+  echo "         [--names NAMES] [--other-apps NAMES] [--approves MESSAGE]... [--refuses MESSAGE]..." >&2
+  echo "         [--root DIR] [--package PATH] [--release PATH]" >&2
+  exit 2
+}
+
+# Usage: rkw_takes OPTION VALUE WORD...: VALUE is one of the WORDs.
+rkw_takes() {
+  local option="$1" value="$2" word
+  shift 2
+  for word in "$@"; do [[ "$value" != "$word" ]] || return 0; done
+  rkw_usage "$option takes $(printf '%s\n' "$@" | paste -sd, - | sed 's/,/, /g'), not '$value'"
+}
+
+rkw_root="" rkw_package=bin/package rkw_release=bin/release rkw_sandbox=false
+rkw_key="" rkw_approval="" rkw_release_wanted=false
+rkw_wants=() rkw_texts=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --sandbox) rkw_sandbox=true; shift; continue ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --key-source|--approval-source|--names|--other-apps|--approves|--refuses|--root|--package|--release)
+      [[ $# -ge 2 ]] || rkw_usage "$1 takes a value" ;;
+    *) rkw_usage "unknown option '$1'" ;;
+  esac
+  case "$1" in
+    --key-source) rkw_takes "$1" "$2" own none missing writable old no-command ready; rkw_key="$2" ;;
+    --approval-source)
+      rkw_takes "$1" "$2" own none missing writable old ready; rkw_approval="$2"; rkw_release_wanted=true ;;
+    --names) rkw_want_names="$2"; rkw_release_wanted=true ;;
+    --other-apps) rkw_want_others="$2"; rkw_release_wanted=true ;;
+    --approves|--refuses) rkw_wants+=("${1#--}"); rkw_texts+=("$2"); rkw_release_wanted=true ;;
+    --root) rkw_root="$2" ;;
+    --package) rkw_package="$2" ;;
+    --release) rkw_release="$2" ;;
+  esac
+  shift 2
+done
+[[ -n "$rkw_key" ]] || $rkw_release_wanted || rkw_usage "takes what the app expects: --key-source, --approval-source or its names"
+[[ -n "$rkw_root" ]] || rkw_root="$(rk_settings_app_root)"
+rkw_root="${rkw_root:-$PWD}"
+
+rkw_tmp="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-wiring-check.XXXXXX")"
+trap 'rm -rf "${rkw_tmp:?}"; rk_sandbox_guard' EXIT
+if $rkw_sandbox; then rk_sandbox_home "$rkw_tmp/home"; fi
+: >"$rkw_tmp/messages"
+for rkw_text in ${rkw_texts[@]+"${rkw_texts[@]}"}; do printf '%s\0' "$rkw_text" >>"$rkw_tmp/messages"; done
+
+rkw_failed=0
+rkw_ok() { printf 'ok    %s\n' "$*"; }
+rkw_fail() { printf 'FAIL  %s\n' "$*"; rkw_failed=$((rkw_failed + 1)); }
+
+# The first value of NAME in KIND's report; 1 when there is none.
+# Usage: rkw_value KIND NAME
+rkw_value() {
+  local name value
+  while IFS=$'\t' read -r name value; do
+    if [[ "$name" == "$2" ]]; then printf '%s' "$value"; return 0; fi
+  done <"$rkw_tmp/$1/report"
+  return 1
+}
+
+# Each value of NAME in KIND's report, joined with ", ", or "none".
+# Usage: rkw_joined KIND NAME
+rkw_joined() {
+  local name value joined=""
+  while IFS=$'\t' read -r name value; do
+    [[ "$name" != "$2" ]] || joined+="${joined:+, }$value"
+  done <"$rkw_tmp/$1/report"
+  printf '%s' "${joined:-none}"
+}
+
+# NAMES, comma-separated, as the check reads a list of them, joined with ", ",
+# or "none". Usage: rkw_names_as_read NAMES
+rkw_names_as_read() {
+  local names=() name joined=""
+  [[ -z "$1" ]] || IFS=, read -r -a names <<<"$1"
+  while IFS= read -r name; do joined+="${joined:+, }$name"; done < <(rka_name_lines ${names[@]+"${names[@]}"})
+  printf '%s' "${joined:-none}"
+}
+
+# The last line FILE holds that isn't empty. Usage: rkw_last_line FILE
+rkw_last_line() { awk 'NF { line = $0 } END { print line }' "$1" 2>/dev/null || true; }
+
+# Runs the app's SCRIPT, as itself, with wiring-core.sh in its core's place,
+# KIND's report in a folder of its own; sets rkw_status. Usage: rkw_run KIND SCRIPT
+rkw_run() {
+  mkdir -p "$rkw_tmp/$1"
+  : >"$rkw_tmp/$1/report"
+  rkw_status=0
+  # shellcheck disable=SC2016 # expanded by the shell it starts
+  RKW_DIR="$rkw_dir" RKW_REPORT="$rkw_tmp/$1/report" RKW_TMP="$rkw_tmp/$1" RKW_MESSAGES="$rkw_tmp/messages" \
+    "$BASH" -c '. "$RKW_DIR/wiring-core.sh"; builtin . "$0"' "$2" \
+    </dev/null >"$rkw_tmp/$1/out" 2>&1 || rkw_status=$?
+}
+
+# Runs the app's script PATH (SHOWN as given) for KIND and checks it reached
+# CORE, this copy's, with the app's settings loaded; 1, having said why, when
+# what follows can't be read. Usage: rkw_reach KIND PATH SHOWN CORE
+rkw_reach() {
+  local kind="$1" script="$2" shown="$3" core="$4" got folder said
+  if [[ ! -f "$script" ]]; then rkw_fail "$shown isn't there, in $rkw_root"; return 1; fi
+  rkw_run "$kind" "$script"
+  if got="$(rkw_value "$kind" called)"; then
+    rkw_fail "$shown ran $got while the app's settings loaded, which nothing there may do"
+    return 1
+  fi
+  if ! got="$(rkw_value "$kind" core)"; then
+    said="$(rkw_last_line "$rkw_tmp/$kind/out")"
+    rkw_fail "$shown ended, exit $rkw_status, before it sourced ReleaseKit's $core${said:+: $said}"
+    return 1
+  fi
+  if [[ "$got" != "$core" ]]; then rkw_fail "$shown sources $got, not $core"; return 1; fi
+  folder="$(rkw_value "$kind" core-folder || true)"
+  if [[ "$folder" == "$(cd "$rkw_dir" && pwd -P)" ]]; then
+    rkw_ok "$shown sources this copy's $core"
+  else
+    [[ -n "$folder" ]] || folder="a folder that doesn't exist"
+    rkw_fail "$shown sources the $core in $folder, not this copy's, in $rkw_dir"
+  fi
+  if said="$(rkw_value "$kind" settings-refused)"; then
+    rkw_fail "$shown refuses the app's settings: $said"
+    return 1
+  fi
+  if ! rkw_value "$kind" settings >/dev/null; then
+    said="$(rkw_last_line "$rkw_tmp/$kind/out")"
+    rkw_fail "$shown ended, exit $rkw_status, reading the app's settings${said:+: $said}"
+    return 1
+  fi
+  rkw_ok "$shown reads the app's settings, releasekit.conf and install.app.sh"
+}
+
+# Usage: rkw_state WHAT GOT WANT SAID
+rkw_state() {
+  if [[ "$2" == "$3" ]]; then
+    rkw_ok "the $1: $2"
+  else
+    rkw_fail "the $1: ${2:-not loaded}, where the app expects $3${4:+: $4}"
+  fi
+}
+
+rkw_path() { if [[ "$1" == /* ]]; then printf '%s' "$1"; else printf '%s/%s' "$rkw_root" "$1"; fi; }
+
+if [[ -n "$rkw_key" ]] && rkw_reach package "$(rkw_path "$rkw_package")" "$rkw_package" package-core.sh; then
+  if rkw_value package signing >/dev/null; then
+    rkw_ok "$rkw_package's signing settings load"
+    rkw_state "key source" "$(rkw_value package key-source || true)" "$rkw_key" "$(rkw_value package key-source-said || true)"
+  else
+    rkw_said="$(rkw_last_line "$rkw_tmp/package/signing.err")"
+    rkw_fail "$rkw_package's signing settings don't load, exit $rkw_status${rkw_said:+: $rkw_said}"
+  fi
+fi
+
+if $rkw_release_wanted && rkw_reach release "$(rkw_path "$rkw_release")" "$rkw_release" release-core.sh; then
+  if [[ -n "$rkw_approval" ]]; then
+    rkw_state "approval source" "$(rkw_value release approval-source || true)" "$rkw_approval" \
+      "$(rkw_value release approval-source-said || true)"
+  fi
+  if [[ -n "${rkw_want_names+set}" ]]; then
+    rkw_got="$(rkw_joined release name)"
+    rkw_want="$(rkw_names_as_read "$rkw_want_names")"
+    if [[ "$rkw_got" == "$rkw_want" ]]; then rkw_ok "the app's names: $rkw_got"
+    else rkw_fail "the app's names: $rkw_got, where the app expects $rkw_want"; fi
+  fi
+  if [[ -n "${rkw_want_others+set}" ]]; then
+    rkw_got="$(rkw_joined release other-app)"
+    rkw_want="$(rkw_names_as_read "$rkw_want_others")"
+    if [[ "$rkw_got" == "$rkw_want" ]]; then rkw_ok "the other apps' names: $rkw_got"
+    else rkw_fail "the other apps' names: $rkw_got, where the app expects $rkw_want"; fi
+  fi
+  rkw_i=0
+  for rkw_want in ${rkw_wants[@]+"${rkw_wants[@]}"}; do
+    rkw_text="${rkw_texts[rkw_i]}"
+    rkw_i=$((rkw_i + 1))
+    rkw_shown="\"$(printf '%s' "$rkw_text" | tr '\n\t' '  ')\""
+    if ! rkw_got="$(rkw_value release "message-$rkw_i")"; then
+      rkw_fail "$rkw_want: $rkw_shown wasn't held to the app's names: bin/release ended first"
+      continue
+    fi
+    rkw_said="${rkw_got#*$'\t'}"
+    case "$rkw_want ${rkw_got%%$'\t'*}" in
+      "approves 0"|"refuses 1") rkw_ok "$rkw_want: $rkw_shown" ;;
+      "approves 1") rkw_fail "approves: $rkw_shown is refused: $rkw_said" ;;
+      "refuses 0") rkw_fail "refuses: $rkw_shown approves a release of $(rkw_value release name || echo the app)" ;;
+      *) rkw_fail "$rkw_want: $rkw_shown can't be held to the app's names: $rkw_said" ;;
+    esac
+  done
+fi
+
+(( rkw_failed == 0 )) || exit 1

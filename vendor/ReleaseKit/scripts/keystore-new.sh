@@ -20,6 +20,9 @@
 set -euo pipefail
 
 rkkn_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# First, the names install.app.sh shares (RK_TOOL among them, which names the
+# run's folder), read as every core reads them, with or without RK_ROOT
+# (rk_settings_shared_app).
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rkkn_dir/signing-env.sh"
 # shellcheck source=SCRIPTDIR/keystore.sh

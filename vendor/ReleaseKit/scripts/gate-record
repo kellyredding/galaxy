@@ -18,6 +18,12 @@
 #       that can't be found, or one whose environment set a variable the app
 #       says its gates read (RK_GATE_VARIABLES, which releasekit.mk hands on
 #       as RK_GATE_ENVIRONMENT). Either way it exits 0: what ran, ran.
+#   gate-record --has TARGET
+#       Exits 0 when a record bin/package would trust says TARGET passed on
+#       this very commit: the tree clean, the record of TARGET or covering
+#       it, by this kit and toolchain, and this user's alone; 1 otherwise,
+#       saying nothing. Read only, from a recipe (RK_GATE_HAS) or anywhere,
+#       so a Makefile can skip work a record covers.
 #   gate-record --why
 #       releasekit-gate-why's recipe, which bin/release and bin/package run
 #       before a gate of theirs (rk_gate_why, gates.sh): prints why a gate
@@ -28,13 +34,16 @@
 # prints it, read from the app's settings. Exit 2 for words it doesn't take,
 # or when run outside make.
 set -euo pipefail
-rkgr_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# The folder as dirname finds it, in bash: "." for a bare name.
+rkgr_here="${BASH_SOURCE[0]%/*}"
+[[ "${BASH_SOURCE[0]}" == */* ]] || rkgr_here=.
+rkgr_here="$(cd "${rkgr_here:-/}" && pwd -P)"
 # shellcheck source=SCRIPTDIR/gates.sh
 . "$rkgr_here/gates.sh"
 rkgr_root="$(cd "$rkgr_here/../../.." && pwd -P)"
 
 rkgr_usage() {
-  echo "usage: gate-record --start, gate-record --why, or gate-record --passed GATE [COVERED]..., as a make target's last line (RK_GATE_PASSED)" >&2
+  echo "usage: gate-record --start, gate-record --why, gate-record --has TARGET, or gate-record --passed GATE [COVERED]..., as a make target's last line (RK_GATE_PASSED)" >&2
   exit 2
 }
 # Usage: rkgr_commit: the app's commit when its tree is clean, else "-".
@@ -196,6 +205,13 @@ case "${1:-}" in
       exit 2
     }
     rkgr_core_why
+    exit 0 ;;
+  --has)
+    if [[ $# -ne 2 ]] || ! rk_gate_name "$2"; then rkgr_usage; fi
+    rkgr_start="$(rkgr_commit)"
+    [[ "$rkgr_start" =~ ^[0-9a-f]{40}$ ]] || exit 1
+    rkgr_toolchain="$("$rkgr_root/bin/package" --toolchain 2>/dev/null)" || exit 1
+    rk_gate_trusted "$2" "$rkgr_start" "$(rk_gate_kit "$rkgr_here")" "$rkgr_toolchain" || exit 1
     exit 0 ;;
   --passed) shift ;;
   *) rkgr_usage ;;

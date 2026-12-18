@@ -72,6 +72,16 @@
 #   RK_PACKAGE_GATES     the app's checks before signing, make targets, run
 #                        beside the build; one a gate's record says passed on
 #                        this very commit isn't run again (gates.sh) (optional)
+#   RK_PACKAGE_JOBS      make targets run beside the build every time, which no
+#                        gate's record skips: a build of the app's own that
+#                        rk_after_build then runs, its smoke test's say
+#                        (optional)
+#
+# Its hooks and jobs read RK_INSTALL_TEST: true in the run bin/install-test
+# starts, false in every other. Its hooks, gates, jobs and build run with
+# MACOSX_DEPLOYMENT_TARGET exported as RK_MIN_MACOS.0, whatever the
+# environment held, so a build that names no macOS of its own aims at the
+# oldest the app runs on.
 #
 # and defines:
 #
@@ -104,15 +114,22 @@
 # log of its own, the build's job running rk_build, all with gh's GitHub
 # sign-in lent to git (git-credentials.sh); rk_say prints a step's line,
 # rk_run_logged NAME COMMAND... keeps a step's output in a log shown only when
-# it fails, and RK_LOG_DIR holds those logs. rk_say writes to file descriptor
+# it fails, rk_gate_check NAME COMMAND... runs a check inside rk_build that a
+# gate's record of NAME stands in for, and writes one when it passes on a
+# clean commit, and RK_LOG_DIR holds those logs. rk_say writes to file descriptor
 # 3, which reaches the terminal from every hook and job, a logged step's
 # command or a hook whose output is captured too; a command may write there
 # itself (>&3). The app's root is RK_ROOT, by default the folder above its
 # bin/package; VERSION there holds X.Y.Z, and releasekit.conf its choices
 # (settings.sh).
 
-rkp_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+# Each folder as dirname finds it, in bash: "." for a bare name.
+rkp_dir="${BASH_SOURCE[0]%/*}"
+[[ "${BASH_SOURCE[0]}" == */* ]] || rkp_dir=.
+rkp_dir="$(cd "${rkp_dir:-/}" && pwd)"
+rkp_bin="${0%/*}"
+[[ "$0" == */* ]] || rkp_bin=.
+RK_ROOT="${RK_ROOT:-$(cd "$rkp_bin/.." && pwd)}"
 # shellcheck source=SCRIPTDIR/settings.sh
 . "$rkp_dir/settings.sh"
 # shellcheck source=SCRIPTDIR/artifacts.sh
@@ -132,10 +149,10 @@ rk_say() { printf '==> %s\n' "$*" >&3; }
 rk_die() { printf 'bin/package: %s\n' "$*" >&2; exit 1; }
 
 rkp_usage() {
-  local signs="Signs with the release identity when op is installed or a
-               key source could take the signing, ad-hoc otherwise."
-  [[ "$rkp_local_sign" != op ]] || signs="Signs with the release identity or fails, never falling back
+  local signs="Signs with the release identity or fails, never falling back
                to ad hoc (local_sign=op)."
+  [[ "$rkp_local_sign" != auto ]] || signs="Signs with the release identity when op is installed or a
+               key source could take the signing, ad-hoc otherwise."
   cat <<USAGE
 Builds $RK_DISPLAY_NAME optimized, once its checks pass, signs it, and writes
 one archive for install.sh: <out>/$RK_ASSET and its .sha256.
@@ -158,8 +175,9 @@ USAGE
 set -euo pipefail
 
 # The names an assembled installer's install.app.sh shares, set once, there
-# (settings.sh, rk_settings_shared_names), read before anything else.
-rk_settings_shared bin/package "$RK_ROOT" || exit 2
+# (settings.sh, rk_settings_shared_names), read before anything else, under
+# RK_ROOT, as every core reads them.
+rk_settings_shared_app bin/package || exit 2
 for rkp_setting in RK_TOOL RK_ASSET RK_BINARY_ID_PREFIX RK_MIN_MACOS; do
   [[ -n "${!rkp_setting:-}" ]] || { echo "bin/package: the app sets no $rkp_setting" >&2; exit 2; }
 done
@@ -183,6 +201,16 @@ for rkp_word in ${rkp_gates[@]+"${rkp_gates[@]}"}; do
     || { echo "bin/package: RK_PACKAGE_GATES takes make targets other than build and releasekit-update, not '$rkp_word'" >&2; exit 2; }
   [[ "$rkp_seen" != *" $rkp_word "* ]] \
     || { echo "bin/package: RK_PACKAGE_GATES names $rkp_word twice" >&2; exit 2; }
+  rkp_seen+="$rkp_word "
+done
+# Jobs beside the build that are no checks, so no record ever stands in for
+# one, and each target runs once: none is also a gate.
+read -r -a rkp_package_jobs <<<"${RK_PACKAGE_JOBS:-}"
+for rkp_word in ${rkp_package_jobs[@]+"${rkp_package_jobs[@]}"}; do
+  rk_gate_name "$rkp_word" && [[ "$rkp_word" != build && "$rkp_word" != releasekit-update ]] \
+    || { echo "bin/package: RK_PACKAGE_JOBS takes make targets other than build and releasekit-update, not '$rkp_word'" >&2; exit 2; }
+  [[ "$rkp_seen" != *" $rkp_word "* ]] \
+    || { echo "bin/package: RK_PACKAGE_JOBS names $rkp_word twice, or as one of RK_PACKAGE_GATES too" >&2; exit 2; }
   rkp_seen+="$rkp_word "
 done
 RK_DISPLAY_NAME="${RK_DISPLAY_NAME:-$RK_TOOL}"
@@ -229,6 +257,26 @@ if [[ -n "${RK_RELEASE_RUN:-}" ]]; then
   fi
 fi
 unset RK_RELEASE_RUN
+# bin/install-test's own run, its child: RK_INSTALL_TEST_RUN holds its
+# process id. The app's hooks and jobs then see RK_INSTALL_TEST=true, so a
+# step only a real package needs (a release smoke test, say) may stand aside;
+# every other run sees false, whatever the environment said.
+RK_INSTALL_TEST=false
+if [[ -n "${RK_INSTALL_TEST_RUN:-}" && "$RK_INSTALL_TEST_RUN" == "$PPID" ]] && $rkp_local && ! $rkp_preflighted; then
+  RK_INSTALL_TEST=true
+fi
+unset RK_INSTALL_TEST_RUN
+export RK_INSTALL_TEST
+# Every build here aims at the oldest macOS the app runs on, not the one that
+# builds it: clang reads MACOSX_DEPLOYMENT_TARGET when its command line names
+# no macOS, and so does every build that links through it. An inherited value
+# is replaced, so no shell's leftover aims a release elsewhere. Set before the
+# preflight and the gates, so a gate runs, and releasekit-gate-why asks make,
+# in the environment the build gets. MEASURED (macOS 26.6, Apple clang 21,
+# GNU Make 3.81, Swift 6.4.4): a build's own setting outranks it (clang's
+# -mmacosx-version-min, a Makefile's `=`, a Swift package's platforms), and
+# rk_check_min_macos holds that one to RK_MIN_MACOS instead, with RK_ARCHS.
+export MACOSX_DEPLOYMENT_TARGET="$RK_MIN_MACOS.0"
 
 # The app's word lists, refused here rather than after the build.
 rkp_copies=()
@@ -308,7 +356,7 @@ if $rkp_preflight || ! $rkp_preflighted; then
   [[ -z "${RK_XCODE_COMPONENTS:-}" ]] || rkp_more_tools+=" xcodebuild"
   [[ -z "${RK_ARCHS:-}" ]] || rkp_more_tools+=" vtool"
   # The tools the kit runs a gate with, which a gate's record holds too.
-  (( ${#rkp_gates[@]} == 0 )) || rkp_more_tools+=" $rk_gate_kit_tools"
+  (( ${#rkp_gates[@]} + ${#rkp_package_jobs[@]} == 0 )) || rkp_more_tools+=" $rk_gate_kit_tools"
   # shellcheck disable=SC2086 # RK_TOOLS is a list of words
   for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
     command -v "$rkp_cmd" >/dev/null || rk_die "'$rkp_cmd' is not installed."
@@ -346,13 +394,17 @@ if ! $rkp_local && $rkp_dirty; then
 fi
 # Which package gates passed on this very commit, by a gate's record (gates.sh),
 # read before anything is loaded that could change what the toolchain reads.
-# A tree with changes trusts none.
+# A tree with changes trusts none. The commit, kit and toolchain serve
+# rk_gate_check too.
 rkp_gates_run=()
 rkp_gates_trusted=()
-if (( ${#rkp_gates[@]} > 0 )) && ! $rkp_dirty; then
+rkp_head=""
+if ! $rkp_dirty; then
   rkp_head="$(git rev-parse HEAD)"
   rkp_kit="$(rk_gate_kit "$rkp_dir")"
   rkp_toolchain="$(rk_gate_toolchain)"
+fi
+if (( ${#rkp_gates[@]} > 0 )) && ! $rkp_dirty; then
   for rkp_word in "${rkp_gates[@]}"; do
     if rk_gate_trusted "$rkp_word" "$rkp_head" "$rkp_kit" "$rkp_toolchain" "$rkp_since"; then
       rkp_gates_trusted+=("make $rkp_word")
@@ -363,6 +415,30 @@ if (( ${#rkp_gates[@]} > 0 )) && ! $rkp_dirty; then
 else
   rkp_gates_run=(${rkp_gates[@]+"${rkp_gates[@]}"})
 fi
+# A check of the app's own that rk_build runs, held to a gate's record as a
+# package gate is: on a clean tree, a record of NAME for this commit, kit and
+# toolchain (and, in a release's --fresh run, written since it began) stands
+# in for it, said in one line; otherwise COMMAND runs, bare, so a failure
+# fails the build, and once it passes on the clean commit the package began
+# on, NAME's record is written, which a gate or a later package then trusts.
+# Usage: rk_gate_check NAME COMMAND...
+# shellcheck disable=SC2329 # called by the app's rk_build
+rk_gate_check() {
+  local rkp_check="$1"
+  shift
+  rk_gate_name "$rkp_check" || rk_die "rk_gate_check takes a name a make target could have, not '$rkp_check'"
+  (( $# > 0 )) || rk_die "rk_gate_check $rkp_check names no command to run"
+  if [[ -n "$rkp_head" ]] && rk_gate_trusted "$rkp_check" "$rkp_head" "$rkp_kit" "$rkp_toolchain" "$rkp_since"; then
+    rk_say "Already passed on this commit, so not run again: $rkp_check"
+    return 0
+  fi
+  "$@"
+  [[ -n "$rkp_head" && -z "$(git -C "$RK_ROOT" status --porcelain)" && "$(git -C "$RK_ROOT" rev-parse HEAD)" == "$rkp_head" ]] \
+    || return 0
+  if rk_gate_write "$rkp_check" "$rkp_head" "$rkp_kit" "$rkp_toolchain" 2>/dev/null; then
+    rk_say "$rkp_check passed on ${rkp_head:0:12}: recorded"
+  fi
+}
 # A gate the environment or make's options would narrow is refused before
 # anything is built, as its last line would refuse to record it.
 if (( ${#rkp_gates_run[@]} > 0 )); then
@@ -372,10 +448,12 @@ fi
 
 # Local builds sign with the release identity whenever op is installed, and
 # fail rather than fall back: an ad-hoc build makes macOS announce a launch
-# agent that runs it as new, which is easy to miss in the output. With
-# local_sign=op a local build without op is refused instead of signed ad hoc.
-# Without op, auto still signs through a key source that could take this
-# signing now: one only loaded may still need op, and auto never fails for it.
+# agent that runs it as new, which is easy to miss in the output, and an app
+# whose installer holds the archive to its pin refuses one anyway. With
+# local_sign=op, the default, a local build without op or a key source is
+# refused instead of signed ad hoc. Without op, local_sign=auto still signs
+# through a key source that could take this signing now: one only loaded may
+# still need op, and auto never fails for it.
 if [[ -z "$rkp_sign" ]]; then
   if ! $rkp_local || [[ "$rkp_local_sign" == op ]] || command -v op >/dev/null; then
     rkp_sign=op
@@ -475,24 +553,58 @@ rkp_update_key() {
 rkp_update_private() {
   [[ -d "$1" && ! -L "$1" && -O "$1" && "$(stat -f %Lp "$1")" == 700 ]]
 }
-# Builds and checks each slice under FOLDER, into rkp_update_slices; 1 at the
-# first that fails, saying why in rkp_update_why (empty when swift's build
-# failed, its output in rkp_update_log). Usage: rkp_update_build FOLDER
+# Builds and checks ARCH's slice under FOLDER/ARCH, swift's output on stdout
+# and stderr, leaving the slice's path in rkp_update_out/ARCH.path; 1 when it
+# fails, saying why in rkp_update_out/ARCH.why unless swift's build failed.
+# Usage: rkp_update_slice ARCH FOLDER
+rkp_update_slice() {
+  local slice swift
+  swift=(swift build -c release --product releasekit-update --package-path "$rkp_update_pkg"
+    --scratch-path "$2/$1" --triple "$1-apple-macosx$RK_MIN_MACOS.0")
+  "${swift[@]}" || return 1
+  slice="$("${swift[@]}" --show-bin-path 2>/dev/null)" \
+    || { echo "swift couldn't say where it built releasekit-update for $1" >"$rkp_update_out/$1.why"; return 1; }
+  slice+=/releasekit-update
+  rkp_update_slice_ok "$slice" "$1" \
+    || { echo "swift built no releasekit-update for $1 and macOS $RK_MIN_MACOS at $slice" >"$rkp_update_out/$1.why"; return 1; }
+  printf '%s\n' "$slice" >"$rkp_update_out/$1.path"
+}
+# Builds and checks each slice under FOLDER, two side by side, each in a job
+# of its own with its own log, into rkp_update_slices, setting rkp_update_built.
+# When one fails, rkp_update_why says why, or, empty when swift's build failed,
+# rkp_update_failed names the slices and rkp_update_log holds their logs.
+# Called bare: the runner refuses an if, || or &&. Usage: rkp_update_build FOLDER
 rkp_update_build() {
-  local arch slice swift
+  local rkp_arch rkp_slice rkp_status=0 rkp_scratch="$1"
   rkp_update_slices=()
   rkp_update_why=""
-  for arch in "${rkp_update_archs[@]}"; do
-    swift=(swift build -c release --product releasekit-update --package-path "$rkp_update_pkg"
-      --scratch-path "$1/$arch" --triple "$arch-apple-macosx$RK_MIN_MACOS.0")
-    "${swift[@]}" >"$rkp_update_log" 2>&1 || return 1
-    slice="$("${swift[@]}" --show-bin-path 2>/dev/null)" \
-      || { rkp_update_why="swift couldn't say where it built releasekit-update for $arch"; return 1; }
-    slice+=/releasekit-update
-    rkp_update_slice_ok "$slice" "$arch" \
-      || { rkp_update_why="swift built no releasekit-update for $arch and macOS $RK_MIN_MACOS at $slice"; return 1; }
-    rkp_update_slices+=("$slice")
+  rkp_update_failed=""
+  rkp_update_built=true
+  rm -rf "${rkp_update_out:?}"
+  mkdir -p "$rkp_update_out"
+  if (( ${#rkp_update_archs[@]} == 1 )); then
+    rkp_update_slice "${rkp_update_archs[0]}" "$rkp_scratch" >"$rkp_update_log" 2>&1 || rkp_status=1
+  else
+    # In this job's own shell, so the package's rk_job is untouched.
+    # shellcheck disable=SC2329 # called by rk_side_by_side
+    rk_job() { rkp_update_slice "$1" "$rkp_scratch"; }
+    RK_FAILED=()
+    set +e
+    rk_side_by_side --stop-on-failure "$rkp_update_out" "${rkp_update_archs[@]}" >"$rkp_update_log" 2>&1
+    rkp_status=$?
+    set -e
+    (( ${#RK_FAILED[@]} == 0 )) || rkp_update_failed=" for $(rkp_join "${RK_FAILED[@]}")"
+  fi
+  for rkp_arch in "${rkp_update_archs[@]}"; do
+    if [[ -z "$rkp_update_why" && -f "$rkp_update_out/$rkp_arch.why" ]]; then
+      read -r rkp_update_why <"$rkp_update_out/$rkp_arch.why" || true
+    fi
+    if [[ -f "$rkp_update_out/$rkp_arch.path" ]]; then
+      read -r rkp_slice <"$rkp_update_out/$rkp_arch.path"
+      rkp_update_slices+=("$rkp_slice")
+    fi
   done
+  (( rkp_status == 0 && ${#rkp_update_slices[@]} == ${#rkp_update_archs[@]} )) || rkp_update_built=false
 }
 # Usage: rkp_update_folder FOLDER: FOLDER, made if need be, when it is private;
 # otherwise the run's own, where the build starts cold.
@@ -507,23 +619,22 @@ rkp_update_job() {
   rk_say "Building ReleaseKit's releasekit-update"
   rkp_update_pkg="$(cd "$rkp_dir/.." && pwd)"
   rkp_update_log="$RK_LOG_DIR/releasekit-update.log"
+  rkp_update_out="$RK_LOG_DIR/releasekit-update-slices"
   rkp_update_sum="$(rkp_update_key "$rkp_update_pkg")" \
     || rk_die "couldn't read what releasekit-update's build depends on in $rkp_update_pkg"
   rkp_update_dir="$(rkp_update_folder "${TMPDIR:-/tmp}/releasekit-update-build.$rkp_update_sum")"
-  rkp_update_built=true
-  rkp_update_build "$rkp_update_dir" || rkp_update_built=false
+  rkp_update_build "$rkp_update_dir"
   # Anything in a kept folder may be what failed, so it goes, and the build
   # starts again cold.
   if ! $rkp_update_built && [[ "$rkp_update_dir" != "$RK_LOG_DIR/releasekit-update" ]]; then
     rm -rf "${rkp_update_dir:?}"
     rkp_update_dir="$(rkp_update_folder "$rkp_update_dir")"
-    rkp_update_built=true
-    rkp_update_build "$rkp_update_dir" || rkp_update_built=false
+    rkp_update_build "$rkp_update_dir"
   fi
   if ! $rkp_update_built; then
     [[ -z "$rkp_update_why" ]] || rk_die "$rkp_update_why"
     cat "$rkp_update_log" >&2
-    rk_die "swift couldn't build releasekit-update; its log: $rkp_update_log"
+    rk_die "swift couldn't build releasekit-update$rkp_update_failed; its log: $rkp_update_log"
   fi
   mkdir -p "$RK_LOG_DIR/helper"
   # One slice as it is: lipo would wrap it in a universal header.
@@ -544,7 +655,10 @@ rkp_join() { local IFS=,; printf '%s\n' "$*" | sed 's/,/, /g'; }
 rkp_jobs=()
 for rkp_word in ${rkp_gates_run[@]+"${rkp_gates_run[@]}"}; do rkp_jobs+=("make $rkp_word"); done
 (( ${#rkp_jobs[@]} == 0 )) || rk_say "Checking beside the build: $(rkp_join "${rkp_jobs[@]}")"
-rkp_jobs=(${rkp_gates_run[@]+"${rkp_gates_run[@]}"} build)
+rkp_jobs=()
+for rkp_word in ${rkp_package_jobs[@]+"${rkp_package_jobs[@]}"}; do rkp_jobs+=("make $rkp_word"); done
+(( ${#rkp_jobs[@]} == 0 )) || rk_say "Running beside the build: $(rkp_join "${rkp_jobs[@]}")"
+rkp_jobs=(${rkp_gates_run[@]+"${rkp_gates_run[@]}"} ${rkp_package_jobs[@]+"${rkp_package_jobs[@]}"} build)
 ! $rkp_update_helper || rkp_jobs+=(releasekit-update)
 rkp_built="$RK_LOG_DIR/built"
 mkdir -p "$RK_LOG_DIR/jobs"
@@ -619,7 +733,7 @@ fi
 
 # A bundle's name, version and identifier, refused before anything is staged.
 for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
-  rkp_name="$(basename "$rkp_bundle")"
+  rkp_name="${rkp_bundle##*/}"
   [[ "$rkp_name" != *[\"\\]* ]] || rk_die "the bundle $rkp_name has a quote or a backslash in its name"
   rkp_plist="$rkp_bundle/Contents/Info.plist"
   [[ -f "$rkp_plist" ]] || rk_die "$rkp_name has no Contents/Info.plist"
@@ -647,13 +761,13 @@ rkp_stage="$rkp_work/$RK_TOOL"
 mkdir -p "$rkp_stage/bin"
 rkp_staged=()
 for rkp_binary in ${rkp_binaries[@]+"${rkp_binaries[@]}"}; do
-  rkp_name="$(basename "$rkp_binary")"
+  rkp_name="${rkp_binary##*/}"
   [[ ! -e "$rkp_stage/bin/$rkp_name" ]] || rk_die "the app's build made two binaries named $rkp_name"
   cp "$rkp_binary" "$rkp_stage/bin/$rkp_name"
   rkp_staged+=("$rkp_stage/bin/$rkp_name")
 done
 for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
-  rkp_name="$(basename "$rkp_bundle")"
+  rkp_name="${rkp_bundle##*/}"
   [[ ! -e "$rkp_stage/$rkp_name" ]] || rk_die "the app's build made two bundles named $rkp_name"
   ditto "$rkp_bundle" "$rkp_stage/$rkp_name"
   # The staged copy is stamped, never the build's own, before it is signed.
@@ -719,7 +833,7 @@ rkp_sums=()
 rkp_versions=()
 for rkp_binary in "$rkp_stage"/bin/*; do
   [[ -f "$rkp_binary" ]] || continue
-  rkp_name="$(basename "$rkp_binary")"
+  rkp_name="${rkp_binary##*/}"
   rkp_id_name="$rkp_name"
   for rkp_copy in ${rkp_copies[@]+"${rkp_copies[@]}"}; do
     [[ "${rkp_copy%%=*}" != "$rkp_name" ]] || rkp_id_name="${rkp_copy#*=}"
@@ -744,7 +858,7 @@ for rkp_binary in "$rkp_stage"/bin/*; do
 done
 rkp_bundle_lines=()
 for rkp_bundle in ${rkp_bundles[@]+"${rkp_bundles[@]}"}; do
-  rkp_name="$(basename "$rkp_bundle")"
+  rkp_name="${rkp_bundle##*/}"
   rkp_bundle_id="$(rk_plist_value "$rkp_stage/$rkp_name/Contents/Info.plist" CFBundleIdentifier)"
   rk_check_bundle_signed "$rkp_how" "$rkp_stage/$rkp_name" "$rkp_bundle_id"
   rk_check_bundle_stamp "$rkp_stage/$rkp_name" "$rkp_version" "$rkp_commit"

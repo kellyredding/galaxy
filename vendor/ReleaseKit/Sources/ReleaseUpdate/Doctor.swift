@@ -157,7 +157,12 @@ public enum Doctor {
         let grants = installOwnsPrivacy ? []
             : ((record["privacy_grants"] as? String) ?? "").split(separator: " ").map(String.init)
         let installedAt = (try? FileManager.default.attributesOfItem(atPath: recordURL.path))?[.modificationDate] as? Date
-        findings += await privacyFindings(grants: grants, bundles: installedBundles, installedAt: installedAt,
+        // The app's name as the installer says it, RK_DISPLAY_NAME, which
+        // bin/package writes into the record's update settings; a record
+        // from before it did holds none, and each bundle goes by its own name.
+        let displayName = ((record["update"] as? [String: Any])?["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        findings += await privacyFindings(grants: grants, bundles: installedBundles, bundleCount: bundles.count,
+                                          displayName: displayName, home: home, installedAt: installedAt,
                                           log: privacyLog, runner: runner)
         if !installedBundles.isEmpty {
             let tool = runner.which("lsregister") ?? lsregister
@@ -346,18 +351,19 @@ public enum Doctor {
     /// without any prompt. Off when the last half hour shows one, saying where
     /// to renew it; the grant itself is never touched. The log is read once
     /// for them all, whatever their number: each read costs seconds. Only a
-    /// failure newer than the install (the record's time, INSTALLEDAT) and
-    /// than the grant's last renewal, tccd's update of its record, counts: an
-    /// older one was about another signature, or a grant since renewed. The
-    /// ok line says renewed only when the log showed a renewal.
+    /// failure newer than the install (the record's time, INSTALLEDAT) counts:
+    /// an older one was about another signature. A stale
+    /// grant's line is the installer's, word for word: the app's name,
+    /// DISPLAYNAME, when the record lists one bundle (BUNDLECOUNT), else the
+    /// bundle's own, and its path with ~ for HOME.
     static func privacyFindings(grants: [String], bundles: [(name: String, identifier: String, url: URL)],
+                                bundleCount: Int, displayName: String?, home: String,
                                 installedAt: Date?, log: String, runner: UpdateRunner) async -> [DoctorFinding] {
         struct Asked {
             var shown: String
             var pane: String
-            var url: URL
+            var path: String
             var failed: String
-            var renewed: String
         }
         // In order: a finding known without the log, or one the log answers.
         enum Either {
@@ -372,23 +378,21 @@ public enum Doctor {
                         + " \(grant); install the app again")))
                     continue
                 }
-                let shown = bundle.name.hasSuffix(".app") ? String(bundle.name.dropLast(4)) : bundle.name
+                let own = bundle.name.hasSuffix(".app") ? String(bundle.name.dropLast(4)) : bundle.name
+                let shown = bundleCount == 1 ? displayName ?? own : own
                 let identifier = bundle.identifier
                 guard identifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
                     order.append(.known(.off("\(known.pane) for \(shown): its identifier, \(identifier), can't be looked"
                         + " for in the privacy log")))
                     continue
                 }
-                order.append(.asked(Asked(shown: shown, pane: known.pane, url: bundle.url,
+                order.append(.asked(Asked(shown: shown, pane: known.pane, path: saidPath(bundle.url.path, home: home),
                     failed: "Failed to match existing code requirement for subject \(identifier)"
-                        + " and service \(known.service)",
-                    renewed: "Update Access Record: \(known.service) for \(identifier) to ")))
+                        + " and service \(known.service)")))
             }
         }
         var wanted: [String] = []
-        for case .asked(let asked) in order {
-            for message in [asked.failed, asked.renewed] where !wanted.contains(message) { wanted.append(message) }
-        }
+        for case .asked(let asked) in order where !wanted.contains(asked.failed) { wanted.append(asked.failed) }
         var shown: [Substring]?
         if !wanted.isEmpty {
             let predicate = "process == \"tccd\" AND ("
@@ -409,20 +413,22 @@ public enum Doctor {
                         + " can't be looked for")
                 }
                 let failed = shown.filter { $0.contains(asked.failed) }.map(timeOf).max()
-                let renewal = shown.filter { $0.contains(asked.renewed) }.map(timeOf).max()
-                let renewed = renewal ?? ""
-                guard let failed, failed > since, failed > renewed else {
-                    // Renewed only when the log showed a renewal, after the
-                    // install: the renewal's wording is unconfirmed (README).
-                    let cut = renewal.map { $0 > since } == true ? " since it was renewed,"
-                        : since.isEmpty ? "" : " since it was installed,"
+                guard let failed, failed > since else {
+                    let cut = since.isEmpty ? "" : " since it was installed,"
                     return .ok("\(asked.pane) for \(asked.shown): no failed match\(cut) in the privacy log's last half hour")
                 }
                 return .off("\(asked.pane) for \(asked.shown) is stale: macOS no longer matches it to"
                     + " \(asked.shown)'s signature. Renew it in System Settings › Privacy & Security › \(asked.pane):"
-                    + " remove \(asked.shown), add \(asked.url.path) back, and switch it on")
+                    + " remove \(asked.shown), add \(asked.path) back, and switch it on.")
             }
         }
+    }
+
+    /// A path as a person reads it, ~ for HOME, unquoted, as the installer
+    /// says one in a line about System Settings rather than a shell.
+    static func saidPath(_ path: String, home: String) -> String {
+        guard !home.isEmpty, path.hasPrefix(home + "/") else { return path }
+        return "~/" + path.dropFirst(home.count + 1)
     }
 
     /// A time as the privacy log's compact style shows one, local, to the

@@ -63,6 +63,10 @@ export RK_GATE_ENVIRONMENT
 # A gate target's last line: records the target, and the targets it names
 # after it, as passed on that commit.
 RK_GATE_PASSED = $(RK_MK_DIR)/scripts/gate-record --passed $@
+# Whether a record bin/package would trust says TARGET passed on this clean
+# commit, by its status alone, so a recipe skips work a record covers:
+#   @$(RK_GATE_HAS) specs || swift test
+RK_GATE_HAS = $(RK_MK_DIR)/scripts/gate-record --has
 
 # Why a gate run here and now wouldn't run as the Makefile says, and what to
 # change, or nothing: bin/release and bin/package run it before any gate of

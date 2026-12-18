@@ -31,6 +31,9 @@ set -euo pipefail
 rkks_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/settings.sh
 . "$rkks_dir/settings.sh"
+# First, the names install.app.sh shares (RK_TOOL and RK_DISPLAY_NAME among
+# them, which name the run's folder and the app below), read as every core
+# reads them, with or without RK_ROOT (rk_settings_shared_app).
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rkks_dir/signing-env.sh"
 # shellcheck source=SCRIPTDIR/keystore.sh

@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # the app's settings, set before this is sourced
 # Releases the version in the app's VERSION: runs its checks, packages a signed
-# archive, verifies it, then tags vX.Y.Z and publishes a GitHub release marked
-# latest with the archive and the notes in release-notes/vX.Y.Z.md, which must
-# already be committed. Sourced, with the script's own arguments, by the app's
+# archive, verifies it, installs it in a throwaway home with the app's make
+# install-test, then tags vX.Y.Z and publishes a GitHub release marked latest
+# with the archive and the notes in release-notes/vX.Y.Z.md, which must already
+# be committed. Sourced, with the script's own arguments, by the app's
 # bin/release:
 #
 #   . "$root/vendor/ReleaseKit/scripts/release-core.sh" "$@"
@@ -32,13 +33,18 @@
 #                        x86_64 or both (optional; default arm64)
 #                        Both, with an assembled installer, are read from
 #                        install.app.sh, where they are set once.
-#   RK_VERSION_CHECK     a file holding the version as "X.Y.Z", which must
-#                        match VERSION (optional)
+#   RK_VERSION_CHECK     a file whose version must match VERSION: its top-level
+#                        version: key's, quoted or not, or without one its
+#                        first "X.Y.Z" (optional)
 #   RK_RELEASE_BRANCH    the branch releases are made from (default main)
 #   RK_RECORD_LINE       a line that ends the description and the tag's
 #                        message (optional; rk_approve may set it)
 #   RK_APPROVAL_NAMES    the names words approving a release must use, comma-
-#                        separated (optional; default RK_TOOL; approval.sh)
+#                        separated (optional; default RK_DISPLAY_NAME and
+#                        RK_TOOL; approval.sh)
+#   RK_APPROVAL_OTHER_APPS  other apps' names those names could be taken for a
+#                        word of, which such words name instead (optional;
+#                        approval.sh)
 #   RK_APPROVAL_SOURCE_PATH  where an installed approval source lives, whose
 #                        file defines rk_app_option and rk_approve
 #                        (optional; approval-source-load.sh)
@@ -60,7 +66,9 @@
 #       RK_RECORD_LINE ends the description and the tag's message. The whole
 #       message it takes as approval and the words quoted from it are held to
 #       naming the app together with rk_refuse_unless_named (approval.sh, over
-#       RK_APPROVAL_NAMES).
+#       RK_APPROVAL_NAMES). Without it, or an approval source's, a real
+#       release goes on only on yes typed at the terminal, never in an
+#       agent's shell (rk_confirm_at_terminal).
 #   rk_verify PKG VERSION
 #       Runs once ReleaseKit's own verification of the archive passes, before
 #       anything is tagged, with PKG the unpacked archive folder. Exit 0 to go
@@ -74,8 +82,13 @@
 # a command may write there itself (>&3). Each gate's output is kept in a log
 # of its own, shown only when it fails.
 
-RK_ROOT="${RK_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-rkr_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Each folder as dirname finds it, in bash: "." for a bare name.
+rkr_bin="${0%/*}"
+[[ "$0" == */* ]] || rkr_bin=.
+RK_ROOT="${RK_ROOT:-$(cd "$rkr_bin/.." && pwd)}"
+rkr_dir="${BASH_SOURCE[0]%/*}"
+[[ "${BASH_SOURCE[0]}" == */* ]] || rkr_dir=.
+rkr_dir="$(cd "${rkr_dir:-/}" && pwd)"
 rkr_began="$(date +%s)"
 # shellcheck source=SCRIPTDIR/settings.sh
 . "$rkr_dir/settings.sh"
@@ -140,11 +153,30 @@ USAGE
   fi
 }
 
+# Prints the version FILE holds. A top-level version: key, as a shard.yml or
+# another YAML file writes it, quoted or not, is the version alone, an indented
+# one (a dependency's) never; a file without one, a source file, gives its first
+# "X.Y.Z". Prints nothing when it finds none.
+rkr_version_in() {
+  local line v='[0-9]+\.[0-9]+\.[0-9]+' q="'" key
+  key="^version:[[:space:]]*(\"($v)\"|$q($v)$q|($v))([[:space:]]+#.*)?[[:space:]]*\$"
+  [[ -r "$1" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == version:* ]] || continue
+    if [[ "$line" =~ $key ]]; then
+      printf '%s\n' "${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+    fi
+    return 0
+  done <"$1"
+  grep -Eo "\"$v\"" "$1" 2>/dev/null | head -1 | tr -d '"' || true
+}
+
 set -euo pipefail
 
 # The names an assembled installer's install.app.sh shares, set once, there
-# (settings.sh, rk_settings_shared_names), read before anything else.
-rk_settings_shared bin/release "$RK_ROOT" || exit 2
+# (settings.sh, rk_settings_shared_names), read before anything else, under
+# RK_ROOT, as every core reads them.
+rk_settings_shared_app bin/release || exit 2
 for rkr_setting in RK_TOOL RK_REPO RK_ASSET RK_IDENTITY RK_BINARY_ID_PREFIX RK_MIN_MACOS; do
   [[ -n "${!rkr_setting:-}" ]] || rk_usage_die "the app sets no $rkr_setting"
 done
@@ -218,13 +250,16 @@ if declare -F rk_approve >/dev/null; then
   rk_approve "$dry_run" "$RK_TOOL" "$version"
   rkr_approving=false
   trap - EXIT
+else
+  # Nothing else approves it: a person's yes at the terminal, never an agent.
+  rk_confirm_at_terminal "$dry_run" "$(rk_app_name)" "$version"
 fi
 
 # --- Everything that can refuse a release, before the slow parts -----------
 
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || rk_die "VERSION holds '$version', not a version like 1.2.3."
 if [[ -n "${RK_VERSION_CHECK:-}" ]]; then
-  rkr_source_version="$(grep -Eo '"[0-9]+\.[0-9]+\.[0-9]+"' "$RK_VERSION_CHECK" 2>/dev/null | head -1 | tr -d '"' || true)"
+  rkr_source_version="$(rkr_version_in "$RK_VERSION_CHECK")"
   [[ "$rkr_source_version" == "$version" ]] \
     || rk_die "$RK_VERSION_CHECK says ${rkr_source_version:-nothing} but VERSION says $version. Bump both."
 fi
@@ -275,6 +310,11 @@ fi
 # after the checks have run for minutes.
 command -v op >/dev/null || rk_die "the 1Password CLI (op) is not installed."
 command -v make >/dev/null || rk_die "'make' is not installed."
+# The installer test the release runs on its own archive, once it's signed and
+# verified: the Makefile's, from releasekit.mk, asked for here, before anything
+# is signed.
+make --no-print-directory -n install-test </dev/null >/dev/null 2>&1 \
+  || rk_die "the Makefile has no install-test target, which every release runs on its signed archive before the tag. Include vendor/ReleaseKit/releasekit.mk in it (README.md, \"In every app\"), then release again."
 "$RK_ROOT/bin/package" --preflight || exit 1
 # shellcheck source=SCRIPTDIR/signing-env.sh
 . "$rkr_dir/signing-env.sh"
@@ -505,6 +545,35 @@ if declare -F rk_verify >/dev/null; then
   rkr_verified=$?
   set -e
   (( rkr_verified == 0 )) || rk_die "the app's own checks of the archive stopped the release; nothing was tagged or published."
+fi
+
+# The app's installer test on the very archive that ships, every release, a dry
+# run's and a reused archive's too: make install-test, handed the archive, so
+# it builds nothing of its own and races nothing, in a throwaway HOME under the
+# keychain guard (bin/install-test). Its output is kept in a log shown only when
+# it fails, which stops the release before the stamp and the tag. ReleaseKit's
+# own specs skip it with RKT_SKIP_INSTALL_TEST, honoured only under their
+# harness's marker, RK_SANDBOX, so a real release always runs it
+# (MAINTAINING.md).
+if [[ -z "${RKT_SKIP_INSTALL_TEST:-}" || "${RK_SANDBOX:-}" != 1 ]]; then
+  rk_say "Installing the archive in a throwaway home: make install-test"
+  rkr_install_logs="$(mktemp -d "${TMPDIR:-/tmp}/$RK_TOOL-release-install-test.XXXXXX")"
+  rkr_install_log="$rkr_install_logs/install-test.log"
+  rkr_install_began="$(date +%s)"
+  set +e
+  RK_INSTALL_TEST_ARCHIVE="$rkr_dist/$RK_ASSET" make --no-print-directory install-test </dev/null >"$rkr_install_log" 2>&1
+  rkr_installed=$?
+  set -e
+  if (( rkr_installed != 0 )); then
+    {
+      echo ""
+      echo "--- make install-test failed on the signed archive; its log, $rkr_install_log:"
+      cat "$rkr_install_log"
+    } >&2
+    rk_die "the app's installer test failed on the signed archive; nothing was tagged or published. Fix it, then release again."
+  fi
+  echo "    install-test passed in $(( $(date +%s) - rkr_install_began )) s"
+  rm -rf "${rkr_install_logs:?}"
 fi
 printf '%s\n' "$rkr_head" > "$rkr_stamp"
 

@@ -8,13 +8,20 @@
 
 rk_is_bundle() { [[ -d "$1" && ! -L "$1" && "$1" == *.app ]]; }
 
-# Whether FILE is Mach-O, thin or universal, by its first four bytes.
+# Whether FILE is Mach-O, thin or universal, by its first four bytes in the
+# file's order, the six update-forward.sh's rk_update_forward_runnable takes
+# (which says why): thin cffaedfe, cefaedfe, feedfacf and feedface; universal
+# cafebabe and cafebabf, always big-endian on disk. Read in bash, with no
+# process: in the C locale -n counts bytes, and -d '' stops at a NUL, which
+# bash 5 would otherwise drop, so a short file or one with a NUL in its first
+# four bytes never matches, as with od.
 rk_is_macho() {
-  local magic
+  local LC_ALL=C magic=
   [[ -f "$1" && ! -L "$1" ]] || return 1
-  magic="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
+  IFS= read -r -n 4 -d '' magic 2>/dev/null <"$1" || true
   case "$magic" in
-    cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|bebafeca) return 0 ;;
+    $'\xcf\xfa\xed\xfe'|$'\xce\xfa\xed\xfe'|$'\xfe\xed\xfa\xcf'|$'\xfe\xed\xfa\xce') return 0 ;;
+    $'\xca\xfe\xba\xbe'|$'\xca\xfe\xba\xbf') return 0 ;;
   esac
   return 1
 }
@@ -30,6 +37,11 @@ RK_BUILD_COMMIT_KEY=RKBuildCommit
 # Usage: rk_stamp_bundle BUNDLE VERSION COMMIT
 rk_stamp_bundle() {
   local plist="$1/Contents/Info.plist" key value
+  # A build's usual Info.plist, both versions and no commit, in one
+  # PlistBuddy: it fails if any command does, and then each key is stamped
+  # again, Set then Add, as before.
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $2" -c "Set :CFBundleVersion $2" \
+    -c "Add :$RK_BUILD_COMMIT_KEY string $3" "$plist" >/dev/null 2>&1 && return 0
   for key in CFBundleShortVersionString CFBundleVersion "$RK_BUILD_COMMIT_KEY"; do
     value="$2"
     [[ "$key" != "$RK_BUILD_COMMIT_KEY" ]] || value="$3"
@@ -43,6 +55,14 @@ rk_stamp_bundle() {
 # for VERSION and COMMIT. Usage: rk_check_bundle_stamp BUNDLE VERSION COMMIT
 rk_check_bundle_stamp() {
   local plist="$1/Contents/Info.plist" have
+  # The stamp read in one PlistBuddy: it fails if any Print does, and each
+  # Print ends in a newline, so with none in VERSION or COMMIT these lines
+  # are the stamp. Anything else is read a key at a time, as before.
+  if [[ "$2$3" != *$'\n'* ]]; then
+    have="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" \
+      -c "Print :$RK_BUILD_COMMIT_KEY" "$plist" 2>/dev/null && printf x)" || true
+    [[ "$have" != "$2"$'\n'"$2"$'\n'"$3"$'\nx' ]] || return 0
+  fi
   have="$(rk_plist_value "$plist" CFBundleShortVersionString) $(rk_plist_value "$plist" CFBundleVersion) $(rk_plist_value "$plist" "$RK_BUILD_COMMIT_KEY")"
   [[ "$have" == "$2 $2 $3" ]] \
     || rk_die "${1##*/} is stamped '$have' (CFBundleShortVersionString, CFBundleVersion, $RK_BUILD_COMMIT_KEY), not '$2 $2 $3'"
@@ -88,20 +108,30 @@ rk_bundle_macho_any() {
 # The checksum of a folder: SHA-256 over one line for each file and link in it,
 # sorted by path, "<file's SHA-256> ./<path>" or "link ./<path> -> <target>".
 # Usage: rk_tree_sha256 DIR
+# Each sum is the first word shasum printed, with its status, as cut gave it:
+# printed even when shasum or a stage before it failed.
 rk_tree_sha256() (
+  local sum status=0
   cd "$1" || exit 1
-  find . \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
+  sum="$(find . \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
     if [[ -L "$p" ]]; then
       printf 'link %s -> %s\n' "$p" "$(readlink "$p")"
     else
-      printf '%s %s\n' "$(shasum -a 256 < "$p" | cut -d' ' -f1)" "$p"
+      file_sum="$(shasum -a 256 < "$p")" || true
+      printf '%s %s\n' "${file_sum%% *}" "$p"
     fi
-  done | shasum -a 256 | cut -d' ' -f1
+  done | shasum -a 256)" || status=$?
+  [[ -z "$sum" ]] || printf '%s\n' "${sum%% *}"
+  exit "$status"
 )
 
 # An artifact's checksum: a binary's own SHA-256, a bundle's rk_tree_sha256.
 rk_artifact_sha256() {
-  if [[ -d "$1" ]]; then rk_tree_sha256 "$1"; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+  local sum status=0
+  if [[ -d "$1" ]]; then rk_tree_sha256 "$1"; return; fi
+  sum="$(shasum -a 256 "$1")" || status=$?
+  [[ -z "$sum" ]] || printf '%s\n' "${sum%% *}"
+  return "$status"
 }
 
 # The libraries FILE loads from Homebrew or /usr/local, one a line, but those
@@ -239,9 +269,12 @@ rk_check_program_list() {
 }
 
 # Whether the app's hardened_runtime setting asks for it on KIND, binary or
-# bundle (a bundle's nested code goes with its bundle).
+# bundle (a bundle's nested code goes with its bundle): from the releasekit.conf
+# at the root rk_settings_app_root finds, RK_ROOT, else the app this copy is
+# vendored into, so a vendored sign.sh run without RK_ROOT signs and verifies
+# as bin/package does.
 rk_runtime_wanted() {
-  case "$(rk_setting hardened_runtime "${RK_ROOT:-}")" in
+  case "$(rk_setting hardened_runtime "$(rk_settings_app_root)")" in
     all) return 0 ;;
     bundles) [[ "$1" == bundle ]] ;;
     *) return 1 ;;
@@ -263,7 +296,8 @@ rk_code_identifier() {
 }
 
 # Returns 2, saying why, unless every RK_ENTITLEMENTS word is IDENTIFIER=PLIST,
-# the plist a property list. A relative PLIST is under RK_ROOT (else here).
+# the plist a property list. A relative PLIST is under the app's root
+# (rk_settings_app_path: RK_ROOT, else the app this copy is vendored into).
 # Usage: rk_entitlements_check WHO
 rk_entitlements_check() {
   local who="$1" word file
@@ -277,7 +311,7 @@ rk_entitlements_check() {
       || { echo "$who: RK_ENTITLEMENTS gives ${word%%=*} $file, which is no property list" >&2; return 2; }
   done
 }
-rk_entitlements_path() { if [[ "$1" == /* ]]; then printf '%s' "$1"; else printf '%s/%s' "${RK_ROOT:-$PWD}" "$1"; fi; }
+rk_entitlements_path() { rk_settings_app_path "$1"; }
 
 # The entitlements file RK_ENTITLEMENTS gives IDENTIFIER, or nothing.
 # Usage: rk_entitlements_for IDENTIFIER
@@ -288,6 +322,13 @@ rk_entitlements_for() {
   done
 }
 
+# Whether TEXT is printable ASCII, spaces, tabs and newlines alone, byte by
+# byte in the C locale. Usage: rk_plain_ascii TEXT
+rk_plain_ascii() {
+  local LC_ALL=C
+  [[ "$1" != *[![:print:][:space:]]* ]]
+}
+
 # Refuses PATH unless it is signed as HOW says: adhoc (any signature),
 # identity (by some identity) or pinned (by RK_IDENTITY, whose certificate is
 # RK_RELEASE_SHA1); as ID, unless ID is empty; and with the hardened runtime
@@ -295,7 +336,8 @@ rk_entitlements_for() {
 # verified with its nested code. PATH is absolute; LABEL names it in messages.
 # Usage: rk_check_signed HOW PATH KIND ID LABEL
 rk_check_signed() {
-  local how="$1" path="$2" kind="$3" id="$4" label="$5" sig flags has=false certs sha1
+  local how="$1" path="$2" kind="$3" id="$4" label="$5" sig flags="" has=false certs sha1 line
+  local re='^CodeDirectory .*flags=0x[0-9a-f]*\(([^)]*)\).*'
   if [[ "$kind" == bundle && -d "$path" ]]; then
     codesign --verify --deep --strict "$path" >/dev/null 2>&1 || rk_die "$label does not verify"
   else
@@ -309,12 +351,23 @@ rk_check_signed() {
     pinned) [[ "$sig" == *$'\n'"Authority=$RK_IDENTITY"$'\n'* ]] || rk_die "$label is not signed by $RK_IDENTITY" ;;
   esac
   [[ -z "$id" || "$sig" == *$'\n'"Identifier=$id"$'\n'* ]] || rk_die "$label is not signed as $id"
-  flags="$(sed -n 's/^CodeDirectory .*flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<<"$sig")"
+  # The names in each CodeDirectory line's flags=0x...(...), one a line:
+  # matched in bash, with no process, when codesign said plain ASCII, where
+  # this gives sed's answer; anything else goes to sed as before, which may
+  # refuse a byte that isn't UTF-8.
+  if rk_plain_ascii "$sig"; then
+    while IFS= read -r line; do
+      if [[ "$line" =~ $re ]]; then flags+="${BASH_REMATCH[1]}"$'\n'; fi
+    done <<<"$sig"
+    while [[ "$flags" == *$'\n' ]]; do flags="${flags%$'\n'}"; done
+  else
+    flags="$(sed -n 's/^CodeDirectory .*flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<<"$sig")"
+  fi
   [[ ",$flags," == *",runtime,"* ]] && has=true
   if rk_runtime_wanted "$kind"; then
-    $has || rk_die "$label is signed without the hardened runtime, which hardened_runtime=$(rk_setting hardened_runtime "${RK_ROOT:-}") asks for"
+    $has || rk_die "$label is signed without the hardened runtime, which hardened_runtime=$(rk_setting hardened_runtime "$(rk_settings_app_root)") asks for"
   else
-    ! $has || rk_die "$label is signed with the hardened runtime, which hardened_runtime=$(rk_setting hardened_runtime "${RK_ROOT:-}") leaves off"
+    ! $has || rk_die "$label is signed with the hardened runtime, which hardened_runtime=$(rk_setting hardened_runtime "$(rk_settings_app_root)") leaves off"
   fi
   # Entitlements RK_ENTITLEMENTS gives it, as they were signed in.
   if [[ -n "${RK_ENTITLEMENTS:-}" ]] && $has; then

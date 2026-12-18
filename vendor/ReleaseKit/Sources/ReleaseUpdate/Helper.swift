@@ -22,6 +22,13 @@ public enum UpdateHelper {
     public static let name = "releasekit-update"
     /// The install record every installer writes beside its bin folder.
     public static let recordName = "installed-manifest.json"
+    /// The one word the forwarder runs the helper with first, to learn that
+    /// the system starts it: alone, the helper answers `startedToken` and
+    /// does nothing else. ReleaseKit's own, between its forwarder and its
+    /// helper; no app passes it.
+    public static let startCheck = "--start-check"
+    /// The helper's whole answer to `startCheck`, on stdout.
+    public static let startedToken = "releasekit-update starts"
 
     /// The install record for a helper at `executable`: in the folder above
     /// the one it is in, links resolved.
@@ -70,10 +77,15 @@ public enum UpdateHelper {
     /// The whole helper, given where it runs from and the words after it:
     /// its settings from the install record, then `Updater.run(arguments:)`.
     /// 1, said in one line on stderr, when the record can't give them.
-    /// `--doctor` first runs ReleaseKit's install check instead (`Doctor`).
+    /// `--doctor` first runs ReleaseKit's install check instead (`Doctor`),
+    /// and `startCheck` alone answers `startedToken`, 0, reading nothing.
     public static func run(executable: URL, arguments: [String], runner: UpdateRunner = ProcessUpdateRunner(),
                            console: UpdateConsole = .standard,
                            home: String = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()) async -> Int32 {
+        if arguments == [startCheck] {
+            console.out(startedToken)
+            return 0
+        }
         if arguments.first == "--doctor" {
             return await Doctor.run(executable: executable, arguments: Array(arguments.dropFirst()), home: home,
                                     runner: runner, console: console)
