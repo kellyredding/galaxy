@@ -7,9 +7,9 @@
 # own specs cover packaging itself; this holds Galaxy's hooks and the settings
 # they pass: that the sweep runs beside the build, the project is generated
 # once, every build runs side by side and is reported with its time, the smoke
-# checks run as the kit's step after the build, each tool's version comes from
-# its shard, and failed builds stop the run before anything is staged or
-# signed.
+# checks run as the kit's step after the build but in an install test, each
+# tool's version comes from its shard, and failed builds stop the run before
+# anything is staged or signed.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -261,6 +261,13 @@ tp_check "says what it packages and how it signs" tp_says "==> Packaging Galaxy 
 tp_check "says what it signs" tp_says "==> Signing Galaxy.app and the tools (adhoc)"
 tp_check "records each other tool's version from its shard" \
   eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"galaxy-files\": \"1.0.0\""'
+
+# make install-test's own run, as bin/install-test starts it, naming itself,
+# the package's parent, in RK_INSTALL_TEST_RUN: the smoke checks stand aside.
+tp_package RK_INSTALL_TEST_RUN="$$"
+tp_check "packages in an install test" test "$status" = 0
+tp_check "leaves the smoke checks to a real package in an install test" \
+  eval 'tp_not_called smoke-release && tp_says "==> Not running the smoke checks (Release)"'
 
 # rk_build runs Galaxy's builds side by side; a failed one ends the package.
 tp_package TP_FAIL="build-diff build-app"

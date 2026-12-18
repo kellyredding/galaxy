@@ -4,8 +4,8 @@
 # (bin/package --help). Galaxy's own part: the sweep for the shapes Swift
 # miscompiles, run beside the build; every tool and Galaxy.app built Release,
 # side by side, for Apple Silicon and Intel, then the smoke checks built Release
-# with the compiler canary, on their own; and each tool's version, for the
-# manifest's binary_versions.
+# with the compiler canary, on their own, but in make install-test; and each
+# tool's version, for the manifest's binary_versions.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -73,8 +73,14 @@ rk_build() {
 
 # The smoke checks as the app ships (Debug can pass what the optimizer breaks),
 # alone for their stall checks' sake, once every job, the helper's too, ends.
+# make install-test stands them aside: it checks the installer, not the build,
+# and every real package, a release's and an install's, runs them.
 # shellcheck disable=SC2329 # called by ReleaseKit's package-core.sh
 rk_after_build() {
+  if [[ "$RK_INSTALL_TEST" == true ]]; then
+    rk_say "Not running the smoke checks (Release): an install test checks the installer, and every real package runs them"
+    return 0
+  fi
   rk_say "Running the smoke checks (Release) on their own"
   rk_side_by_side "$RK_LOG_DIR" smoke-release >&3
   # The canary only warns while this Swift is affected, so its lines show on a pass.
