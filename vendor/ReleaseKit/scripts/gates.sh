@@ -2,8 +2,9 @@
 # A gate's record (README.md, "A gate's record"): what scripts/gate-record
 # writes when a gate passes on a clean tree, and what bin/package and
 # bin/release read to trust it for that exact tree rather than run the gate
-# again. Sourced by package-core.sh, release-core.sh and gate-record. Every
-# name here starts with rk_gate_ or rkg_, its locals' too.
+# again. Sourced by package-core.sh, release-core.sh and gate-record, and by
+# an app's landing script for rk_gate_say_land_trusted. Every name here
+# starts with rk_gate_ or rkg_, its locals' too.
 #
 # A record is one file,
 # ~/Library/Caches/ReleaseKit/gate-records/trees/TREE/GATE, this user's alone,
@@ -139,6 +140,35 @@ rk_gate_trusted() {
   return 1
 }
 
+# Usage: rk_gate_said_trusted "COMMIT TARGET"...
+# What a core says for the targets a record spared, each passed on this same
+# tree at COMMIT (rk_gate_trusted_commit): one line for each commit, in the
+# order given, its targets comma-separated in theirs, "Passed before, on this
+# same tree (commit COMMIT), so not run again: TARGET, TARGET", COMMIT cut to
+# 12 characters; nothing for none. The caller prefixes each line as its own.
+rk_gate_said_trusted() {
+  local rkg_pair rkg_commit rkg_i rkg_n=0 rkg_commits=() rkg_targets=()
+  for rkg_pair in "$@"; do
+    rkg_commit="${rkg_pair%% *}"
+    rkg_commit="${rkg_commit:0:12}"
+    rkg_i=0
+    while (( rkg_i < rkg_n )) && [[ "${rkg_commits[rkg_i]}" != "$rkg_commit" ]]; do rkg_i=$((rkg_i + 1)); done
+    if (( rkg_i == rkg_n )); then
+      rkg_commits[rkg_n]="$rkg_commit"
+      rkg_targets[rkg_n]="${rkg_pair#* }"
+      rkg_n=$((rkg_n + 1))
+    else
+      rkg_targets[rkg_i]="${rkg_targets[rkg_i]}, ${rkg_pair#* }"
+    fi
+  done
+  rkg_i=0
+  while (( rkg_i < rkg_n )); do
+    printf 'Passed before, on this same tree (commit %s), so not run again: %s\n' \
+      "${rkg_commits[rkg_i]}" "${rkg_targets[rkg_i]}"
+    rkg_i=$((rkg_i + 1))
+  done
+}
+
 # Usage: rkg_holds FILE TARGET HEAD KIT TOOLCHAIN SINCE
 rkg_holds() {
   local rkg_gate="${1##*/}" rkg_lines=() rkg_line rkg_covers rkg_passed rkg_commit
@@ -197,4 +227,19 @@ rk_gate_write() {
   touch "$rkg_dir"
   find "${rkg_dir%/*}" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
   find "$rkg_store" -mindepth 1 -maxdepth 1 -type d ! -name trees -mtime +30 -exec rm -rf {} + 2>/dev/null || true
+}
+
+# Usage: rk_gate_say_land_trusted [TARGET]...
+# An app's landing script's one line, on stderr, for the make targets it
+# isn't running again because a record says each passed on this same tree
+# (gate-record --has, which the script asked first); nothing for none, an
+# empty word naming none. Every app says it in these words and keeps no copy.
+rk_gate_say_land_trusted() {
+  local rkg_target rkg_said=""
+  for rkg_target in "$@"; do
+    [[ -n "$rkg_target" ]] || continue
+    rkg_said="$rkg_said${rkg_said:+ and }make $rkg_target"
+  done
+  [[ -z "$rkg_said" ]] \
+    || printf '%s\n' "land: already passed on this same tree (ReleaseKit's record), so not run again: $rkg_said" >&2
 }

@@ -370,15 +370,16 @@ else
   rkr_gate_head="$(rk_gate_head "$RK_ROOT")"
   for rkr_word in "${rkr_gates[@]}"; do
     if [[ -n "$rkr_toolchain" ]] && rk_gate_trusted "$rkr_word" "$rkr_gate_head" "$rkr_kit" "$rkr_toolchain"; then
-      rkr_trusted+=("make $rkr_word")
+      rkr_trusted+=("$rk_gate_trusted_commit make $rkr_word")
     else
       rkr_run+=("$rkr_word")
     fi
   done
   # Usage: rkr_join WORD...: the words, comma-separated.
   rkr_join() { local IFS=,; printf '%s\n' "$*" | sed 's/,/, /g'; }
-  (( ${#rkr_trusted[@]} == 0 )) \
-    || rk_say "Already passed on this commit, so not run again: $(rkr_join "${rkr_trusted[@]}")"
+  if (( ${#rkr_trusted[@]} > 0 )); then
+    while IFS= read -r rkr_line; do rk_say "$rkr_line"; done <<<"$(rk_gate_said_trusted "${rkr_trusted[@]}")"
+  fi
   if (( ${#rkr_run[@]} > 0 )); then
     rkr_named=()
     for rkr_word in "${rkr_run[@]}"; do rkr_named+=("make $rkr_word"); done

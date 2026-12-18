@@ -419,7 +419,7 @@ fi
 if (( ${#rkp_gates[@]} > 0 )) && [[ -n "$rkp_head" ]]; then
   for rkp_word in "${rkp_gates[@]}"; do
     if rk_gate_trusted "$rkp_word" "$rkp_head" "$rkp_kit" "$rkp_toolchain" "$rkp_since"; then
-      rkp_gates_trusted+=("make $rkp_word")
+      rkp_gates_trusted+=("$rk_gate_trusted_commit make $rkp_word")
     else
       rkp_gates_run+=("$rkp_word")
     fi
@@ -443,7 +443,7 @@ rk_gate_check() {
   rk_gate_name "$rkp_check" || rk_die "rk_gate_check takes a name a make target could have, not '$rkp_check'"
   (( $# > 0 )) || rk_die "rk_gate_check $rkp_check names no command to run"
   if [[ -n "$rkp_head" ]] && rk_gate_trusted "$rkp_check" "$rkp_head" "$rkp_kit" "$rkp_toolchain" "$rkp_since"; then
-    rk_say "Already passed on this commit, so not run again: $rkp_check"
+    rk_say "$(rk_gate_said_trusted "$rk_gate_trusted_commit $rkp_check")"
     return 0
   fi
   "$@"
@@ -663,8 +663,9 @@ rkp_update_job() {
 
 # Usage: rkp_join WORD...: the words, comma-separated.
 rkp_join() { local IFS=,; printf '%s\n' "$*" | sed 's/,/, /g'; }
-(( ${#rkp_gates_trusted[@]} == 0 )) \
-  || rk_say "Already passed on this commit, so not run again: $(rkp_join "${rkp_gates_trusted[@]}")"
+if (( ${#rkp_gates_trusted[@]} > 0 )); then
+  while IFS= read -r rkp_line; do rk_say "$rkp_line"; done <<<"$(rk_gate_said_trusted "${rkp_gates_trusted[@]}")"
+fi
 rkp_jobs=()
 for rkp_word in ${rkp_gates_run[@]+"${rkp_gates_run[@]}"}; do rkp_jobs+=("make $rkp_word"); done
 (( ${#rkp_jobs[@]} == 0 )) || rk_say "Checking beside the build: $(rkp_join "${rkp_jobs[@]}")"

@@ -106,20 +106,22 @@ rkfc_join() {
 # doesn't spare run side by side, saying WHAT first; each one's end and
 # seconds noted. Called bare: the runner refuses a call in an if, || or &&.
 rkfc_run() {
-  local rkfc_what="$1" rkfc_i rkfc_status rkfc_seconds rkfc_spared=() rkfc_run=() rkfc_index=()
+  local rkfc_what="$1" rkfc_i rkfc_status rkfc_seconds rkfc_line rkfc_spared=() rkfc_run=() rkfc_index=()
   shift
   [ -z "$rkfc_toolchain" ] || rkfc_tree
   for rkfc_i in "$@"; do
     if rkfc_trusted "${rkfc_names[$rkfc_i]}"; then
       rkfc_ends[rkfc_i]=trusted
       rkfc_from[rkfc_i]="${rk_gate_trusted_commit:0:12}"
-      rkfc_spared+=("make ${rkfc_names[$rkfc_i]}")
+      rkfc_spared+=("$rk_gate_trusted_commit make ${rkfc_names[$rkfc_i]}")
     else
       rkfc_run+=("${rkfc_names[$rkfc_i]}")
       rkfc_index+=("$rkfc_i")
     fi
   done
-  [ "${#rkfc_spared[@]}" = 0 ] || echo "==> Already passed on this commit, so not run again: $(rkfc_join "${rkfc_spared[@]}")"
+  if [ "${#rkfc_spared[@]}" -gt 0 ]; then
+    while IFS= read -r rkfc_line; do echo "==> $rkfc_line"; done <<<"$(rk_gate_said_trusted "${rkfc_spared[@]}")"
+  fi
   [ "${#rkfc_run[@]}" -gt 0 ] || return 0
   echo "==> $rkfc_what: make ${rkfc_run[*]}"
   set +e
