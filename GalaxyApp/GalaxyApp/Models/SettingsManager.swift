@@ -79,28 +79,6 @@ enum SoundPreference: String, Codable, CaseIterable {
     }
 }
 
-/// Legacy bell preference — kept only for migration from
-/// older settings files that used the single-enum approach.
-private enum LegacyBellPreference: String, Codable {
-    case system = "system"
-    case visualBell = "visualBell"
-    case none = "none"
-    case basso = "Basso"
-    case blow = "Blow"
-    case bottle = "Bottle"
-    case frog = "Frog"
-    case funk = "Funk"
-    case glass = "Glass"
-    case hero = "Hero"
-    case morse = "Morse"
-    case ping = "Ping"
-    case pop = "Pop"
-    case purr = "Purr"
-    case sosumi = "Sosumi"
-    case submarine = "Submarine"
-    case tink = "Tink"
-}
-
 /// Git status display style for sidebar session rows
 enum GitStatusStyle: String, Codable, CaseIterable {
     case symbolic = "symbolic"
@@ -312,35 +290,9 @@ struct AppSettings: Codable, Equatable {
         sidebarWidth = try container.decodeIfPresent(CGFloat.self, forKey: .sidebarWidth) ?? 220.0
         isSidebarVisible = try container.decodeIfPresent(Bool.self, forKey: .isSidebarVisible) ?? true
         themePreference = container.lenient(.themePreference, default: .system)
-        // Bell sound + visual flash: try new keys first, migrate
-        // from legacy bellPreference if present.
-        if let sound = try container.decodeIfPresent(
+        bellSound = try container.decodeIfPresent(
             SoundPreference.self, forKey: .bellSound
-        ) {
-            bellSound = sound
-        } else {
-            // Migrate from old single-enum bellPreference
-            let oldKey = CodingKeys(stringValue: "bellPreference")!
-            if let old = try container.decodeIfPresent(
-                LegacyBellPreference.self, forKey: oldKey
-            ) {
-                switch old {
-                case .visualBell:
-                    bellSound = .none
-                    bellVisualFlash = true
-                case .none:
-                    bellSound = .none
-                default:
-                    bellSound = SoundPreference(
-                        rawValue: old.rawValue
-                    ) ?? .system
-                }
-                GalaxyLog.settings(
-                    "Migrated legacy"
-                    + " bellPreference '\(old.rawValue)'"
-                )
-            }
-        }
+        ) ?? bellSound
         bellVisualFlash = try container.decodeIfPresent(
             Bool.self, forKey: .bellVisualFlash
         ) ?? bellVisualFlash
@@ -352,13 +304,6 @@ struct AppSettings: Codable, Equatable {
         chromeFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .chromeFontSize) ?? 13.0
         defaultTerminalFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .defaultTerminalFontSize) ?? 13.0
         terminalColorThemeName = try container.decodeIfPresent(String.self, forKey: .terminalColorThemeName) ?? "galaxy-default"
-        // Migration: rename the old "terminal-classic" id to
-        // "galaxy-default". Existing settings would still resolve
-        // correctly via the theme(named:) fallback, but normalizing
-        // here means the next save persists the new id.
-        if terminalColorThemeName == "terminal-classic" {
-            terminalColorThemeName = "galaxy-default"
-        }
         terminalScrollbackLines = try container.decodeIfPresent(Int.self, forKey: .terminalScrollbackLines) ?? 10_000
         // Clamped on the way in: the file is hand-editable and shared with
         // another app, and a negative or absurd value would reach a renderer
