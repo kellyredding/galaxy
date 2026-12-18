@@ -190,7 +190,6 @@ Spec.before_each do
     # With no floor, Spend keeps the old token figure on every day; a spec
     # about transcript tokens sets its own.
     db.exec("DELETE FROM schema_info WHERE key = 'transcripts_since'")
-    db.exec("DELETE FROM ledger_artifacts")
     db.exec("DELETE FROM ledger_session_pids")
     db.exec("DELETE FROM ledger_session_identifiers")
     db.exec("DELETE FROM ledger_session_files")

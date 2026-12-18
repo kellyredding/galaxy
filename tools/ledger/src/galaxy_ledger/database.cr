@@ -192,37 +192,9 @@ module GalaxyLedger
       db.exec("CREATE INDEX IF NOT EXISTS idx_session_ids_session ON ledger_session_identifiers(ledger_session_id)")
       db.exec("CREATE INDEX IF NOT EXISTS idx_session_pids_session ON ledger_session_pids(ledger_session_id)")
 
-      # Artifact table for session-produced documents
-      db.exec(<<-SQL)
-        CREATE TABLE IF NOT EXISTS ledger_artifacts (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          ledger_session_id INTEGER NOT NULL,
-          number INTEGER NOT NULL,
-          created_at TEXT NOT NULL DEFAULT (datetime('now')),
-          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-          title TEXT NOT NULL,
-          artifact_type TEXT NOT NULL,
-          mime_type TEXT NOT NULL,
-          original_filename TEXT NOT NULL,
-          stored_path TEXT NOT NULL,
-          source_path TEXT,
-          file_size INTEGER NOT NULL DEFAULT 0,
-          content_hash TEXT NOT NULL,
-          description TEXT,
-          metadata TEXT,
-          UNIQUE(ledger_session_id, number),
-          FOREIGN KEY (ledger_session_id)
-            REFERENCES ledger_sessions(id) ON DELETE CASCADE
-        )
-      SQL
-
       # Indexes for ledger_session_daily_usages
       db.exec("CREATE INDEX IF NOT EXISTS idx_daily_usages_date ON ledger_session_daily_usages(date)")
       db.exec("CREATE INDEX IF NOT EXISTS idx_daily_usages_session ON ledger_session_daily_usages(ledger_session_id)")
-
-      # Indexes for ledger_artifacts
-      db.exec("CREATE INDEX IF NOT EXISTS idx_artifacts_session ON ledger_artifacts(ledger_session_id)")
-      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_source_path ON ledger_artifacts(ledger_session_id, source_path) WHERE source_path IS NOT NULL")
 
       # Indexes for ledger_session_files
       db.exec("CREATE INDEX IF NOT EXISTS idx_files_session ON ledger_session_files(ledger_session_id)")

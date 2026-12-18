@@ -1,7 +1,6 @@
 require "../spec_helper"
 
 private CURRENT_TABLES = %w(
-  ledger_artifacts
   ledger_session_daily_usages
   ledger_session_files
   ledger_session_identifiers
@@ -41,7 +40,6 @@ private def race_broken_database
   remove_database
   GalaxyLedger::Database.create_schema
   DB.open(GalaxyLedger::Database.connection_uri) do |db|
-    db.exec("DROP TABLE ledger_artifacts")
     db.exec("DROP INDEX idx_files_session")
     db.exec("DROP INDEX idx_daily_usages_date")
     db.exec("DROP INDEX idx_daily_usages_session")

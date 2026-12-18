@@ -1,7 +1,6 @@
 require "../spec_helper"
 
 private CURRENT_TABLES = %w(
-  ledger_artifacts
   ledger_session_daily_usages
   ledger_session_files
   ledger_session_identifiers
