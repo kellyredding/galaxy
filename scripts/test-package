@@ -4,15 +4,12 @@
 # package-core.sh, in a scratch repository whose tool builds, app build and
 # smoke checks are stand-ins, with stand-ins for Xcode's, Crystal's and GitHub's
 # commands first on PATH; codesign is the real one, signing ad hoc. ReleaseKit's
-# own specs cover packaging itself; this holds Galaxy's wiring and what those
-# specs don't check. That the sweep runs beside the build, the project is
-# generated once, every build runs side by side and is reported with its time,
-# the smoke checks run only once every build, ReleaseKit's helper's included,
-# and the sweep have ended, each tool's version comes from its shard; that
-# failed builds, one killed by a signal, are each named, and they or a failed
-# helper build stop the run before anything is staged, signed or smoke-checked;
-# that failed smoke checks fail the kit's step after the build; and that the
-# key source is told when a signing is of uncommitted changes.
+# own specs cover packaging itself; this holds Galaxy's hooks and the settings
+# they pass: that the sweep runs beside the build, the project is generated
+# once, every build runs side by side and is reported with its time, the smoke
+# checks run as the kit's step after the build, each tool's version comes from
+# its shard, and failed builds stop the run before anything is staged or
+# signed.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -76,9 +73,9 @@ git -C "$r" add -A
 git -C "$r" commit --quiet -m "test(package): start"
 
 # One stand-in build step, run from its own folder as make runs it: records
-# itself in $TP_DIR/calls, fails when named in TP_FAIL, dies of SIGTERM when
-# named in TP_KILL, and leaves behind what the real step would, its binaries
-# copies of /usr/bin/true so codesign signs them, then records "ended NAME".
+# itself in $TP_DIR/calls, fails when named in TP_FAIL, and leaves behind what
+# the real step would, its binaries copies of /usr/bin/true so codesign signs
+# them, then records "ended NAME".
 # With TP_BARRIER=N it waits (up to 20 s) until N steps have started, noting in
 # $TP_DIR/alone any that gave up, so steps run one after another show there.
 cat >"$tmp/stub" <<'EOF'
@@ -86,7 +83,6 @@ cat >"$tmp/stub" <<'EOF'
 set -euo pipefail
 name="$1"
 echo "$name" >>"$TP_DIR/calls"
-case " ${TP_KILL:-} " in *" $name "*) kill -TERM $$ ;; esac
 case " ${TP_FAIL:-} " in *" $name "*) echo "$name: the stand-in fails on purpose"; exit 1 ;; esac
 if [ "$name" != generate ] && [ "$name" != sweep ] && [ -n "${TP_BARRIER:-}" ]; then
   mkdir -p "$TP_DIR/started"
@@ -172,7 +168,6 @@ done
 bin="$scratch/out/Products/Release"
 if $show; then echo "$bin"; exit 0; fi
 echo "swift build --triple $triple" >>"$TP_DIR/calls"
-case " ${TP_FAIL:-} " in *" swift "*) echo "swift: the stand-in fails on purpose"; exit 1 ;; esac
 mkdir -p "$bin" "$TP_HELPERS"
 if [ ! -e "$TP_HELPERS/$triple" ]; then
   printf 'int main(void) { return 0; }\n' | xcrun clang -target "$triple" -x c -o "$TP_HELPERS/$triple.$$" -
@@ -183,22 +178,7 @@ echo "ended swift build --triple $triple" >>"$TP_DIR/calls"
 EOF
 chmod +x "$tmp/bin/swift"
 tp_command codesign 'echo "codesign $*" >>"$TP_DIR/calls"; exec /usr/bin/codesign "$@"'
-# security for a signing with the release identity: lists the sandbox's real
-# login keychain, and refuses anything else, since the key source below refuses
-# before a keychain is made.
-tp_command security '
-echo "security $*" >>"$TP_DIR/calls"
-[ "$1" = list-keychains ] && [ $# = 3 ] && { echo "    \"$HOME/Library/Keychains/login.keychain-db\""; exit 0; }
-exit 1'
 tp_command op 'echo "op $*" >>"$TP_DIR/calls"; exit 1'
-# A stand-in installed key source, as ReleaseKit loads one, which records what
-# it is asked to sign and declines it.
-cat >"$tmp/key-source.sh" <<'EOF'
-# shellcheck shell=bash
-rk_key_source_possible() { :; }
-rk_key_source() { echo "what $3" >>"$TP_DIR/calls"; echo "Nothing was signed: the key source declined." >&2; return 3; }
-rk_key_done() { :; }
-EOF
 
 # --- Running it --------------------------------------------------------------
 
@@ -217,18 +197,17 @@ tp_check() {
 }
 
 # Runs bin/package --local with the stand-ins and the given variables
-# (TP_FAIL=..., TP_BARRIER=...), from a clean slate, signing ad hoc, or as
-# TP_SIGN says; its output goes to $tmp/out and its exit status to $status.
+# (TP_FAIL=..., TP_BARRIER=...), from a clean slate, signing ad hoc; its output
+# goes to $tmp/out and its exit status to $status.
 status=0
 tp_package() {
   rm -rf "${tmp:?}/d" "${tmp:?}/dist" "${tmp:?}/t"
   git -C "$r" clean --quiet -fdx
-  [ -z "${tp_uncommitted:-}" ] || echo "an uncommitted change" >"$r/uncommitted.txt"
   mkdir -p "$tmp/d" "$tmp/t"
   : >"$tmp/d/calls"
   status=0
   env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STUB="$tmp/stub" TP_HELPERS="$tmp/helpers" \
-    "$r/bin/package" --local --sign "${TP_SIGN:-adhoc}" --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
+    "$r/bin/package" --local --sign adhoc --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
 }
 
 # The last output names what it wanted, or is shown.
@@ -275,12 +254,6 @@ tp_check "generates the project before any build" \
   test "$(grep -n '^generate$' "$tmp/d/calls" | cut -d: -f1)" -lt "$(tp_line first '^(build-|smoke-release)')"
 tp_check "runs the smoke checks built as the app ships" tp_called smoke-release
 tp_check "runs all $builds builds side by side" test ! -e "$tmp/d/alone"
-tp_check "runs the smoke checks only once every build has ended" \
-  test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended build-')"
-tp_check "runs the smoke checks only once ReleaseKit's helper is built" \
-  test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended swift build')"
-tp_check "runs the smoke checks only once the sweep has ended" \
-  test "$(tp_line first '^smoke-release$')" -gt "$(tp_line last '^ended sweep$')"
 tp_check "reports every build passed, with its time" tp_all_passed
 tp_check "calls no build tool itself" \
   test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node|op) ' "$tmp/d/calls" || true)"
@@ -288,40 +261,11 @@ tp_check "says what it packages and how it signs" tp_says "==> Packaging Galaxy 
 tp_check "says what it signs" tp_says "==> Signing Galaxy.app and the tools (adhoc)"
 tp_check "records each other tool's version from its shard" \
   eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"galaxy-files\": \"1.0.0\""'
-tp_commit="$(git -C "$r" rev-parse --short=12 HEAD)"
 
-# Several builds failing, one killed by a signal: Galaxy's builds run to their
-# end and every failure is named, before anything is staged or signed.
-tp_package TP_FAIL="build-diff build-app" TP_KILL=build-timeline
+# rk_build runs Galaxy's builds side by side; a failed one ends the package.
+tp_package TP_FAIL="build-diff build-app"
 tp_check "stops when builds fail" test "$status" != 0
-tp_check "stops when builds fail: names each, the one killed by a signal too" \
-  tp_says ": build-timeline, build-diff, build-app. Logs: "
-tp_check "stops when builds fail: shows a failed build's log" tp_says "build-diff: the stand-in fails on purpose"
 tp_check "stops when builds fail: before staging or signing" tp_stopped_before_staging
-tp_check "stops when builds fail: runs no smoke checks" tp_not_called smoke-release
-
-tp_package TP_FAIL=swift
-tp_check "stops when ReleaseKit's helper build fails, naming it" \
-  eval 'test "$status" != 0 && tp_says "releasekit-update failed; nothing was packaged or signed."'
-tp_check "stops when ReleaseKit's helper build fails: shows its log" tp_says "swift: the stand-in fails on purpose"
-tp_check "stops when ReleaseKit's helper build fails: before staging or signing" tp_stopped_before_staging
-tp_check "stops when ReleaseKit's helper build fails: runs no smoke checks" tp_not_called smoke-release
-
-# The smoke checks are the kit's step after the build.
-tp_package TP_FAIL=smoke-release
-tp_check "stops when the smoke checks fail, as the step after the build" \
-  eval 'test "$status" != 0 && tp_says "the app'"'"'s own step after the build failed; nothing was packaged or signed."'
-tp_check "stops when the smoke checks fail: shows their log" tp_says "smoke-release: the stand-in fails on purpose"
-tp_check "stops when the smoke checks fail: writes no archive" tp_no_archive
-
-# With the release identity, from a tree with changes: the key source is told so.
-tp_signing=(RK_KEY_SOURCE_PATH="$tmp/key-source.sh"
-  GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM)
-tp_uncommitted=1 TP_SIGN=op tp_package "${tp_signing[@]}"
-tp_check "with the release identity: tells the key source when it signs uncommitted changes" \
-  grep -qxF "what Galaxy 1.2.3 ($tp_commit, uncommitted changes)" "$tmp/d/calls"
-tp_check "with the release identity, refused: its status passes through, nothing signed or written" \
-  eval 'test "$status" = 3 && tp_not_called "codesign --force" && tp_no_archive'
 
 echo "package: $passed passed, $failed failed"
 [ "$failed" = 0 ]

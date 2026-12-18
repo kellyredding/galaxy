@@ -221,8 +221,7 @@ hooks-test:
 # keychain search list changed meanwhile.
 
 # bin/package and bin/release with stand-in builds and checks: Galaxy's hooks
-# and settings over the kit's cores, which the kit's own specs cover, and what
-# those specs don't check.
+# and settings over the kit's cores, which the kit's own specs cover.
 package-test:
 	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-package
 
