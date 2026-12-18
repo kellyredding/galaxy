@@ -1,0 +1,1 @@
+Error: /bin/bash can't be started, so this copy of %s can't update itself or check its install.

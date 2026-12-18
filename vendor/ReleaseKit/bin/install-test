@@ -6,8 +6,8 @@
 # names RK_CERTIFICATE (and RK_IDENTITY), then the app's own arguments
 # (--expect, --absent, --keep, --version-cmd, --helper, --retired). gh's
 # sign-in is lent to the build through the real home, as bin/package lends it,
-# and a gate's record the real home holds for this commit is the sandbox's
-# too, so a package gate that passed on it isn't run again. Fails, however it
+# and a gate's record the real home holds for this tree is the sandbox's too,
+# so a package gate that passed on it isn't run again. Fails, however it
 # ends, when this machine's keychain search list changed.
 #
 #   vendor/ReleaseKit/bin/install-test [INSTALLER-TEST ARG...]
@@ -66,18 +66,19 @@ export RK_SANDBOX=1
 # ad hoc, here, first.
 rkit_archive="$rkit_ready"
 if [[ -z "$rkit_archive" ]]; then
-  # The real home's records for this commit, copied into the sandbox's store
+  # The real home's records for this tree, copied into the sandbox's store
   # only where the kit would trust them there (each folder up to the store and
   # each record this user's alone, no link), so bin/package holds them to the
-  # same commit, tree, kit and toolchain as it would at the real home. Nothing
-  # is written to the real home's store.
-  rkit_head="$(git -C "$rkit_app" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
-  if [[ -n "$rkit_real" && "$rkit_head" =~ ^[0-9a-f]{40}$ ]]; then
-    rkit_from="$(HOME="$rkit_real" rk_gate_store)/$rkit_head"
-    rkit_to="$(rk_gate_store)/$rkit_head"
-    if rk_gate_private "${rkit_from%/*/*}" && rk_gate_private "${rkit_from%/*}" && rk_gate_private "$rkit_from"; then
-      mkdir -p "${rkit_to%/*/*/*}"
-      for rkit_dir in "${rkit_to%/*/*}" "${rkit_to%/*}" "$rkit_to"; do mkdir -m 700 "$rkit_dir"; done
+  # same clean tree, commit, kit and toolchain as it would at the real home.
+  # Nothing is written to the real home's store.
+  rkit_tree="$(git -C "$rkit_app" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null || true)"
+  if [[ -n "$rkit_real" && "$rkit_tree" =~ ^[0-9a-f]{40}$ ]]; then
+    rkit_from="$(HOME="$rkit_real" rk_gate_store)/trees/$rkit_tree"
+    rkit_to="$(rk_gate_store)/trees/$rkit_tree"
+    if rk_gate_private "${rkit_from%/*/*/*}" && rk_gate_private "${rkit_from%/*/*}" && rk_gate_private "${rkit_from%/*}" \
+       && rk_gate_private "$rkit_from"; then
+      mkdir -p "${rkit_to%/*/*/*/*}"
+      for rkit_dir in "${rkit_to%/*/*/*}" "${rkit_to%/*/*}" "${rkit_to%/*}" "$rkit_to"; do mkdir -m 700 "$rkit_dir"; done
       for rkit_record in "$rkit_from"/*; do
         if [[ -f "$rkit_record" ]] && rk_gate_name "${rkit_record##*/}" && rk_gate_private "$rkit_record"; then
           cp -p "$rkit_record" "$rkit_to/"

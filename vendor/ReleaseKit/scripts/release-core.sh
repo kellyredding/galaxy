@@ -52,7 +52,7 @@
 #                        as bin/package takes them (package-core.sh)
 #   RK_RELEASE_GATES     every check the release runs before packaging, make
 #                        targets, side by side; one a gate's record says passed
-#                        on this very commit isn't run again (gates.sh)
+#                        on this very tree isn't run again (gates.sh)
 #
 # with the signing settings signing-env.sh lists, and, optionally, defines:
 #
@@ -359,15 +359,17 @@ else
   # too, which a record trusted for its gate never covers.
   rkr_gate_why="$(rk_gate_why)"
   [[ -z "$rkr_gate_why" ]] || rk_die "the checks wouldn't run as their Makefile says: $rkr_gate_why, then release again."
-  # A gate that passed on this very commit, by its record, isn't run again;
-  # --fresh trusts none. bin/package says the toolchain the record must hold.
+  # A gate that passed on this very tree (and commit, for one trusted by
+  # commit), by its record, isn't run again; --fresh trusts none. bin/package
+  # says the toolchain the record must hold.
   rkr_run=()
   rkr_trusted=()
   rkr_toolchain=""
   $rkr_fresh || rkr_toolchain="$("$RK_ROOT/bin/package" --toolchain 2>/dev/null)" || rkr_toolchain=""
   rkr_kit="$(rk_gate_kit "$rkr_dir")"
+  rkr_gate_head="$(rk_gate_head "$RK_ROOT")"
   for rkr_word in "${rkr_gates[@]}"; do
-    if [[ -n "$rkr_toolchain" ]] && rk_gate_trusted "$rkr_word" "$rkr_head" "$rkr_kit" "$rkr_toolchain"; then
+    if [[ -n "$rkr_toolchain" ]] && rk_gate_trusted "$rkr_word" "$rkr_gate_head" "$rkr_kit" "$rkr_toolchain"; then
       rkr_trusted+=("make $rkr_word")
     else
       rkr_run+=("$rkr_word")

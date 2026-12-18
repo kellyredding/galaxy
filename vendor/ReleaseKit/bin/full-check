@@ -3,7 +3,7 @@
 # every app (README.md, "Every check at once"): its unit and app checks side
 # by side through scripts/side-by-side.sh, then its install test, only once
 # every one of them passed, then one summary, each check's time and how it
-# ended. A check a gate's record says passed on this clean commit, a record
+# ended. A check a gate's record says passed on this clean tree, a record
 # bin/package would trust (as gate-record --has asks it), isn't run again; the
 # checks it runs write their own records. bin/vendor copies it into an app,
 # whose Makefile runs it through releasekit.mk's full-check:
@@ -31,11 +31,12 @@ rkfc_usage() {
 
 # Every check in the order given, each one's group (unit, app or install)
 # beside it, and how it ended once it has: passed, failed, trusted or not-run,
-# with its seconds in rkfc_took.
+# with its seconds in rkfc_took, or, trusted, the commit its record passed on.
 rkfc_names=()
 rkfc_groups=()
 rkfc_ends=()
 rkfc_took=()
+rkfc_from=()
 rkfc_seen=" "
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,6 +60,7 @@ while [ $# -gt 0 ]; do
     rkfc_groups+=("${1#--}")
     rkfc_ends+=("")
     rkfc_took+=("")
+    rkfc_from+=("")
   done
   shift 2
 done
@@ -72,22 +74,17 @@ rk_job() { make --no-print-directory "$1"; }
 # What a record must hold to be trusted here, as gate-record --has reads it
 # for one target: this kit, the toolchain the app's bin/package says (read
 # once, for every check; nothing is trusted when it can't say it), and the
-# app's commit when its tree is clean, read again before each stage.
+# app's commit and tree when its tree is clean, read again before each stage.
 rkfc_app="$(cd "$rkfc_vendored/../.." && pwd -P)"
 rkfc_kit="$(rk_gate_kit "$rkfc_vendored/scripts")"
 rkfc_toolchain="$("$rkfc_app/bin/package" --toolchain 2>/dev/null)" || rkfc_toolchain=""
-rkfc_commit=""
-# Usage: rkfc_tree: rkfc_commit, the app's commit when its tree is clean, else "".
-rkfc_tree() {
-  rkfc_commit="$(git -C "$rkfc_app" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
-  if [[ ! "$rkfc_commit" =~ ^[0-9a-f]{40}$ || -n "$(git -C "$rkfc_app" status --porcelain 2>/dev/null || echo unreadable)" ]]; then
-    rkfc_commit=""
-  fi
-}
-# Usage: rkfc_trusted TARGET: a record says TARGET passed on this clean commit.
+rkfc_head=-
+# Usage: rkfc_tree: rkfc_head, the app's commit and tree when its tree is clean, else "-".
+rkfc_tree() { rkfc_head="$(rk_gate_head "$rkfc_app")"; }
+# Usage: rkfc_trusted TARGET: a record says TARGET passed on this clean tree,
+# the commit it passed on left in rk_gate_trusted_commit.
 rkfc_trusted() {
-  [ -n "$rkfc_commit" ] && [ -n "$rkfc_toolchain" ] \
-    && rk_gate_trusted "$1" "$rkfc_commit" "$rkfc_kit" "$rkfc_toolchain"
+  [ -n "$rkfc_toolchain" ] && rk_gate_trusted "$1" "$rkfc_head" "$rkfc_kit" "$rkfc_toolchain"
 }
 
 rkfc_logs="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-full-check.XXXXXX")"
@@ -115,6 +112,7 @@ rkfc_run() {
   for rkfc_i in "$@"; do
     if rkfc_trusted "${rkfc_names[$rkfc_i]}"; then
       rkfc_ends[rkfc_i]=trusted
+      rkfc_from[rkfc_i]="${rk_gate_trusted_commit:0:12}"
       rkfc_spared+=("make ${rkfc_names[$rkfc_i]}")
     else
       rkfc_run+=("${rkfc_names[$rkfc_i]}")
@@ -178,7 +176,7 @@ for rkfc_i in "${!rkfc_names[@]}"; do
   case "${rkfc_ends[$rkfc_i]}" in
     passed) rkfc_said="passed in ${rkfc_took[$rkfc_i]:-?} s" ;;
     failed) rkfc_said="FAILED in ${rkfc_took[$rkfc_i]:-?} s" ;;
-    trusted) rkfc_said="passed before, on this commit: not run again" ;;
+    trusted) rkfc_said="passed before, on this same tree (commit ${rkfc_from[$rkfc_i]}): not run again" ;;
     *) rkfc_said="not run, since a check before it failed" ;;
   esac
   printf '    %-*s  %s\n' "$rkfc_width" "${rkfc_names[$rkfc_i]}" "$rkfc_said"

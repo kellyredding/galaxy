@@ -223,12 +223,3 @@ rk_op_say_ended() {
   esac
   return 0
 }
-
-# Runs nothing and returns 0, whatever HOOK names, defined or not. It ran the
-# one hook of the app's a key source could, the app's advice once 1Password at
-# this machine gave up, which the release after 0.6.0 took away: the kit gives
-# no app's advice. It stays so a key source that still calls it, or guards on
-# it, loads and signs as one that doesn't. Usage: rk_op_hook HOOK [ARG]...
-rk_op_hook() {
-  return 0
-}

@@ -32,8 +32,9 @@
 #   RK_TOOLS             the commands its checks and build need, beyond the
 #                        core's own (optional)
 #   RK_XCODE_COMPONENTS  Xcode's components its build needs, each refused in
-#                        the preflight unless xcodebuild -showComponent says
-#                        it is installed (optional)
+#                        the preflight, and by --xcode-components, unless
+#                        xcodebuild -showComponent says it is installed
+#                        (optional; xcode-components.sh)
 #   RK_DISPLAY_NAME      its name in messages (optional; default RK_TOOL)
 #   RK_SIGNING_LABEL     what is signed, to whoever approves the signing
 #                        (optional; default RK_DISPLAY_NAME)
@@ -71,7 +72,7 @@
 #                        assembled installer's install.app.sh's)
 #   RK_PACKAGE_GATES     the app's checks before signing, make targets, run
 #                        beside the build; one a gate's record says passed on
-#                        this very commit isn't run again (gates.sh) (optional)
+#                        this very tree isn't run again (gates.sh) (optional)
 #   RK_PACKAGE_JOBS      make targets run beside the build every time, which no
 #                        gate's record skips: a build of the app's own that
 #                        rk_after_build then runs, its smoke test's say
@@ -140,6 +141,8 @@ RK_ROOT="${RK_ROOT:-$(cd "$rkp_bin/.." && pwd)}"
 . "$rkp_dir/gates.sh"
 # shellcheck source=SCRIPTDIR/side-by-side.sh
 . "$rkp_dir/side-by-side.sh"
+# shellcheck source=SCRIPTDIR/xcode-components.sh
+. "$rkp_dir/xcode-components.sh"
 
 # A step's line goes where this script's own output goes, whatever a hook's
 # output is logged or captured into. Within rk_build, whose stdout is its list
@@ -160,6 +163,7 @@ one archive for install.sh: <out>/$RK_ASSET and its .sha256.
 Usage: bin/package [--local] [--sign op|adhoc] [--out DIR]
        bin/package --preflight
        bin/package --toolchain
+       bin/package --xcode-components
 
   --local      Allow uncommitted changes (for an update from a checkout).
                $signs Pass --sign adhoc to skip 1Password on purpose.
@@ -169,6 +173,10 @@ Usage: bin/package [--local] [--sign op|adhoc] [--out DIR]
                Silicon, macOS, the tools), then stop. bin/release runs it first.
   --toolchain  Print what the checks and build depend on beyond the commit,
                which a gate's record holds, then stop.
+  --xcode-components
+               Check only that Xcode has the components the build needs
+               (RK_XCODE_COMPONENTS), trusting a pass already seen with this
+               Xcode, then stop. make releasekit-xcode-components runs it.
 USAGE
 }
 
@@ -222,6 +230,7 @@ rkp_local_sign="$(rk_setting local_sign "$RK_ROOT")"
 rkp_local=false
 rkp_preflight=false
 rkp_toolchain_only=false
+rkp_xcode_components_only=false
 rkp_sign=""
 rkp_out="$RK_ROOT/dist"
 while [[ $# -gt 0 ]]; do
@@ -229,6 +238,7 @@ while [[ $# -gt 0 ]]; do
     --local) rkp_local=true ;;
     --preflight) rkp_preflight=true ;;
     --toolchain) rkp_toolchain_only=true ;;
+    --xcode-components) rkp_xcode_components_only=true ;;
     --sign) rkp_sign="${2:?--sign needs op or adhoc}"; shift ;;
     --out) rkp_out="${2:?--out needs a directory}"; shift ;;
     -h|--help) rkp_usage; exit 0 ;;
@@ -241,6 +251,14 @@ done
 [[ "$rkp_out" == /* ]] || rkp_out="$PWD/$rkp_out"
 if $rkp_toolchain_only; then
   rk_gate_toolchain
+  exit 0
+fi
+# Xcode's components alone, in the preflight's words, a pass already stamped
+# for this Xcode trusted: what a build target that depends on releasekit.mk's
+# releasekit-xcode-components runs first.
+if $rkp_xcode_components_only; then
+  rk_xcode_components_named bin/package || exit 2
+  rk_xcode_components_check bin/package "$RK_DISPLAY_NAME" --stamped || exit 1
   exit 0
 fi
 # bin/release has run the preflight already when it started this very run, its
@@ -295,10 +313,7 @@ for rkp_word in ${RK_STAGED_PATHS:-}; do
   rkp_staged_paths+=("$rkp_word")
 done
 rk_entitlements_check bin/package || exit 2
-for rkp_word in ${RK_XCODE_COMPONENTS:-}; do
-  [[ "$rkp_word" =~ ^[A-Za-z0-9._-]+$ ]] \
-    || { echo "bin/package: RK_XCODE_COMPONENTS takes the names of Xcode's components, not '$rkp_word'" >&2; exit 2; }
-done
+rk_xcode_components_named bin/package || exit 2
 # The privacy grants the app's bundles hold, for the install record, where
 # releasekit-update --doctor reads them: as an assembled installer's
 # install.app.sh sets RK_PRIVACY_GRANTS, read above, or the app's settings.
@@ -361,13 +376,9 @@ if $rkp_preflight || ! $rkp_preflighted; then
   for rkp_cmd in git gh xcrun tar shasum otool lipo codesign ditto $rkp_more_tools ${RK_TOOLS:-}; do
     command -v "$rkp_cmd" >/dev/null || rk_die "'$rkp_cmd' is not installed."
   done
-  # Each answer captured before it is matched: under pipefail, `| grep -q`
-  # exits on its match, and xcodebuild dies of SIGPIPE writing the lines after.
-  for rkp_component in ${RK_XCODE_COMPONENTS:-}; do
-    rkp_shown="$(xcodebuild -showComponent "$rkp_component" </dev/null 2>&1)" || rkp_shown=""
-    [[ "$rkp_shown" == *$'\n'"Status: installed"* || "$rkp_shown" == "Status: installed"* ]] \
-      || rk_die "this machine can't build $RK_DISPLAY_NAME: Xcode's $rkp_component component isn't installed. Run: xcodebuild -downloadComponent $rkp_component."
-  done
+  # Asked every time, never trusting a stamp, though a pass is stamped for the
+  # build targets that run --xcode-components.
+  rk_xcode_components_check bin/package "$RK_DISPLAY_NAME" || exit 1
   # Called bare in a subshell, so set -e holds inside the hook. The last line it
   # prints, on stdout or stderr, is its reason when it refuses.
   if declare -F rk_preflight >/dev/null; then
@@ -392,19 +403,20 @@ rkp_dirty=false
 if ! $rkp_local && $rkp_dirty; then
   rk_die "the working tree has changes. Commit them, or use --local."
 fi
-# Which package gates passed on this very commit, by a gate's record (gates.sh),
+# Which package gates passed on this very tree, by a gate's record (gates.sh),
 # read before anything is loaded that could change what the toolchain reads.
-# A tree with changes trusts none. The commit, kit and toolchain serve
-# rk_gate_check too.
+# A tree with changes trusts none. The commit and tree, kit and toolchain
+# serve rk_gate_check too.
 rkp_gates_run=()
 rkp_gates_trusted=()
 rkp_head=""
 if ! $rkp_dirty; then
-  rkp_head="$(git rev-parse HEAD)"
+  rkp_head="$(rk_gate_head "$RK_ROOT")"
+  rk_gate_is_head "$rkp_head" || rkp_head=""
   rkp_kit="$(rk_gate_kit "$rkp_dir")"
   rkp_toolchain="$(rk_gate_toolchain)"
 fi
-if (( ${#rkp_gates[@]} > 0 )) && ! $rkp_dirty; then
+if (( ${#rkp_gates[@]} > 0 )) && [[ -n "$rkp_head" ]]; then
   for rkp_word in "${rkp_gates[@]}"; do
     if rk_gate_trusted "$rkp_word" "$rkp_head" "$rkp_kit" "$rkp_toolchain" "$rkp_since"; then
       rkp_gates_trusted+=("make $rkp_word")
@@ -416,11 +428,13 @@ else
   rkp_gates_run=(${rkp_gates[@]+"${rkp_gates[@]}"})
 fi
 # A check of the app's own that rk_build runs, held to a gate's record as a
-# package gate is: on a clean tree, a record of NAME for this commit, kit and
+# package gate is: on a clean tree, a record of NAME for this tree, kit and
 # toolchain (and, in a release's --fresh run, written since it began) stands
 # in for it, said in one line; otherwise COMMAND runs, bare, so a failure
-# fails the build, and once it passes on the clean commit the package began
+# fails the build, and once it passes on the clean tree the package began
 # on, NAME's record is written, which a gate or a later package then trusts.
+# It is trusted by commit, never by the tree alone: the app's Makefile, which
+# names what reads more than the tree (RK_GATE_BY_COMMIT), isn't read here.
 # Usage: rk_gate_check NAME COMMAND...
 # shellcheck disable=SC2329 # called by the app's rk_build
 rk_gate_check() {
@@ -433,9 +447,8 @@ rk_gate_check() {
     return 0
   fi
   "$@"
-  [[ -n "$rkp_head" && -z "$(git -C "$RK_ROOT" status --porcelain)" && "$(git -C "$RK_ROOT" rev-parse HEAD)" == "$rkp_head" ]] \
-    || return 0
-  if rk_gate_write "$rkp_check" "$rkp_head" "$rkp_kit" "$rkp_toolchain" 2>/dev/null; then
+  [[ -n "$rkp_head" && "$(rk_gate_head "$RK_ROOT")" == "$rkp_head" ]] || return 0
+  if rk_gate_write "$rkp_check" "$rkp_head" commit "$rkp_kit" "$rkp_toolchain" 2>/dev/null; then
     rk_say "$rkp_check passed on ${rkp_head:0:12}: recorded"
   fi
 }

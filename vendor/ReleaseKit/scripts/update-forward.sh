@@ -104,9 +104,17 @@ rk_doctor_forward_cant_run_line() {
 # can't be started, the exec or the spawn failing: for its update and its
 # doctor alike, word for word, exit 1, never the system's words for why. Bash
 # never says it, being what failed; it is here so every app's words are the
-# kit's. Usage: rk_update_forward_no_bash_line APP
+# kit's. The words are update-forward-no-bash.txt's, the printf format beside
+# this file in the vendored scripts/ (one line, %s the app's name, its own
+# newline last), which a program in another language embeds when it is built
+# and says itself; a bash program never calls this, so it needn't install that
+# file beside this one. Usage: rk_update_forward_no_bash_line APP
 rk_update_forward_no_bash_line() {
-  printf "Error: /bin/bash can't be started, so this copy of %s can't update itself or check its install.\n" "$1"
+  local rkuf_file rkuf_format
+  rkuf_file="$(dirname "${BASH_SOURCE[0]}")/update-forward-no-bash.txt"
+  rkuf_format="$(cat -- "$rkuf_file")" || return 1
+  # shellcheck disable=SC2059 # the file is the format, held to one %s
+  printf "$rkuf_format\n" "$1"
 }
 
 # Whether the helper's status after a run says it never started: 126 or 127,
