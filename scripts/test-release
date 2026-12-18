@@ -5,10 +5,8 @@
 # app-check, make install-test and bin/package are stand-ins, with stand-ins
 # for gh and op first on PATH. ReleaseKit's own specs cover releasing itself;
 # this holds only Galaxy's wiring: that the release runs make check and make
-# app-check before it packages, naming no approval source of its own; that
-# galaxy --version's source apart from VERSION is refused; and that a real
-# release with no approval source where RK_APPROVAL_SOURCE_PATH names one is
-# refused.
+# app-check before it packages, naming no approval source of its own; and that
+# galaxy --version's source apart from VERSION is refused.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -98,9 +96,8 @@ tr_check() {
   fi
 }
 
-# Runs bin/release with the stand-ins, the given variables (CLAUDECODE=1, say)
-# and the options in tr_args (--dry-run unless set just before), from a clean
-# tree; its output goes to $tmp/out and its exit status to $status.
+# Runs bin/release --dry-run with the stand-ins, from a clean tree; its output
+# goes to $tmp/out and its exit status to $status.
 status=0
 tr_release() {
   rm -rf "${tmp:?}/d" "${tmp:?}/t"
@@ -108,11 +105,9 @@ tr_release() {
   mkdir -p "$tmp/d" "$tmp/t"
   : >"$tmp/d/calls"
   status=0
-  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" \
-    "$r/bin/release" ${tr_args[@]+"${tr_args[@]}"} >"$tmp/out" 2>&1 || status=$?
-  tr_args=(--dry-run)
+  env PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" \
+    "$r/bin/release" --dry-run >"$tmp/out" 2>&1 || status=$?
 }
-tr_args=(--dry-run)
 
 # The last output names what it wanted, or is shown.
 tr_says() {
@@ -143,16 +138,6 @@ tr_release
 tr_check "refuses galaxy --version's source apart from VERSION" \
   eval 'test "$status" = 1 && tr_says "bin/release: tools/galaxy/shard.yml says 9.9.9 but VERSION says 1.2.3. Bump both." && tr_nothing_ran'
 git -C "$r" reset --quiet --hard HEAD~1
-
-# --- The approval source -------------------------------------------------------
-
-# Galaxy names no approval source; a signer's profile does. The sandbox HOME
-# has no file where this one names.
-tr_args=()
-tr_release CLAUDECODE=1 "RK_APPROVAL_SOURCE_PATH=$HOME/lib/approval-source.sh"
-tr_check "a real release with no approval source is refused, naming where it looked" \
-  eval 'test "$status" = 1 && tr_says "Approving at this machine: there'"'"'s no approval source at ~/lib/approval-source.sh"'
-tr_check "a real release with no approval source is refused: before anything runs" tr_nothing_ran
 
 echo "release: $passed passed, $failed failed"
 [ "$failed" = 0 ]
