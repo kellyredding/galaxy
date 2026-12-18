@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test package-test release-test signing-test scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
+.PHONY: all clean audit hooks hooks-test package-test release-test signing-test wiring-check scripts-check checkstatusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
 
 # ReleaseKit's test marker, for every target: an install a test reaches goes
 # only into a sandboxed HOME, or is refused. tools/build.mk sets it too, for a
@@ -244,13 +244,24 @@ RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/forwarder/gala
 forwarder-test: forwarder-galaxy
 forwarder-galaxy:
 	$(MAKE) -C tools/galaxy dev BUILDDIR=build/forwarder CRYSTAL_CACHE_DIR=$(CURDIR)/tools/galaxy/build/forwarder-cache
+
+# ReleaseKit's wiring check: bin/package and bin/release source this copy's
+# cores, load no key or approval source of Galaxy's own, and take one from
+# RK_KEY_SOURCE_PATH; a release is approved by Galaxy's names alone.
+wiring-check:
+	env -u RK_KEY_SOURCE_PATH -u RK_APPROVAL_SOURCE_PATH vendor/ReleaseKit/scripts/wiring-check --sandbox \
+	    --key-source none --approval-source none --names "Galaxy, galaxy" --other-apps "" \
+	    --approves "release Galaxy" --refuses "release it now"
+	env -u RK_APPROVAL_SOURCE_PATH RK_KEY_SOURCE_PATH=/nonexistent/key-source.sh \
+	    vendor/ReleaseKit/scripts/wiring-check --sandbox --key-source missing
+
 # Set outside, each has a gate check less than it says: the audit's denylist and
 # its waiver, one slice of a tool's specs, a tool's build folder.
 RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
 
 # The tests of the repository's own scripts, in make check, which scripts/land
 # runs whenever a landing touches anything outside one tool or the app.
-SCRIPT_TESTS = hooks-test releasekit-check package-test release-test signing-test
+SCRIPT_TESTS = hooks-test releasekit-check wiring-check package-test release-test signing-test
 scripts-check: $(SCRIPT_TESTS)
 
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy

@@ -3,9 +3,9 @@
 # test-signing: runs ReleaseKit's vendored sign.sh (rk_sign op) over Galaxy's
 # settings (bin/lib/app.sh), as bin/package does, with stand-in op, security
 # and codesign first on PATH. ReleaseKit's own specs cover signing itself; this
-# holds only Galaxy's wiring: that Galaxy's settings are what it names, that it
-# names no key source of its own, and that its 1Password item and only the
-# pinned identity sign.
+# holds only Galaxy's wiring: that Galaxy's settings are what it names, and
+# that its 1Password item and only the pinned identity sign. The Makefile's
+# wiring-check holds that it names no key source of its own.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
 # fails if this machine's keychain search list changed while it ran. No real
@@ -138,15 +138,6 @@ tsg_settings() {
 tsg_check "names the signing, what it signs and Galaxy's 1Password variables" \
   test "$(tsg_settings)" = "$(printf '%s\n' galaxy-mac-release Galaxy.app "Galaxy.app and the tools" \
     GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM)"
-
-# The path comes from the environment alone.
-tsg_key_source_path() {
-  env -i HOME="$tmp" PATH=/usr/bin:/bin ${1:+RK_KEY_SOURCE_PATH="$1"} /bin/bash -c \
-    '. "$1/bin/lib/signing-env.sh" && printf "%s\n" "${RK_KEY_SOURCE_PATH-unset}"' _ "$root"
-}
-tsg_check "names no key source of its own" test "$(tsg_key_source_path)" = unset
-tsg_check "takes RK_KEY_SOURCE_PATH from the environment" \
-  test "$(tsg_key_source_path "$tmp/elsewhere.sh")" = "$tmp/elsewhere.sh"
 
 # --- 1Password at this machine -------------------------------------------------
 
