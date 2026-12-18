@@ -107,6 +107,8 @@ module GalaxyLedger
         end
 
         config
+      rescue Migrations::TooOldError
+        default
       rescue ex
         STDERR.puts "Warning: Could not parse config, using defaults: #{ex.message}"
         default

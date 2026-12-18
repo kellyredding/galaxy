@@ -72,5 +72,9 @@ unless ENV.has_key?("GALAXY_LEDGER_SKIP_CLI")
   # Crystal makes an inherited stdin pipe non-blocking, and the flag is shared:
   # a shell `while read` loop calling this would then fail its next read.
   IO::FileDescriptor.set_blocking(STDIN.fd, true)
-  GalaxyLedger::CLI.run(ARGV)
+  begin
+    GalaxyLedger::CLI.run(ARGV)
+  rescue GalaxyLedger::Migrations::TooOldError
+    exit(1)
+  end
 end
