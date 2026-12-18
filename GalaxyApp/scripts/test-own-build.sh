@@ -9,6 +9,11 @@ tmp="$(mktemp -d)"
 ob_cleanup() { rm -rf "${tmp:?}"; }
 trap ob_cleanup EXIT
 
+# The Makefile includes ../vendor/ReleaseKit/releasekit.mk, so each stand-in
+# checkout below has the kit beside it, as GalaxyApp/ does.
+mkdir -p "$tmp/vendor"
+cp -R ../vendor/ReleaseKit "$tmp/vendor/ReleaseKit"
+
 passed=0
 failed=0
 
