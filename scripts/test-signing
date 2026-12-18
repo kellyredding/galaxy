@@ -4,8 +4,9 @@
 # settings (bin/lib/app.sh), as bin/package does, with stand-in op, security
 # and codesign first on PATH. ReleaseKit's own specs cover signing itself; this
 # holds only Galaxy's wiring: that Galaxy's settings are what it names, and
-# that its 1Password item and only the pinned identity sign. The Makefile's
-# wiring-check holds that it names no key source of its own.
+# that its 1Password item and only the pinned identity sign; and, until the
+# kit's specs do, that a declining key source hears no report. The Makefile's
+# wiring-check holds that Galaxy names no key source of its own.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
 # fails if this machine's keychain search list changed while it ran. No real
@@ -96,6 +97,14 @@ case "$1" in
 esac'
 tsg_command "$tmp/bin/codesign" 'echo "codesign $*" >>"$TSG_DIR/calls"'
 
+# A stand-in installed key source that declines, recording any report to it.
+cat >"$tmp/key-source.sh" <<'EOF'
+# shellcheck shell=bash
+rk_key_source_possible() { :; }
+rk_key_source() { echo "Nothing was signed: the key source declined." >&2; return 3; }
+rk_key_done() { echo "done $*" >>"$TSG_DIR/calls"; }
+EOF
+
 # --- Signing -----------------------------------------------------------------
 
 # Runs rk_sign op, over Galaxy's settings, on a stand-in app with the variables
@@ -148,6 +157,11 @@ tsg_check "at this machine: signs with Galaxy's 1Password item and the pinned id
 TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign
 tsg_check "at this machine, an identity that isn't the pinned one: refused, naming the pin" \
   eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)."'
+
+# ReleaseKit's specs don't yet check that a declining key source hears no report.
+TSG_ENV="RK_KEY_SOURCE_PATH=$tmp/key-source.sh" tsg_sign
+tsg_check "the key source declining: its status, and no report to it" \
+  eval 'test "$status" = 3 && tsg_calls "^done " 0'
 
 echo "signing: $passed passed, $failed failed"
 [ "$failed" = 0 ]
