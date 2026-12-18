@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test package-test release-test signing-test wiring-check scripts-check full-check checkstatusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
+.PHONY: all clean audit hooks hooks-test package-test release-test signing-test wiring-check scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
 
 # ReleaseKit's test marker, for every target: an install a test reaches goes
 # only into a sandboxed HOME, or is refused. tools/build.mk sets it too, for a
@@ -233,11 +233,18 @@ release-test:
 signing-test:
 	vendor/ReleaseKit/bin/keychain-list-guard ./scripts/test-signing
 
-# releasekit-check, install-test and forwarder-test, as in every app.
+# releasekit-check, install-test, forwarder-test and full-check, as in every app.
 include vendor/ReleaseKit/releasekit.mk
 RK_INSTALL_TEST_ARGS = --expect .claude/galaxy/bin/galaxy --expect Applications/Galaxy.app \
   --expect .claude/galaxy/installed-manifest.json --version-cmd .local/bin/galaxy --helper .claude/galaxy/bin/releasekit-update
 RK_FORWARDER_TEST_ARGS = --app Galaxy --doctor tools/galaxy/build/forwarder/galaxy
+# make check writes under tools/ and make app-check under GalaxyApp/, so they
+# run side by side, as scripts/land runs them; install-test's package builds
+# where both build and test, so it runs last, alone. The app's check runs the
+# sweep, so app-sweep needs no run of its own.
+RK_FULL_CHECK_UNIT = check
+RK_FULL_CHECK_APP = app-check
+RK_FULL_CHECK_INSTALL = install-test
 
 # Its own build and compile cache, so forwarder-test runs beside galaxy-check
 # without racing it on tools/galaxy/build/galaxy or the shared cache.
@@ -278,13 +285,3 @@ check: audit
 	$(MAKE) -C tools/galaxy deps
 	vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $(SCRIPT_TESTS) $(TOOLS) forwarder-test
 	@$(RK_GATE_PASSED)
-
-# Every check, as fast as they run without racing: make check and make
-# app-check side by side, as scripts/land runs them, since one writes under
-# tools/ and the other under GalaxyApp/; then make install-test, whose package
-# builds each tool's binary and the app where both of them build and test. The
-# app's check runs the sweep, so app-sweep needs no run of its own.
-full-check:
-	env -u MAKEFLAGS -u MFLAGS vendor/ReleaseKit/bin/keychain-list-guard \
-	  vendor/ReleaseKit/bin/side-by-side check app-check
-	env -u MAKEFLAGS -u MFLAGS vendor/ReleaseKit/bin/side-by-side install-test

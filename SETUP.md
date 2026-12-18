@@ -114,7 +114,7 @@ make check                 # disclosure audit, then side by side the scripts' te
                            # the vendored ReleaseKit's check and every tool's lint + specs
 make app-check             # the app's Debug build and its smoke checks
 make install-test          # install.sh held to ReleaseKit's rules, on an ad hoc archive
-make full-check            # all of them: check and app-check side by side, then install-test
+make full-check            # all of them, by ReleaseKit: check and app-check side by side, then install-test
 make -C tools/ledger dev   # one tool's development binary
 ```
 
