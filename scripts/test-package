@@ -152,7 +152,7 @@ case "$1" in -archs|-create) exec /usr/bin/lipo "$@" ;; esac'
 tp_command vtool 'echo "    minos 15.0"'
 # swift, for ReleaseKit's releasekit-update: logs each build and compiles a
 # stand-in helper, a C program, for the triple it is given, where Swift's build
-# puts it under the scratch path.
+# puts it under the scratch path. Each triple's is compiled once per test run.
 cat >"$tmp/bin/swift" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
@@ -173,8 +173,12 @@ bin="$scratch/out/Products/Release"
 if $show; then echo "$bin"; exit 0; fi
 echo "swift build --triple $triple" >>"$TP_DIR/calls"
 case " ${TP_FAIL:-} " in *" swift "*) echo "swift: the stand-in fails on purpose"; exit 1 ;; esac
-mkdir -p "$bin"
-printf 'int main(void) { return 0; }\n' | xcrun clang -target "$triple" -x c -o "$bin/releasekit-update" -
+mkdir -p "$bin" "$TP_HELPERS"
+if [ ! -e "$TP_HELPERS/$triple" ]; then
+  printf 'int main(void) { return 0; }\n' | xcrun clang -target "$triple" -x c -o "$TP_HELPERS/$triple.$$" -
+  mv "$TP_HELPERS/$triple.$$" "$TP_HELPERS/$triple"
+fi
+cp "$TP_HELPERS/$triple" "$bin/releasekit-update"
 echo "ended swift build --triple $triple" >>"$TP_DIR/calls"
 EOF
 chmod +x "$tmp/bin/swift"
@@ -223,7 +227,7 @@ tp_package() {
   mkdir -p "$tmp/d" "$tmp/t"
   : >"$tmp/d/calls"
   status=0
-  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STUB="$tmp/stub" \
+  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STUB="$tmp/stub" TP_HELPERS="$tmp/helpers" \
     "$r/bin/package" --local --sign "${TP_SIGN:-adhoc}" --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
 }
 
