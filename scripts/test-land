@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+#
+# test-land: lands branches with scripts/land from a scratch checkout into a
+# scratch main checkout (its origin a bare repository), whose audit and checks
+# are stand-ins noting each run, and bin/package a stand-in saying a fixed
+# toolchain. It checks which checks run: one a gate's record says passed on
+# the commit that lands, on a clean tree, isn't run again; any other is. The
+# records are written by the stand-in checks' own $(RK_GATE_PASSED), as
+# make check writes them, and read by the kit's gate-record --has, into and
+# from the store under a sandbox HOME. Everything lives in one temp folder,
+# removed on exit. Run by make check.
+# shellcheck disable=SC2016 # the stand-ins' own variables, quoted as they run
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/sandbox-home.sh
+. "$root/vendor/ReleaseKit/scripts/sandbox-home.sh"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-land.XXXXXX")"
+trap 'rm -rf "${tmp:?}"; rk_sandbox_guard' EXIT
+# Its real path: the keychain guard looks for the sandbox's login keychain by
+# HOME, as security prints it, links resolved.
+tmp="$(cd "$tmp" && pwd -P)"
+rk_sandbox_home "$tmp/sandbox-home"
+unset MAKEFLAGS MFLAGS MAKELEVEL RK_GATE_ROOT RK_GATE_START RK_GATE_ENVIRONMENT LAND_LOCKED LAND_CHECKED
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  GIT_AUTHOR_NAME=land-test GIT_AUTHOR_EMAIL=land-test@example.com \
+  GIT_COMMITTER_NAME=land-test GIT_COMMITTER_EMAIL=land-test@example.com \
+  TL_CALLS="$tmp/calls"
+
+# --- The scratch checkouts -------------------------------------------------
+
+# The checks note their run in TL_CALLS, outside the tree, and end as a gate
+# does; the audit leaves a stray file behind when TL_DIRTY is set.
+s="$tmp/start"
+mkdir -p "$s/scripts" "$s/bin" "$s/vendor" "$s/GalaxyApp"
+cp "$root/scripts/land" "$root/scripts/checks" "$s/scripts/"
+cp -R "$root/vendor/ReleaseKit" "$s/vendor/ReleaseKit"
+printf '#!/bin/sh\n[ "$1" = --toolchain ] || exit 1\necho "stand-in toolchain"\n' >"$s/bin/package"
+chmod +x "$s/bin/package"
+cat >"$s/Makefile" <<'EOF'
+.PHONY: audit check app-check
+audit:
+	@if [ -n "$$TL_DIRTY" ]; then touch stray; fi
+check:
+	@echo check >>"$$TL_CALLS"
+	@$(RK_GATE_PASSED)
+app-check:
+	@echo app-check >>"$$TL_CALLS"
+	@$(RK_GATE_PASSED)
+include vendor/ReleaseKit/releasekit.mk
+EOF
+echo start >"$s/notes.txt"
+echo start >"$s/GalaxyApp/notes.txt"
+git init --quiet -b development "$s"
+git -C "$s" add -A
+git -C "$s" commit --quiet -m "test(land): start"
+
+git clone --quiet --bare "$s" "$tmp/origin.git"
+canon="$tmp/canon"
+w="$tmp/w"
+git clone --quiet -b development "$tmp/origin.git" "$canon"
+git clone --quiet -b development "$tmp/origin.git" "$w"
+git -C "$w" config core.hooksPath .githooks
+
+# --- Running it --------------------------------------------------------------
+
+passed=0
+failed=0
+tl_check() {
+  local name="$1"
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+    echo "  ok    $name"
+  else
+    failed=$((failed + 1))
+    echo "  FAIL  $name" >&2
+  fi
+}
+
+# Usage: tl_branch NAME FILE: a branch off development with one commit to FILE.
+tl_branch() {
+  git -C "$w" switch --quiet -c "$1"
+  tl_commit "$2"
+}
+tl_commit() {
+  echo "$RANDOM" >>"$w/$1"
+  git -C "$w" add -A
+  git -C "$w" commit --quiet -m "test(land): change $1"
+}
+
+# Usage: tl_record TARGET...: runs each as make check runs, which records it
+# for the commit; then forgets the runs.
+tl_record() {
+  local target
+  for target in "$@"; do
+    (cd "$w" && make --no-print-directory "$target") >"$tmp/record" 2>&1
+  done
+  : >"$tmp/calls"
+}
+
+# Usage: tl_land [VAR=VALUE]...: lands the checkout's branch; its output goes
+# to $tmp/out and its exit status to $status.
+status=0
+tl_land() {
+  : >"$tmp/calls"
+  status=0
+  (cd "$w" && env "$@" scripts/land --canon "$canon") >"$tmp/out" 2>&1 || status=$?
+}
+
+# The last output names what it wanted, or is shown.
+tl_says() {
+  grep -qF -- "$1" "$tmp/out" || {
+    sed 's/^/        /' "$tmp/out" >&2
+    return 1
+  }
+}
+# Usage: tl_ran [TARGET]...: exactly these checks ran, in sorted order.
+tl_ran() {
+  local ran
+  ran="$(sort "$tmp/calls" | tr '\n' ' ')"
+  [ "$ran" = "${*:+$* }" ] || {
+    echo "        ran: ${ran:-nothing}" >&2
+    return 1
+  }
+}
+tl_landed() { [ "$status" = 0 ] && [ "$(git -C "$canon" rev-parse HEAD)" = "$(git -C "$w" rev-parse HEAD)" ]; }
+
+echo "land"
+
+tl_branch kr/land01-both notes.txt
+tl_record check app-check
+tl_check "records both checks for the commit" "$w/vendor/ReleaseKit/scripts/gate-record" --has app-check
+tl_land
+tl_check "both recorded: lands" tl_landed
+tl_check "both recorded: runs neither" tl_ran
+tl_check "both recorded: says neither runs again" \
+  tl_says "so not run again: make check and make app-check"
+
+tl_branch kr/land02-one notes.txt
+tl_record check
+tl_land
+tl_check "one recorded: lands" tl_landed
+tl_check "one recorded: runs only the other" tl_ran app-check
+tl_check "one recorded: says which it trusted" tl_says "so not run again: make check"
+tl_check "one recorded: says which it ran" tl_says "land: running make app-check"
+
+# The audit leaves the tree dirty, so it is when the records are asked.
+tl_branch kr/land03-dirty notes.txt
+tl_record check app-check
+tl_land TL_DIRTY=1
+tl_check "a dirty tree: runs both, records or not" tl_ran app-check check
+tl_check "a dirty tree: is refused after them" \
+  eval 'test "$status" = 1 && tl_says "the checks left uncommitted or untracked changes"'
+rm -f "${w:?}/stray"
+git -C "$w" switch --quiet development
+git -C "$w" branch --quiet -D kr/land03-dirty
+
+tl_branch kr/land04-other notes.txt
+tl_record check app-check
+tl_commit notes.txt
+tl_land
+tl_check "records for another commit: lands" tl_landed
+tl_check "records for another commit: runs both" tl_ran app-check check
+tl_check "records for another commit: says it runs both" \
+  tl_says "land: running make check and make app-check"
+
+tl_branch kr/land05-app GalaxyApp/notes.txt
+tl_land
+tl_check "the app's change, unrecorded: runs the app's check alone" tl_ran app-check
+tl_check "the app's change, unrecorded: lands" tl_landed
+
+tl_branch kr/land06-app GalaxyApp/notes.txt
+tl_record app-check
+tl_land
+tl_check "the app's change, recorded: runs nothing" tl_ran
+tl_check "the app's change, recorded: lands" tl_landed
+
+echo "land: $passed passed, $failed failed"
+[ "$failed" = 0 ]

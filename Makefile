@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test package-test release-test signing-test wiring-check scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
+.PHONY: all clean audit hooks hooks-test land-test package-test release-test signing-test wiring-check scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
 
 # ReleaseKit's test marker, for every target: an install a test reaches goes
 # only into a sandboxed HOME, or is refused. tools/build.mk sets it too, for a
@@ -216,6 +216,11 @@ hooks:
 hooks-test:
 	./scripts/test-hooks
 
+# scripts/land between scratch checkouts: which checks a landing runs, and
+# which a gate's record for its commit spares.
+land-test:
+	./scripts/test-land
+
 # Every test that runs signing code sets HOME to a sandbox of its own and runs
 # inside ReleaseKit's keychain-list-guard, which fails it if the user's
 # keychain search list changed meanwhile.
@@ -268,7 +273,7 @@ RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
 
 # The tests of the repository's own scripts, in make check, which scripts/land
 # runs whenever a landing touches anything outside one tool or the app.
-SCRIPT_TESTS = hooks-test releasekit-check wiring-check package-test release-test signing-test
+SCRIPT_TESTS = hooks-test land-test releasekit-check wiring-check package-test release-test signing-test
 scripts-check: $(SCRIPT_TESTS)
 
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy

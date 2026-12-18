@@ -10,9 +10,12 @@
 # that lands, outside the lock: a change only under tools/<tool>/ runs that
 # tool's check, one under GalaxyApp/ the app's, and any other path the release
 # gates, make check and make app-check, side by side, so each records its pass
-# for the commit and a release of it runs neither again. The tree is audited
-# again under the lock before anything moves, since a pushed leak can't be
-# taken back, and a merge commit is refused, so history stays linear.
+# for the commit and a release of it runs neither again. A check that a record
+# the kit would trust says passed on this very commit, on a clean tree, as
+# make full-check leaves, isn't run again (ReleaseKit's gate-record --has).
+# The tree is audited again under the lock before anything moves, since a
+# pushed leak can't be taken back, and a merge commit is refused, so history
+# stays linear.
 # A checkout whose commit hooks aren't turned on (make hooks) is refused.
 # A branch that development has moved past is sent back to rebase; with
 # --retry N, this script rebases, runs the checks again, and lands again
@@ -66,6 +69,24 @@ land_checks_for() {
   fi
   # shellcheck disable=SC2086 # a list of check names, one per line
   printf '%s\n' $names | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Of the make targets given, those to run: the rest, a record the kit would
+# trust says passed on this very commit, on a clean tree (gate-record --has,
+# README.md "A gate's record"), and are said on stderr as not run again.
+land_untrusted() {
+  local target run="" trusted=""
+  for target in "$@"; do
+    if vendor/ReleaseKit/scripts/gate-record --has "$target"; then
+      trusted="$trusted make $target"
+    else
+      run="$run $target"
+    fi
+  done
+  trusted="${trusted# }"
+  [ -z "$trusted" ] ||
+    echo "land: already passed on $(git rev-parse --short=12 HEAD), so not run again: ${trusted// make / and make }" >&2
+  echo "${run# }"
 }
 
 canon=""
@@ -147,19 +168,28 @@ if [ -z "${LAND_LOCKED:-}" ]; then
     echo "land: running make audit" >&2
     make --no-print-directory audit </dev/null >&2 ||
       land_refuse "make audit failed: fix it, commit, and land again; nothing moved"
+    # Only the checks no record says passed on this commit run.
     if [ "$checks" = gates ]; then
-      echo "land: running make check and make app-check" >&2
-      # Each a make of its own from this shell, so its last line records it.
-      env -u MAKEFLAGS -u MFLAGS vendor/ReleaseKit/bin/keychain-list-guard \
-        vendor/ReleaseKit/bin/side-by-side check app-check </dev/null >&2 ||
-        land_refuse "make check or make app-check failed: fix it, commit, and land again; nothing moved"
+      run="$(land_untrusted check app-check)"
+      if [ -n "$run" ]; then
+        echo "land: running make ${run// / and make }" >&2
+        # Each a make of its own from this shell, so its last line records it.
+        # shellcheck disable=SC2086 # a list of make targets
+        env -u MAKEFLAGS -u MFLAGS vendor/ReleaseKit/bin/keychain-list-guard \
+          vendor/ReleaseKit/bin/side-by-side $run </dev/null >&2 ||
+          land_refuse "make ${run// / or make } failed: fix it, commit, and land again; nothing moved"
+      fi
     elif [ -n "$checks" ]; then
-      echo "land: running the checks for $checks" >&2
-      # Inside the guard, as make check runs them: tools/galaxy's specs run
-      # the signing scripts and install.sh.
-      # shellcheck disable=SC2086 # a list of check names
-      vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $checks </dev/null >&2 ||
-        land_refuse "a check failed: fix it, commit, and land again; nothing moved"
+      # shellcheck disable=SC2046,SC2086 # each check's make target, as scripts/checks takes it
+      run="$(land_untrusted $(printf '%s-check\n' $checks))"
+      if [ -n "$run" ]; then
+        echo "land: running the checks for ${run//-check/}" >&2
+        # Inside the guard, as make check runs them: tools/galaxy's specs run
+        # the signing scripts and install.sh.
+        # shellcheck disable=SC2086 # a list of make targets
+        vendor/ReleaseKit/bin/keychain-list-guard scripts/checks $run </dev/null >&2 ||
+          land_refuse "a check failed: fix it, commit, and land again; nothing moved"
+      fi
     fi
     land_clean ||
       land_refuse "the checks left uncommitted or untracked changes: commit or remove them, and land again"
