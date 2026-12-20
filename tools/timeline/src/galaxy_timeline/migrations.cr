@@ -7,24 +7,27 @@ module GalaxyTimeline
     # ==========================================================================
     #
     # Add database schema migrations here, keyed by the version they upgrade TO.
-    # Each migration receives a DB::Database connection.
+    # Each migration receives the connection holding the write lock, and
+    # tolerates finding its change already made.
     #
-    # The initial schema is created in Database.create_schema (called for fresh
-    # installs). Migrations run for upgrades from older versions.
+    # Database.create_schema, the latest schema, runs after them on every open
+    # and makes a new database whole. Migrations upgrade an older one's tables.
     #
     DATABASE_MIGRATIONS = {
-      "0.1.1" => ->(db : DB::Database) {
-        db.exec(<<-SQL)
-          ALTER TABLE events
-          ADD COLUMN duration_identifier TEXT
-        SQL
+      "0.1.1" => ->(db : DB::Connection) {
+        unless Migrations.column?(db, "events", "duration_identifier")
+          db.exec(<<-SQL)
+            ALTER TABLE events
+            ADD COLUMN duration_identifier TEXT
+          SQL
+        end
         db.exec(<<-SQL)
           CREATE INDEX IF NOT EXISTS
             idx_events_duration_identifier
           ON events(duration_identifier)
         SQL
       },
-    } of String => Proc(DB::Database, Nil)
+    } of String => Proc(DB::Connection, Nil)
 
     # ==========================================================================
     # VERSION UTILITIES
@@ -74,45 +77,55 @@ module GalaxyTimeline
     # DATABASE MIGRATION
     # ==========================================================================
 
-    # Migrate database schema if needed
-    # Called from Database.open after connection is established
+    # Create or migrate the database, called from Database.open. Hooks open it
+    # several at once, so every open does this under the write lock: a second
+    # opener waits, then finds the work done and changes nothing.
     def self.migrate_database(db : DB::Database)
-      ensure_schema_info_table(db)
+      Database.write_transaction(db) { |cnn| migrate_under_lock(cnn) }
+    end
 
-      stored_version = get_database_version(db)
+    private def self.migrate_under_lock(db : DB::Connection)
       current_version = GalaxyTimeline::VERSION
+      stored_version = nil
 
-      # If no version stored, this is either:
-      # - A fresh install (version will be set after schema creation)
-      # - An existing database from before versioning (treat as 0.0.1)
-      if stored_version.nil?
-        set_database_version(db, "0.0.1")
-        stored_version = "0.0.1"
-      end
+      if table?(db, "events")
+        ensure_schema_info_table(db)
 
-      # Check for downgrade
-      if version_greater_than?(stored_version, current_version)
-        STDERR.puts "[galaxy-timeline] Warning: Database schema version (#{stored_version}) is newer than CLI version (#{current_version})"
-        return
-      end
+        # Tables without a version are from before versioning began at 0.0.1.
+        stored_version = get_database_version(db) || "0.0.1"
 
-      # Run any needed migrations
-      if version_less_than?(stored_version, current_version)
-        versions_to_run = migrations_between(DATABASE_MIGRATIONS, stored_version, current_version)
-
-        versions_to_run.each do |version|
-          if migration = DATABASE_MIGRATIONS[version]?
-            migration.call(db)
-          end
+        # Check for downgrade
+        if version_greater_than?(stored_version, current_version)
+          STDERR.puts "[galaxy-timeline] Warning: Database schema version (#{stored_version}) is newer than CLI version (#{current_version})"
+          return
         end
 
-        # Update to current version
-        set_database_version(db, current_version)
+        migrations_between(DATABASE_MIGRATIONS, stored_version, current_version).each do |version|
+          DATABASE_MIGRATIONS[version].call(db)
+        end
       end
+
+      Database.create_schema(db)
+      set_database_version(db, current_version) unless stored_version == current_version
+    end
+
+    private def self.table?(db : DB::Connection, name : String) : Bool
+      db.scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        name,
+      ).as(Int64) > 0
+    end
+
+    def self.column?(db : DB::Connection, table : String, column : String) : Bool
+      db.scalar(
+        "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
+        table,
+        column,
+      ).as(Int64) > 0
     end
 
     # Ensure schema_info table exists
-    private def self.ensure_schema_info_table(db : DB::Database)
+    private def self.ensure_schema_info_table(db : DB::Connection)
       db.exec(<<-SQL)
         CREATE TABLE IF NOT EXISTS schema_info (
           key TEXT PRIMARY KEY,
@@ -122,7 +135,7 @@ module GalaxyTimeline
     end
 
     # Get the current database schema version
-    def self.get_database_version(db : DB::Database) : String?
+    def self.get_database_version(db : DB::Database | DB::Connection) : String?
       result = db.query_one?(
         "SELECT value FROM schema_info WHERE key = 'version'",
         as: String,
@@ -131,7 +144,7 @@ module GalaxyTimeline
     end
 
     # Set the database schema version
-    def self.set_database_version(db : DB::Database, version : String)
+    def self.set_database_version(db : DB::Database | DB::Connection, version : String)
       db.exec(
         "INSERT OR REPLACE INTO schema_info (key, value) VALUES ('version', ?)",
         version,

@@ -1,6 +1,220 @@
 require "../spec_helper"
 
+private RACE_ROUNDS = 20
+
+private CURRENT_EVENT_COLUMNS = %w(
+  id created_at updated_at ledger_session_id event_type
+  occurred_at detail_data source duration_identifier
+)
+
+private CURRENT_INDEXES = %w(
+  idx_events_duration_identifier
+  idx_events_occurred
+  idx_events_session
+  idx_events_type
+)
+
+private def event_columns(db) : Array(String)
+  columns = [] of String
+  db.query("SELECT name FROM pragma_table_info('events') ORDER BY cid") do |rs|
+    rs.each { columns << rs.read(String) }
+  end
+  columns
+end
+
+private def index_names(db) : Array(String)
+  names = [] of String
+  db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name") do |rs|
+    rs.each { names << rs.read(String) }
+  end
+  names
+end
+
+# The schema cookie counts schema changes, and each version stamp (an INSERT
+# OR REPLACE) gives the version row a new rowid.
+private def schema_writes(db) : NamedTuple(schema_version: Int64, version_rowid: Int64)
+  {
+    schema_version: db.scalar("PRAGMA schema_version").as(Int64),
+    version_rowid:  db.scalar("SELECT rowid FROM schema_info WHERE key = 'version'").as(Int64),
+  }
+end
+
+# A database as 0.1.0 left it, without 0.1.1's duration_identifier column.
+private def database_at_0_1_0(path : Path)
+  DB.open("sqlite3://#{path}?journal_mode=wal") do |db|
+    db.exec("CREATE TABLE schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.exec(<<-SQL)
+      CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        ledger_session_id INTEGER NOT NULL,
+        event_type TEXT NOT NULL,
+        occurred_at TEXT NOT NULL DEFAULT (datetime('now')),
+        detail_data TEXT,
+        source TEXT NOT NULL
+      )
+    SQL
+    db.exec("CREATE INDEX idx_events_session ON events(ledger_session_id)")
+    db.exec("CREATE INDEX idx_events_type ON events(event_type)")
+    db.exec("CREATE INDEX idx_events_occurred ON events(occurred_at)")
+    db.exec("INSERT INTO schema_info (key, value) VALUES ('version', '0.1.0')")
+  end
+end
+
+# A `galaxy-timeline record` that opens the database once its stdin closes.
+private def record_process(path : Path, ledger_session_id : Int32) : Process
+  Process.new(
+    BINARY_PATH.to_s,
+    args: [
+      "record",
+      "--ledger-session-id", ledger_session_id.to_s,
+      "--event-type", "database:opened",
+      "--source", "spec",
+      "--detail-data-stdin",
+    ],
+    input: Process::Redirect::Pipe,
+    output: Process::Redirect::Pipe,
+    error: Process::Redirect::Pipe,
+    env: {
+      "GALAXY_TIMELINE_DATABASE_PATH" => path.to_s,
+      "GALAXY_TIMELINE_SKIP_CLI"      => nil,
+    },
+  )
+end
+
+# Starts two `galaxy-timeline record` processes, lets both reach their read
+# of stdin, then closes it for both at once, so they open the database
+# together. Returns what went wrong for either: its exit status and stderr.
+private def race_two_records(path : Path) : Array(String)
+  recorders = [1, 2].map { |n| record_process(path, n) }
+  sleep 150.milliseconds
+  recorders.each(&.input.close)
+  recorders.compact_map do |recorder|
+    recorder.output.gets_to_end
+    error = recorder.error.gets_to_end
+    status = recorder.wait
+    "exit #{status.exit_code?}: #{error.strip}" unless status.success? && error.empty?
+  end
+end
+
+# Races two records on the database and returns everything wrong after: a
+# failed recorder, a lost event, or a schema or version not current.
+private def race_problems(path : Path, migrated_once = nil) : Array(String)
+  problems = race_two_records(path)
+  begin
+    DB.open("sqlite3://#{path}") do |db|
+      count = db.scalar("SELECT COUNT(*) FROM events")
+      problems << "#{count} events recorded" unless count == 2
+      problems << "columns #{event_columns(db)}" unless event_columns(db) == CURRENT_EVENT_COLUMNS
+      problems << "indexes #{index_names(db)}" unless index_names(db) == CURRENT_INDEXES
+      version = GalaxyTimeline::Migrations.get_database_version(db)
+      problems << "version #{version}" unless version == GalaxyTimeline::VERSION
+      journal_mode = db.scalar("PRAGMA journal_mode")
+      problems << "journal mode #{journal_mode}" unless journal_mode == "wal"
+      if migrated_once && (writes = schema_writes(db)) != migrated_once
+        problems << "schema writes #{writes}, not #{migrated_once}"
+      end
+    end
+  rescue ex
+    problems << "unreadable: #{ex.message}"
+  end
+  problems
+end
+
 describe GalaxyTimeline::Database do
+  describe ".open" do
+    context "when two processes open a new file at once" do
+      it "records both events in a whole, current database" do
+        failures = [] of String
+
+        RACE_ROUNDS.times do |round|
+          dir = SPEC_DATA_DIR / "open-race-new-#{round}"
+          Dir.mkdir_p(dir)
+          path = dir / "timeline.db"
+          begin
+            race_problems(path).each { |problem| failures << "round #{round}: #{problem}" }
+          ensure
+            FileUtils.rm_rf(dir.to_s)
+          end
+        end
+
+        failures.should be_empty
+      end
+    end
+
+    context "when two processes open an older version at once" do
+      it "migrates it once and records both events" do
+        dir = SPEC_DATA_DIR / "open-race-upgrade"
+        Dir.mkdir_p(dir)
+        begin
+          solo_path = dir / "solo.db"
+          database_at_0_1_0(solo_path)
+          solo = record_process(solo_path, 1)
+          solo.input.close
+          solo.wait.success?.should be_true
+          migrated_once = DB.open("sqlite3://#{solo_path}") { |db| schema_writes(db) }
+
+          failures = [] of String
+          RACE_ROUNDS.times do |round|
+            path = dir / "race-#{round}.db"
+            database_at_0_1_0(path)
+            race_problems(path, migrated_once).each { |problem| failures << "round #{round}: #{problem}" }
+          end
+
+          failures.should be_empty
+        ensure
+          FileUtils.rm_rf(dir.to_s)
+        end
+      end
+    end
+
+    context "when the database is at the current version" do
+      it "changes neither its schema nor its version" do
+        GalaxyTimeline::Database.open { }
+
+        DB.connect(GalaxyTimeline::Database.connection_uri) do |watcher|
+          before = schema_writes(watcher)
+          data_version = watcher.scalar("PRAGMA data_version")
+
+          GalaxyTimeline::Database.open { }
+
+          schema_writes(watcher).should eq(before)
+          watcher.scalar("PRAGMA data_version").should eq(data_version)
+          GalaxyTimeline::Migrations.get_database_version(watcher).should eq(GalaxyTimeline::VERSION)
+        end
+      end
+    end
+
+    # Openers racing on the old open path could stamp a half-made current
+    # schema 0.0.1, and every later open failed replaying 0.1.1's ALTER.
+    context "when an older version already has a migration's change" do
+      it "makes it whole and current, keeping its rows" do
+        dir = SPEC_DATA_DIR / "open-applied-migration"
+        Dir.mkdir_p(dir)
+        begin
+          DB.open("sqlite3://#{dir / "timeline.db"}") do |db|
+            db.using_connection { |cnn| GalaxyTimeline::Database.create_schema(cnn) }
+            db.exec("DROP INDEX idx_events_type")
+            db.exec("DROP INDEX idx_events_occurred")
+            db.exec("DROP INDEX idx_events_duration_identifier")
+            GalaxyTimeline::Migrations.set_database_version(db, "0.0.1")
+            db.exec("INSERT INTO events (ledger_session_id, event_type, source) VALUES (1, 'kept', 'spec')")
+
+            GalaxyTimeline::Migrations.migrate_database(db)
+
+            GalaxyTimeline::Migrations.get_database_version(db).should eq(GalaxyTimeline::VERSION)
+            event_columns(db).should eq(CURRENT_EVENT_COLUMNS)
+            index_names(db).should eq(CURRENT_INDEXES)
+            db.scalar("SELECT event_type FROM events").should eq("kept")
+          end
+        ensure
+          FileUtils.rm_rf(dir.to_s)
+        end
+      end
+    end
+  end
+
   describe ".record_event" do
     it "records an event and returns its ID" do
       id = GalaxyTimeline::Database.record_event(
