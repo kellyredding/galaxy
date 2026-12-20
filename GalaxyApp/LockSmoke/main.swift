@@ -1480,9 +1480,11 @@ check("an ordinary folder finds its conversation where it always did") {
 check("every character but a letter or digit is a dash in the folder's name") {
     let fixture = try ConversationFixture()
     defer { fixture.remove() }
-    try fixture.file(under: fixture.filed("-work-under-score-dir-child"))
-    return fixture.resumeArguments(from: "\(fixture.real)/work/under_score dir/child")
-        == ["--resume", fixture.sessionId]
+    let folder = fixture.filed("-work-under-score-dir-child")
+    try fixture.file(under: folder)
+    let directory = "\(fixture.real)/work/under_score dir/child"
+    return fixture.lookup(directory) == "\(folder)/\(fixture.sessionId).jsonl"
+        && fixture.resumeArguments(from: directory) == ["--resume", fixture.sessionId]
 }
 
 check("a session with no conversation on disk starts under its own id") {
@@ -1496,8 +1498,10 @@ check("a session with no conversation on disk starts under its own id") {
 check("a folder replaced by a symlink still finds its older conversation") {
     let fixture = try ConversationFixture()
     defer { fixture.remove() }
-    try fixture.file(under: fixture.filed("-link"))
-    return fixture.resumeArguments(from: "\(fixture.real)/link") == ["--resume", fixture.sessionId]
+    let folder = fixture.filed("-link")
+    try fixture.file(under: folder)
+    return fixture.lookup("\(fixture.real)/link") == "\(folder)/\(fixture.sessionId).jsonl"
+        && fixture.resumeArguments(from: "\(fixture.real)/link") == ["--resume", fixture.sessionId]
 }
 
 check("a link between the two project folders changes nothing, in place or removed") {

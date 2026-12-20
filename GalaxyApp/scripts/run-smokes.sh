@@ -13,7 +13,7 @@ shift
 logs="$products/smoke-logs"
 mkdir -p "$logs"
 
-# Two of them link Galactic, so they need its framework path; the rest ignore it.
+# Some of them link Galactic, so they need its framework path; the rest ignore it.
 pids=()
 for target in "$@"; do
   DYLD_FRAMEWORK_PATH="$products/PackageFrameworks" "$products/$target" >"$logs/$target.log" 2>&1 &
