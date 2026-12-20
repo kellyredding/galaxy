@@ -1,5 +1,24 @@
 require "../spec_helper"
 
+# A pid whose process has exited and been reaped.
+private def exited_pid : Int64
+  process = Process.new("/bin/echo", args: ["-n"], output: Process::Redirect::Close)
+  process.wait
+  process.pid.to_i64
+end
+
+# Runs the block with every PID read the resolver makes passed to fake, along
+# with the real reader.
+private def with_pid_reader(fake : Proc(Int64, Proc(Int64, Int64?), Int64?), &)
+  reader = GalaxyLedger::Hooks::Resolver.pid_reader
+  GalaxyLedger::Hooks::Resolver.pid_reader = ->(pid : Int64) { fake.call(pid, reader) }
+  begin
+    yield
+  ensure
+    GalaxyLedger::Hooks::Resolver.pid_reader = reader
+  end
+end
+
 describe GalaxyLedger::Hooks::Resolver do
   describe ".resolve_session" do
     describe "resolution tiers" do
@@ -97,26 +116,100 @@ describe GalaxyLedger::Hooks::Resolver do
         GalaxyLedger::Database.resolve_session_identifier("resolver-unread-hook").should be_nil
       end
 
-      it "resolves nothing when the PID lookup fails beside a claude filed apart, and the hook's id is new" do
+      it "resolves nothing when the PID lookup fails beside a running claude filed apart, and the hook's id is new" do
         root_id = "resolver-pidfail-root-#{rand(100000)}"
         root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50010_i64)
-        GalaxyLedger::Database.create_session(
-          "resolver-pidfail-nested-#{rand(100000)}",
-          claude_pid: 50011_i64,
-          context: {"inherited_session_id" => root_id}.to_json,
-        )
-        unreadable_pid(50011_i64)
+        with_fake_claude do |nested_pid|
+          GalaxyLedger::Database.create_session(
+            "resolver-pidfail-nested-#{rand(100000)}",
+            claude_pid: nested_pid,
+            context: {"inherited_session_id" => root_id}.to_json,
+          )
+          unreadable_pid(nested_pid)
 
-        result = GalaxyLedger::Hooks::Resolver.resolve_session(
-          claude_pid: 50011_i64,
-          env_session_id: root_id,
-          stdin_session_id: "resolver-pidfail-cleared",
-        )
+          result = GalaxyLedger::Hooks::Resolver.resolve_session(
+            claude_pid: nested_pid,
+            env_session_id: root_id,
+            stdin_session_id: "resolver-pidfail-cleared",
+          )
 
-        result.should be_nil
+          result.should be_nil
+        end
         GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
         GalaxyLedger::Database.session_pids(root).should eq([50010_i64])
         GalaxyLedger::Database.resolve_session_identifier("resolver-pidfail-cleared").should be_nil
+      end
+
+      it "still resolves the env var's session when the PID lookup fails and every claude filed apart from it has exited" do
+        root_id = "resolver-pidfail-exited-root-#{rand(100000)}"
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50016_i64)
+        GalaxyLedger::Database.create_session(
+          "resolver-pidfail-exited-nested-#{rand(100000)}",
+          claude_pid: exited_pid,
+          context: {"inherited_session_id" => root_id}.to_json,
+        )
+        unreadable_pid(50016_i64)
+
+        # The root's /clear, under an id the ledger hasn't seen yet.
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50016_i64,
+          env_session_id: root_id,
+          stdin_session_id: "resolver-pidfail-exited-cleared",
+        )
+
+        result.should eq(root)
+        GalaxyLedger::Database.resolve_session_identifier("resolver-pidfail-exited-cleared").should eq(root)
+      end
+
+      it "reads the PID again when its lookup fails once" do
+        root_id = "resolver-pidretry-root-#{rand(100000)}"
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50017_i64)
+        with_fake_claude do |nested_pid|
+          nested = GalaxyLedger::Database.create_session(
+            "resolver-pidretry-nested-#{rand(100000)}",
+            claude_pid: nested_pid,
+            context: {"inherited_session_id" => root_id}.to_json,
+          )
+
+          reads = 0
+          result = with_pid_reader(->(pid : Int64, reader : Proc(Int64, Int64?)) : Int64? {
+            reads += 1
+            raise "database is locked" if reads == 1
+            reader.call(pid)
+          }) do
+            GalaxyLedger::Hooks::Resolver.resolve_session(
+              claude_pid: nested_pid,
+              env_session_id: root_id,
+              stdin_session_id: "resolver-pidretry-cleared",
+            )
+          end
+
+          result.should eq(nested)
+          reads.should eq(2)
+          GalaxyLedger::Database.resolve_session_identifier("resolver-pidretry-cleared").should eq(nested)
+        end
+        GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+        GalaxyLedger::Database.session_pids(root).should eq([50017_i64])
+      end
+
+      it "gives the PID read up after its retries" do
+        root_id = "resolver-pidretry-give-up-#{rand(100000)}"
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50018_i64)
+
+        reads = 0
+        result = with_pid_reader(->(_pid : Int64, _reader : Proc(Int64, Int64?)) : Int64? {
+          reads += 1
+          raise "database is locked"
+        }) do
+          GalaxyLedger::Hooks::Resolver.resolve_session(
+            claude_pid: 50018_i64,
+            env_session_id: root_id,
+            stdin_session_id: root_id,
+          )
+        end
+
+        result.should eq(root)
+        reads.should eq(GalaxyLedger::Hooks::Resolver::PID_READ_RETRIES.size + 1)
       end
 
       it "resolves a hook's own id to the claude filed apart when the PID lookup fails" do
@@ -156,22 +249,25 @@ describe GalaxyLedger::Hooks::Resolver do
         GalaxyLedger::Database.resolve_session_identifier("resolver-pidfail-alone-cleared").should eq(root)
       end
 
-      it "still resolves the env var's session for its own ids when the PID lookup fails beside a claude filed apart" do
+      it "still resolves the env var's session for its own ids when the PID lookup fails beside a running claude filed apart" do
         root_id = "resolver-pidfail-root-own-#{rand(100000)}"
         root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50015_i64)
         GalaxyLedger::Database.register_session_identifier(root, "resolver-pidfail-root-own-cleared")
-        GalaxyLedger::Database.create_session(
-          "resolver-pidfail-root-own-nested-#{rand(100000)}",
-          context: {"inherited_session_id" => root_id}.to_json,
-        )
-        unreadable_pid(50015_i64)
+        with_fake_claude do |nested_pid|
+          GalaxyLedger::Database.create_session(
+            "resolver-pidfail-root-own-nested-#{rand(100000)}",
+            claude_pid: nested_pid,
+            context: {"inherited_session_id" => root_id}.to_json,
+          )
+          unreadable_pid(50015_i64)
 
-        [root_id, "resolver-pidfail-root-own-cleared"].each do |own_id|
-          GalaxyLedger::Hooks::Resolver.resolve_session(
-            claude_pid: 50015_i64,
-            env_session_id: root_id,
-            stdin_session_id: own_id,
-          ).should eq(root)
+          [root_id, "resolver-pidfail-root-own-cleared"].each do |own_id|
+            GalaxyLedger::Hooks::Resolver.resolve_session(
+              claude_pid: 50015_i64,
+              env_session_id: root_id,
+              stdin_session_id: own_id,
+            ).should eq(root)
+          end
         end
       end
 

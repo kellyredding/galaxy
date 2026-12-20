@@ -12,8 +12,8 @@ module GalaxyLedger
     # it inherited the env var resolves by its PID, and the env var is never
     # registered against its session. When that note can't be read while the
     # env var names another session, nothing resolves; nor when the PID can't
-    # be read, a claude was filed apart from the env var's session, and the
-    # hook's own id can't say which of the two fired it.
+    # be read, a claude filed apart from the env var's session still runs, and
+    # the hook's own id can't say which of the two fired it.
     #
     # After resolving (or creating), registers mappings for all available
     # inputs so future lookups from any tier succeed.
@@ -24,6 +24,12 @@ module GalaxyLedger
 
       # The session-context key OnStartup records an inherited env var under.
       INHERITED_KEY = "inherited_session_id"
+
+      # The pause before each retry of a PID read that failed.
+      PID_READ_RETRIES = [50.milliseconds, 200.milliseconds]
+
+      # Swappable so specs can fail a read once without breaking the database.
+      class_property pid_reader : Proc(Int64, Int64?) = ->(pid : Int64) { Database.lookup_claude_pid(pid) }
 
       # Resolve to an existing ledger_session_id, optionally creating a new
       # session as a last resort.
@@ -50,7 +56,7 @@ module GalaxyLedger
         # 2. PID (Process.ppid), which outranks the env var only for a claude
         # filed apart from the session that env var names.
         pid_session_id = begin
-          Database.lookup_claude_pid(claude_pid)
+          read_claude_pid(claude_pid)
         rescue
           if (lid = ledger_session_id) && (env_id = env_session_id)
             ledger_session_id = without_pid(lid, env_id, stdin_session_id)
@@ -124,9 +130,32 @@ module GalaxyLedger
         false
       end
 
+      # Whether no claude filed apart from the env var's session still runs, so
+      # a hook can only be that session's. True when that can't be read, as it
+      # was before any claude was filed apart.
+      def self.nothing_running_apart?(env_session_id : String) : Bool
+        Database.context_claude_pids(INHERITED_KEY, env_session_id)
+          .none? { |pid| TurnState.claude_process?(pid) }
+      rescue
+        true
+      end
+
+      # Each attempt may also wait out the database's busy timeout, so the
+      # retries stay few.
+      private def self.read_claude_pid(claude_pid : Int64) : Int64?
+        PID_READ_RETRIES.each do |pause|
+          begin
+            return pid_reader.call(claude_pid)
+          rescue
+            sleep pause
+          end
+        end
+        pid_reader.call(claude_pid)
+      end
+
       # The session of a hook whose PID couldn't be read: the env var's, unless
-      # a claude was filed apart from it, when only the hook's own id can say
-      # which of them fired it. Nil when that can't either.
+      # a claude filed apart from it still runs, when only the hook's own id can
+      # say which of them fired it. Nil when that can't either.
       private def self.without_pid(
         env_ledger_session_id : Int64,
         env_session_id : String,
@@ -142,7 +171,7 @@ module GalaxyLedger
             return own if apart
           end
         end
-        nothing_filed_apart?(env_session_id) ? env_ledger_session_id : nil
+        nothing_running_apart?(env_session_id) ? env_ledger_session_id : nil
       rescue
         nil
       end

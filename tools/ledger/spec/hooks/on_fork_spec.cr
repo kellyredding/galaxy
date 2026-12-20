@@ -28,10 +28,11 @@ private def run_on_fork_as_worker(
   fork_sid : String,
   transcript : String,
   extra_env : Hash(String, String),
+  host_name : String = "claude bg-pty-host",
 )
   dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-worker-#{Random.rand(100000)}"
   Dir.mkdir_p(dir)
-  host, worker = dir / "claude bg-pty-host", dir / "claude bg-spare"
+  host, worker = dir / host_name, dir / "claude bg-spare"
   File.symlink("/bin/bash", host.to_s)
   File.symlink("/bin/bash", worker.to_s)
   input = dir / "input.json"
@@ -302,6 +303,17 @@ describe "OnFork resuming a conversation under a new id, as --fork-session does"
     GalaxyLedger::Database.create_session(root_id)
 
     run_on_fork_as_worker(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
+    GalaxyLedger::Database.list_sessions.size.should eq(1)
+  end
+
+  it "leaves a fork alone under a daemon's host of another name" do
+    _, _, fork_sid = ids
+    root_id = "#{fork_sid}-root"
+    GalaxyLedger::Database.create_session(root_id)
+
+    run_on_fork_as_worker(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id}, "claude bg-session-host")
 
     GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
     GalaxyLedger::Database.list_sessions.size.should eq(1)

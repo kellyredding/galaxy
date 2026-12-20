@@ -680,6 +680,42 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       GalaxyLedger::Database.session_identifiers(root).sort.should eq([root_id, cleared_id, compacted_id].sort)
     end
 
+    it "still moves the root to its new id on /clear when its pid can't be read, once its nested claude has exited" do
+      root_id = "env-inherit-pidfail-root-#{rand(100000)}"
+      nested_id = "env-inherit-pidfail-nested-#{rand(100000)}"
+      cleared_id = "env-inherit-pidfail-cleared-#{rand(100000)}"
+
+      with_recorded_timeline do |log|
+        # The root's claude is this process: run_binary's hooks are its children.
+        run_binary(
+          ["on-startup"],
+          stdin: {"session_id" => root_id, "source" => "startup"}.to_json,
+          extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+        )
+        root = GalaxyLedger::Database.resolve_session_identifier(root_id).not_nil!
+        run_hooks_as_one_claude(root_id, [
+          {"on-startup", {"session_id" => nested_id, "source" => "startup"}},
+          {"on-session-end", {"session_id" => nested_id, "reason" => "other"}},
+        ])
+        nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+        nested.should_not eq(root)
+
+        unreadable_pid(Process.pid.to_i64)
+        flush_wal
+        run_binary(
+          ["on-clear"],
+          stdin: {"session_id" => cleared_id, "source" => "clear"}.to_json,
+          extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+        )
+
+        GalaxyLedger::Database.resolve_session_identifier(cleared_id).should eq(root)
+        GalaxyLedger::Database.get_session_by_id(root).not_nil!
+          .current_session_identifier.should eq(cleared_id)
+        events = wait_for_recorded(log, root, ["session:started", "context:cleared"])
+        events.select { |(id, _)| id == root }.map(&.[1]).should contain("context:cleared")
+      end
+    end
+
     it "keeps a nested claude's resume of its own conversation in its own session" do
       root_id = "env-inherit-resume-root-#{rand(100000)}"
       nested_id = "env-inherit-resume-nested-#{rand(100000)}"

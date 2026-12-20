@@ -238,6 +238,22 @@ describe GalaxyLedger::Database do
     end
   end
 
+  describe ".context_claude_pids" do
+    it "returns the current pid of each session whose context holds the value under the key" do
+      GalaxyLedger::Database.create_session("sess-ctx-pids-a", claude_pid: 61011_i64, context: {"inherited_session_id" => "sess-root"}.to_json)
+      GalaxyLedger::Database.create_session("sess-ctx-pids-b", claude_pid: 61012_i64, context: {"inherited_session_id" => "sess-root"}.to_json)
+      GalaxyLedger::Database.create_session("sess-ctx-pids-other", claude_pid: 61013_i64, context: {"inherited_session_id" => "sess-other"}.to_json)
+
+      GalaxyLedger::Database.context_claude_pids("inherited_session_id", "sess-root").sort.should eq([61011_i64, 61012_i64])
+    end
+
+    it "leaves out a session with no current pid" do
+      GalaxyLedger::Database.create_session("sess-ctx-pids-none", context: {"inherited_session_id" => "sess-root"}.to_json)
+
+      GalaxyLedger::Database.context_claude_pids("inherited_session_id", "sess-root").should be_empty
+    end
+  end
+
   describe ".lookup_session_identifier and .lookup_claude_pid" do
     it "find the session an identifier or pid is registered to" do
       id = GalaxyLedger::Database.create_session("sess-lookup", claude_pid: 61001_i64)

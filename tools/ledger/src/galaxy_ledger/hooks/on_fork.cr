@@ -117,10 +117,11 @@ module GalaxyLedger
         nil
       end
 
-      # Under the daemon's host for a background session, or unknown.
+      # Under a claude, as the daemon's host for a background session is
+      # whatever it's named, or unknown.
       private def hosted_as_worker?(claude_pid : Int64) : Bool
         host = NestedSession.lookup.call(claude_pid).try { |info| NestedSession.lookup.call(info.ppid) }
-        host.nil? || File.basename(host.comm) == NestedSession::WORKER_HOST
+        host.nil? || NestedSession.claude?(host.comm)
       end
 
       # A session of its own that notes the inherited id in its insert, as
