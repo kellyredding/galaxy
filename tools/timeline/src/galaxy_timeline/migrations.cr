@@ -10,8 +10,8 @@ module GalaxyTimeline
     # Each migration receives the connection holding the write lock, and
     # tolerates finding its change already made.
     #
-    # Database.create_schema, the latest schema, runs after them on every open
-    # and makes a new database whole. Migrations upgrade an older one's tables.
+    # Database.create_schema, the latest schema, runs after them whenever the
+    # version isn't current, and makes a new database whole.
     #
     DATABASE_MIGRATIONS = {
       "0.1.1" => ->(db : DB::Connection) {
@@ -78,38 +78,51 @@ module GalaxyTimeline
     # ==========================================================================
 
     # Create or migrate the database, called from Database.open. Hooks open it
-    # several at once, so every open does this under the write lock: a second
-    # opener waits, then finds the work done and changes nothing.
+    # several at once, so the work happens under the write lock, decided again
+    # once it is held: a second opener waits, then finds the work done. A
+    # current database takes no lock, so reads never wait behind a writer.
     def self.migrate_database(db : DB::Database)
-      Database.write_transaction(db) { |cnn| migrate_under_lock(cnn) }
+      return unless migration_due?(stored_version(db))
+
+      Database.write_transaction(db) do |cnn|
+        stored = stored_version(cnn)
+        migrate_under_lock(cnn, stored) if migration_due?(stored)
+      end
     end
 
-    private def self.migrate_under_lock(db : DB::Connection)
-      current_version = GalaxyTimeline::VERSION
-      stored_version = nil
+    # No version (a new database) is due; one newer than this binary is left
+    # to the binary that wrote it.
+    private def self.migration_due?(stored : String?) : Bool
+      return true if stored.nil?
 
+      if version_greater_than?(stored, GalaxyTimeline::VERSION)
+        STDERR.puts "[galaxy-timeline] Warning: Database schema version (#{stored}) is newer than CLI version (#{GalaxyTimeline::VERSION})"
+        return false
+      end
+
+      stored != GalaxyTimeline::VERSION
+    end
+
+    private def self.migrate_under_lock(db : DB::Connection, stored : String?)
       if table?(db, "events")
-        ensure_schema_info_table(db)
-
         # Tables without a version are from before versioning began at 0.0.1.
-        stored_version = get_database_version(db) || "0.0.1"
-
-        # Check for downgrade
-        if version_greater_than?(stored_version, current_version)
-          STDERR.puts "[galaxy-timeline] Warning: Database schema version (#{stored_version}) is newer than CLI version (#{current_version})"
-          return
-        end
-
-        migrations_between(DATABASE_MIGRATIONS, stored_version, current_version).each do |version|
+        migrations_between(DATABASE_MIGRATIONS, stored || "0.0.1", GalaxyTimeline::VERSION).each do |version|
           DATABASE_MIGRATIONS[version].call(db)
         end
       end
 
       Database.create_schema(db)
-      set_database_version(db, current_version) unless stored_version == current_version
+      set_database_version(db, GalaxyTimeline::VERSION)
     end
 
-    private def self.table?(db : DB::Connection, name : String) : Bool
+    # The stored version, or nil for a database with none yet.
+    def self.stored_version(db : DB::Database | DB::Connection) : String?
+      return nil unless table?(db, "schema_info")
+
+      get_database_version(db)
+    end
+
+    private def self.table?(db : DB::Database | DB::Connection, name : String) : Bool
       db.scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
         name,
@@ -122,16 +135,6 @@ module GalaxyTimeline
         table,
         column,
       ).as(Int64) > 0
-    end
-
-    # Ensure schema_info table exists
-    private def self.ensure_schema_info_table(db : DB::Connection)
-      db.exec(<<-SQL)
-        CREATE TABLE IF NOT EXISTS schema_info (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL
-        )
-      SQL
     end
 
     # Get the current database schema version

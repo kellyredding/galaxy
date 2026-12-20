@@ -186,6 +186,49 @@ describe GalaxyTimeline::Database do
       end
     end
 
+    context "when another connection is writing to a current database" do
+      it "reads its events without waiting for the write" do
+        GalaxyTimeline::Database.record_event(
+          1_i64,
+          event_type: "session:started",
+          source: "galaxy-ledger/hooks/on_startup",
+        )
+
+        DB.connect(GalaxyTimeline::Database.connection_uri) do |writer|
+          writer.exec("BEGIN IMMEDIATE")
+          begin
+            started = Time.monotonic
+            events = GalaxyTimeline::Database.list_events(1_i64)
+            elapsed = Time.monotonic - started
+
+            events.map(&.event_type).should eq(["session:started"])
+            elapsed.should be < 1.second
+          ensure
+            writer.exec("ROLLBACK")
+          end
+        end
+      end
+    end
+
+    context "when a newer binary stamped the database" do
+      it "leaves its version alone" do
+        dir = SPEC_DATA_DIR / "open-newer-version"
+        Dir.mkdir_p(dir)
+        begin
+          DB.open("sqlite3://#{dir / "timeline.db"}") do |db|
+            db.exec("CREATE TABLE schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            GalaxyTimeline::Migrations.set_database_version(db, "99.0.0")
+
+            GalaxyTimeline::Migrations.migrate_database(db)
+
+            GalaxyTimeline::Migrations.get_database_version(db).should eq("99.0.0")
+          end
+        ensure
+          FileUtils.rm_rf(dir.to_s)
+        end
+      end
+    end
+
     # Openers racing on the old open path could stamp a half-made current
     # schema 0.0.1, and every later open failed replaying 0.1.1's ALTER.
     context "when an older version already has a migration's change" do

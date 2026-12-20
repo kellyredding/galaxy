@@ -27,8 +27,9 @@ module GalaxyTimeline
     # How long an opener waits for another's lock.
     BUSY_TIMEOUT = 5.seconds
 
-    # Open a database connection: the busy timeout, then WAL, then the schema
-    # created or upgraded under the write lock (Migrations.migrate_database).
+    # Open a database connection: the busy timeout, then WAL, then, unless the
+    # version is current, the schema created or upgraded under the write lock
+    # (Migrations.migrate_database).
     def self.open(&)
       Dir.mkdir_p(database_path.parent)
       DB.open(connection_uri) do |db|

@@ -15,10 +15,11 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 # Development
-test:
+# Integration and race specs run build/galaxy-timeline, so build it first.
+test: dev
 	../spec-split $(SPEC_SPLIT_N)
 
-test-serial:
+test-serial: dev
 	crystal spec
 
 lint:
