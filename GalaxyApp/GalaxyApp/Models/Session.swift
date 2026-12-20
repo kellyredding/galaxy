@@ -2000,50 +2000,34 @@ class Session: Identifiable, ObservableObject {
         autoClearArmed = true
 
         // Build args and determine executable.
-        var args: [String] = []
+        var args = ClaudeConversation.launchArguments(
+            sessionId: claudeSessionId, persona: personaName, resume: resume, vibe: isVibe)
         let execName: String
 
         if let persona = personaName {
             // Persona session: launch via claude-persona
             execName = "claude-persona"
-            args.append(persona)
 
             if resume {
-                args.append("--resume")
-                args.append(claudeSessionId)
                 GalaxyLog.session(
                     "Resuming persona '\(persona)' session \(claudeSessionId)"
                     + " in \(workingDirectory)"
                 )
             } else {
-                args.append("--session-id")
-                args.append(claudeSessionId)
                 GalaxyLog.session(
                     "Starting persona '\(persona)' session with ID \(claudeSessionId)"
                 )
-            }
-
-            if isVibe {
-                args.append("--vibe")
             }
         } else {
             // Vanilla Claude session
             execName = "claude"
 
             if resume {
-                args.append("--resume")
-                args.append(claudeSessionId)
                 GalaxyLog.session(
                     "Resuming Claude session \(claudeSessionId) in \(workingDirectory)"
                 )
             } else {
-                args.append("--session-id")
-                args.append(claudeSessionId)
                 GalaxyLog.session("Starting new Claude session with ID \(claudeSessionId)")
-            }
-
-            if isVibe {
-                args.append("--dangerously-skip-permissions")
             }
         }
 

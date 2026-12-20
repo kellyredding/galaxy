@@ -3191,7 +3191,7 @@ module GalaxyLedger
       # Build JSONL paths for every session identifier (the rename
       # custom-title entry may live under an earlier UUID).
       identifiers = Database.session_identifiers(ledger_session_id)
-      encoded_dir = project_dir.gsub(/[\/.]/, "-")
+      encoded_dir = project_dir.gsub(/[^a-zA-Z0-9]/, "-")
       claude_projects_dir = CLAUDE_CONFIG_DIR / "projects" / encoded_dir
 
       jsonl_paths = identifiers.map { |id| claude_projects_dir / "#{id}.jsonl" }

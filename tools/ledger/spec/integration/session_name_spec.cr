@@ -104,6 +104,26 @@ describe "CLI Integration - session-name" do
       result[:output].strip.should eq("second-name")
     end
 
+    it "finds the transcript of a folder with other punctuation in its name" do
+      identifier = "aaaaaaaa-bbbb-cccc-dddd-444444444444"
+      GalaxyLedger::Database.create_session(
+        identifier,
+        claude_pid: 70006_i64,
+        project_dir: "/tmp/my_test project",
+      )
+      jsonl_dir = SPEC_CLAUDE_CONFIG_DIR / "projects" / "-tmp-my-test-project"
+      Dir.mkdir_p(jsonl_dir)
+      File.write(
+        jsonl_dir / "#{identifier}.jsonl",
+        %({"type":"custom-title","customTitle":"found-it","sessionId":"#{identifier}"}\n),
+      )
+      flush_wal
+
+      result = run_binary(["session-name", "--pid", "70006"])
+      result[:status].should eq(0)
+      result[:output].strip.should eq("found-it")
+    end
+
     it "outputs (unnamed) when session has no custom title" do
       create_session_name_test_data(
         pid: 70003_i64,

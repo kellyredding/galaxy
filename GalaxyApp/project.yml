@@ -183,6 +183,8 @@ targets:
       - GalaxyApp/Models/Driven/HeldInputPause.swift
       - GalaxyApp/Models/Driven/WatchLine.swift
       - GalaxyApp/Models/Driven/ClaudeTrust.swift
+      # Where a resume looks for its conversation, and what it launches with.
+      - GalaxyApp/Models/ClaudeConversation.swift
       - GalaxyApp/Models/Driven/DrivenExit.swift
       - GalaxyApp/Models/Driven/DrivenRename.swift
       - GalaxyApp/Models/RenameMarker.swift

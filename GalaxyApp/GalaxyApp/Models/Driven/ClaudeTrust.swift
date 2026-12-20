@@ -192,7 +192,7 @@ enum ClaudeTrust {
         return spellings.filter { seen.insert($0).inserted }
     }
 
-    private static func realPath(_ path: String) -> String? {
+    static func realPath(_ path: String) -> String? {
         guard let real = realpath(path, nil) else { return nil }
         defer { free(real) }
         return String(cString: real)

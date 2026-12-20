@@ -1042,7 +1042,9 @@ class SessionManager: ObservableObject {
     @MainActor
     private func conversationHolders(for session: Session) async -> [ClaudeSessionHolder] {
         let sessionId = session.claudeSessionId
-        let directory = transcriptDirectory(for: session.workingDirectory)
+        let directory = ClaudeConversation.transcript(
+            sessionId: sessionId, workingDirectory: session.workingDirectory
+        ).deletingLastPathComponent()
         let chain = await Task.detached {
             ClaudeConversationChain.resolve(sessionId: sessionId, in: directory)
         }.value
@@ -1493,12 +1495,10 @@ class SessionManager: ObservableObject {
 
     /// Build the path to a session's Claude Code transcript file.
     private func transcriptPath(for session: Session) -> String {
-        let escapedPath = session.workingDirectory
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ".", with: "-")
-        let home = NSHomeDirectory()
-        return "\(home)/.claude/projects/\(escapedPath)"
-            + "/\(session.claudeSessionId).jsonl"
+        ClaudeConversation.transcript(
+            sessionId: session.claudeSessionId,
+            workingDirectory: session.workingDirectory
+        ).path
     }
 
     /// Collapse whitespace and truncate text for a notification
@@ -1525,28 +1525,16 @@ class SessionManager: ObservableObject {
         return truncated + "…"
     }
 
-    /// Claude stores session data in ~/.claude/projects/<escaped-path>/<session-id>.jsonl
-    /// Path escaping: /Users/foo.bar/baz becomes -Users-foo-bar-baz (slashes AND dots become dashes)
-    private func transcriptDirectory(for workingDirectory: String) -> URL {
-        let escapedPath = workingDirectory
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ".", with: "-")
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/projects")
-            .appendingPathComponent(escapedPath)
-    }
-
     /// Check if Claude has a session saved on disk for the given session ID and working directory
     private func claudeSessionExists(sessionId: String, workingDirectory: String) -> Bool {
-        let claudeDir = transcriptDirectory(for: workingDirectory)
-
         // Check for the actual session data file (not just the index)
-        let sessionFile = claudeDir.appendingPathComponent("\(sessionId).jsonl")
+        let sessionFile = ClaudeConversation.transcript(
+            sessionId: sessionId, workingDirectory: workingDirectory)
         let exists = FileManager.default.fileExists(atPath: sessionFile.path)
 
         GalaxyLog.session(
             "Session file \(sessionId).jsonl \(exists ? "found" : "not found")"
-            + " at \(claudeDir.path)"
+            + " at \(sessionFile.deletingLastPathComponent().path)"
         )
         return exists
     }

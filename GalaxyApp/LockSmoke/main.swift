@@ -1400,6 +1400,135 @@ check("a start folder's own entry trusts it, project files and all") {
         && fixture.decideStart(fixture.home, trusting: own) == .trusted
 }
 
+// MARK: - Resuming a conversation
+
+/// A scratch home holding one conversation, filed under `named`, and the
+/// folders a session might be started in.
+struct ConversationFixture {
+    let home = "/tmp/lock-smoke-conversation-\(UUID().uuidString)"
+    let sessionId = UUID().uuidString.lowercased()
+    let real: String
+
+    init() throws {
+        let fm = FileManager.default
+        for folder in ["work/plain.dir", "work/under_score dir/child"] {
+            try fm.createDirectory(atPath: "\(home)/\(folder)", withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(
+            atPath: "\(home)/link", withDestinationPath: "\(home)/work/plain.dir")
+        try fm.createSymbolicLink(atPath: "\(home)/linked-parent", withDestinationPath: "\(home)/work")
+        guard let real = realPathOf(URL(fileURLWithPath: home)), real.hasPrefix("/private/") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        self.real = real
+    }
+
+    /// The folder Claude Code files under, spelled out rather than computed.
+    func filed(_ suffix: String) -> String {
+        "\(home)/.claude/projects/" + real.replacingOccurrences(of: "/", with: "-") + suffix
+    }
+
+    func file(under folder: String) throws {
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try Data("{}\n".utf8).write(to: URL(fileURLWithPath: "\(folder)/\(sessionId).jsonl"))
+    }
+
+    func lookup(_ directory: String) -> String {
+        ClaudeConversation.transcript(
+            sessionId: sessionId, workingDirectory: directory, home: home).path
+    }
+
+    /// What a resume from `directory` launches, as SessionManager decides it.
+    func resumeArguments(from directory: String) -> [String] {
+        ClaudeConversation.launchArguments(
+            sessionId: sessionId, persona: nil,
+            resume: FileManager.default.fileExists(atPath: lookup(directory)), vibe: false)
+    }
+
+    func remove() { try? FileManager.default.removeItem(atPath: home) }
+}
+
+check("a session whose folder is a symlink finds its conversation and resumes") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    try fixture.file(under: fixture.filed("-work-plain-dir"))
+    return ["\(fixture.real)/link", "\(fixture.real)/linked-parent/plain.dir", "\(fixture.home)/link"]
+        .allSatisfy { fixture.resumeArguments(from: $0) == ["--resume", fixture.sessionId] }
+}
+
+check("an ordinary folder finds its conversation where it always did") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let folder = fixture.filed("-work-plain-dir")
+    try fixture.file(under: folder)
+    let plain = "\(fixture.real)/work/plain.dir"
+    return fixture.lookup(plain) == "\(folder)/\(fixture.sessionId).jsonl"
+        && fixture.resumeArguments(from: plain) == ["--resume", fixture.sessionId]
+        && fixture.resumeArguments(from: plain + "/") == ["--resume", fixture.sessionId]
+}
+
+check("every character but a letter or digit is a dash in the folder's name") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    try fixture.file(under: fixture.filed("-work-under-score-dir-child"))
+    return fixture.resumeArguments(from: "\(fixture.real)/work/under_score dir/child")
+        == ["--resume", fixture.sessionId]
+}
+
+check("a session with no conversation on disk starts under its own id") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    return ["work/plain.dir", "link"].allSatisfy {
+        fixture.resumeArguments(from: "\(fixture.real)/\($0)") == ["--session-id", fixture.sessionId]
+    }
+}
+
+check("a folder replaced by a symlink still finds its older conversation") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    try fixture.file(under: fixture.filed("-link"))
+    return fixture.resumeArguments(from: "\(fixture.real)/link") == ["--resume", fixture.sessionId]
+}
+
+check("a link between the two project folders changes nothing, in place or removed") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let folder = fixture.filed("-work-plain-dir")
+    try fixture.file(under: folder)
+    let projectLink = fixture.filed("-link")
+    let resumes = {
+        fixture.lookup("\(fixture.real)/link") == "\(folder)/\(fixture.sessionId).jsonl"
+            && fixture.resumeArguments(from: "\(fixture.real)/link") == ["--resume", fixture.sessionId]
+    }
+    try FileManager.default.createSymbolicLink(
+        atPath: projectLink, withDestinationPath: folder)
+    let linked = FileManager.default.fileExists(atPath: "\(projectLink)/\(fixture.sessionId).jsonl")
+        && resumes()
+    try FileManager.default.removeItem(atPath: projectLink)
+    return linked && resumes()
+}
+
+check("a folder that is gone is looked for as it was given") {
+    ClaudeConversation.transcript(
+        sessionId: "abc", workingDirectory: "/nonexistent/my.app", home: "/h"
+    ).path == "/h/.claude/projects/-nonexistent-my-app/abc.jsonl"
+}
+
+check("every launch shape carries exactly its own arguments") {
+    func launch(_ persona: String?, resume: Bool, vibe: Bool) -> [String] {
+        ClaudeConversation.launchArguments(sessionId: "abc", persona: persona, resume: resume, vibe: vibe)
+    }
+    return launch(nil, resume: true, vibe: false) == ["--resume", "abc"]
+        && launch(nil, resume: false, vibe: false) == ["--session-id", "abc"]
+        && launch(nil, resume: true, vibe: true) == ["--resume", "abc", "--dangerously-skip-permissions"]
+        && launch(nil, resume: false, vibe: true)
+            == ["--session-id", "abc", "--dangerously-skip-permissions"]
+        && launch("p", resume: true, vibe: false) == ["p", "--resume", "abc"]
+        && launch("p", resume: false, vibe: false) == ["p", "--session-id", "abc"]
+        && launch("p", resume: true, vibe: true) == ["p", "--resume", "abc", "--vibe"]
+        && launch("p", resume: false, vibe: true) == ["p", "--session-id", "abc", "--vibe"]
+}
+
 // MARK: - Opening turn
 
 check("a persona's JSON says whether a fresh launch opens with a turn") {
