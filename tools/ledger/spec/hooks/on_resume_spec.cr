@@ -350,6 +350,45 @@ describe "OnResume resolves to original session via env var" do
     GalaxyLedger::Database.get_session_by_id(root).not_nil!
       .current_session_identifier.should eq(root_id)
   end
+
+  it "resolves nothing when the lookup of the resume's own id fails beside a claude filed apart" do
+    root_id = "resume-idfail-root-#{Random.rand(10000)}"
+    root = GalaxyLedger::Database.create_session(root_id, claude_pid: 99994_i64)
+    nested_id = "resume-idfail-nested-#{Random.rand(10000)}"
+    GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => root_id}.to_json)
+    unreadable_identifier(nested_id)
+
+    result = run_binary(
+      ["on-resume"],
+      stdin: {"session_id" => nested_id}.to_json,
+      extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+    )
+    result[:status].should eq(0)
+
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should be_nil
+    GalaxyLedger::Database.session_pids(root).should eq([99994_i64])
+    GalaxyLedger::Database.get_session_by_id(root).not_nil!
+      .current_session_identifier.should eq(root_id)
+  end
+
+  it "still resumes into the env var's session when the lookup of its id fails and nothing was filed apart" do
+    env_id = "resume-idfail-alone-env-#{Random.rand(10000)}"
+    ledger_id = GalaxyLedger::Database.create_session(env_id)
+    GalaxyLedger::Database.upsert_session_file(ledger_id, "/original/idfail.cr", :read)
+    new_hook_id = "resume-idfail-alone-new-#{Random.rand(10000)}"
+    GalaxyLedger::Database.register_session_identifier(ledger_id, new_hook_id)
+    unreadable_identifier(new_hook_id)
+
+    result = run_binary(
+      ["on-resume"],
+      stdin: {"session_id" => new_hook_id}.to_json,
+      extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
+    )
+    result[:status].should eq(0)
+
+    JSON.parse(result[:output])["systemMessage"].as_s.should contain("1 session file")
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(ledger_id)
+  end
 end
 
 describe "OnResume with stale PID collision" do

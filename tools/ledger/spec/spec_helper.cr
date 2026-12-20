@@ -258,6 +258,59 @@ def flush_wal_for(session_id : String, retries = 5)
   end
 end
 
+# Leave an identifier's or pid's mapping naming a session that can't be read,
+# so its lookup fails as one would on a database error.
+def unreadable_identifier(session_identifier : String)
+  DB.open("sqlite3://#{SPEC_DATABASE_PATH}") do |db|
+    db.exec("UPDATE ledger_session_identifiers SET ledger_session_id = 'unreadable' WHERE session_identifier = ?", session_identifier)
+  end
+end
+
+def unreadable_pid(claude_pid : Int64)
+  DB.open("sqlite3://#{SPEC_DATABASE_PATH}") do |db|
+    db.exec("UPDATE ledger_session_pids SET ledger_session_id = 'unreadable' WHERE claude_pid = ?", claude_pid)
+  end
+end
+
+# A parent transcript, optionally ending in its hand-off to the fork, and the
+# fork's transcript beside it, opening with a record copied from the parent.
+def with_fork_transcripts(
+  parent_sid : String,
+  launch_id : String,
+  fork_sid : String,
+  handed_off : Bool,
+  copied_records : Bool = true,
+  &
+)
+  dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-fork-#{Random.rand(100000)}"
+  Dir.mkdir_p(dir)
+  File.open(dir / "#{parent_sid}.jsonl", "w") do |f|
+    f.puts(%|{"type":"assistant","sessionId":"#{parent_sid}","session_id":"#{launch_id}"}|)
+    if handed_off
+      f.puts(%|{"type":"continued-in","sessionId":"#{parent_sid}","continuedInSessionId":"#{fork_sid}"}|)
+    end
+  end
+  fork_path = dir / "#{fork_sid}.jsonl"
+  File.open(fork_path, "w") do |f|
+    if copied_records
+      f.puts(%|{"type":"attachment","sessionId":"#{fork_sid}","session_id":"#{launch_id}"}|)
+    end
+    f.puts(%|{"type":"user","sessionId":"#{fork_sid}","session_id":"#{fork_sid}"}|)
+  end
+
+  begin
+    yield fork_path.to_s
+  ensure
+    FileUtils.rm_rf(dir.to_s)
+  end
+end
+
+# The transcript path claude --resume --fork-session gives its fork's
+# SessionStart hook, which names a file not yet written.
+def resumed_fork_transcript(fork_sid : String) : String
+  (Path.new(Dir.tempdir) / "galaxy-ledger-spec-unwritten-#{Random.rand(100000)}" / "#{fork_sid}.jsonl").to_s
+end
+
 # A session's usage row for today on the 'oneshot' partition, the kind
 # earlier ledgers wrote and the spend queries still read.
 def seed_oneshot_usage(

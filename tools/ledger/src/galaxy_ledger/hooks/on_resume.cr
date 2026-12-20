@@ -157,8 +157,13 @@ module GalaxyLedger
         if env_id = env_session_id
           unless env_id.empty?
             lid = Database.resolve_session_identifier(env_id)
-            if lid && (sid = stdin_session_id) && !sid.empty?
-              own = Database.resolve_session_identifier(sid)
+            if lid && (sid = stdin_session_id) && !sid.empty? && sid != env_id
+              own = begin
+                Database.lookup_session_identifier(sid)
+              rescue
+                # Unread, the id can't say whether the resume is a nested claude's.
+                return Resolver.nothing_filed_apart?(env_id) ? lid : nil
+              end
               if own && own != lid
                 apart = Resolver.filed_apart?(own, env_id)
                 return nil if apart.nil?

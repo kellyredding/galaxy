@@ -214,35 +214,42 @@ module GalaxyLedger
 
     # Resolve a Claude session identifier to a ledger_session_id via mapping table.
     def self.resolve_session_identifier(session_identifier : String) : Int64?
-      return nil if session_identifier.empty?
-
-      begin
-        open do |db|
-          db.query_one?(
-            "SELECT ledger_session_id FROM ledger_session_identifiers WHERE session_identifier = ?",
-            session_identifier,
-            as: Int64,
-          )
-        end
-      rescue
-        nil
-      end
+      lookup_session_identifier(session_identifier)
+    rescue
+      nil
     end
 
     # Resolve a Claude Code PID to a ledger_session_id via mapping table.
     def self.resolve_claude_pid(claude_pid : Int64) : Int64?
+      lookup_claude_pid(claude_pid)
+    rescue
+      nil
+    end
+
+    # As resolve_session_identifier, but raises on a read error, for a caller
+    # that must tell an id registered to no session from one it couldn't read.
+    def self.lookup_session_identifier(session_identifier : String) : Int64?
+      return nil if session_identifier.empty?
+
+      open do |db|
+        db.query_one?(
+          "SELECT ledger_session_id FROM ledger_session_identifiers WHERE session_identifier = ?",
+          session_identifier,
+          as: Int64,
+        )
+      end
+    end
+
+    # As resolve_claude_pid, but raises on a read error.
+    def self.lookup_claude_pid(claude_pid : Int64) : Int64?
       return nil if claude_pid <= 0
 
-      begin
-        open do |db|
-          db.query_one?(
-            "SELECT ledger_session_id FROM ledger_session_pids WHERE claude_pid = ?",
-            claude_pid,
-            as: Int64,
-          )
-        end
-      rescue
-        nil
+      open do |db|
+        db.query_one?(
+          "SELECT ledger_session_id FROM ledger_session_pids WHERE claude_pid = ?",
+          claude_pid,
+          as: Int64,
+        )
       end
     end
 
@@ -1167,6 +1174,18 @@ module GalaxyLedger
           "$.#{key}", ledger_session_id,
           as: String?,
         )
+      end
+    end
+
+    # Whether any session's context holds value under key. Raises on a read
+    # error.
+    def self.session_context_holds?(key : String, value : String) : Bool
+      open do |db|
+        !db.query_one?(
+          "SELECT 1 FROM ledger_sessions WHERE json_extract(context, ?) = ? LIMIT 1",
+          "$.#{key}", value,
+          as: Int64,
+        ).nil?
       end
     end
 

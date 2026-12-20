@@ -11,7 +11,9 @@ module GalaxyLedger
     # One exception to the order: a claude that OnStartup filed apart because
     # it inherited the env var resolves by its PID, and the env var is never
     # registered against its session. When that note can't be read while the
-    # env var names another session, nothing resolves.
+    # env var names another session, nothing resolves; nor when the PID can't
+    # be read, a claude was filed apart from the env var's session, and the
+    # hook's own id can't say which of the two fired it.
     #
     # After resolving (or creating), registers mappings for all available
     # inputs so future lookups from any tier succeed.
@@ -47,7 +49,15 @@ module GalaxyLedger
 
         # 2. PID (Process.ppid), which outranks the env var only for a claude
         # filed apart from the session that env var names.
-        pid_session_id = Database.resolve_claude_pid(claude_pid)
+        pid_session_id = begin
+          Database.lookup_claude_pid(claude_pid)
+        rescue
+          if (lid = ledger_session_id) && (env_id = env_session_id)
+            ledger_session_id = without_pid(lid, env_id, stdin_session_id)
+            return nil unless ledger_session_id
+          end
+          nil
+        end
         apart = false
         if pid_session_id && pid_session_id != ledger_session_id
           apart = filed_apart?(pid_session_id, env_session_id)
@@ -102,6 +112,37 @@ module GalaxyLedger
       def self.filed_apart?(ledger_session_id : Int64, env_session_id : String?) : Bool?
         return false if env_session_id.nil? || env_session_id.empty?
         Database.session_context_value(ledger_session_id, INHERITED_KEY) == env_session_id
+      rescue
+        nil
+      end
+
+      # Whether no session was filed apart from the one the env var names, so
+      # the env var can mean only that one. False when that can't be read.
+      def self.nothing_filed_apart?(env_session_id : String) : Bool
+        !Database.session_context_holds?(INHERITED_KEY, env_session_id)
+      rescue
+        false
+      end
+
+      # The session of a hook whose PID couldn't be read: the env var's, unless
+      # a claude was filed apart from it, when only the hook's own id can say
+      # which of them fired it. Nil when that can't either.
+      private def self.without_pid(
+        env_ledger_session_id : Int64,
+        env_session_id : String,
+        stdin_session_id : String?,
+      ) : Int64?
+        if (sid = stdin_session_id) && !sid.empty?
+          return env_ledger_session_id if sid == env_session_id
+          own = Database.lookup_session_identifier(sid)
+          return env_ledger_session_id if own == env_ledger_session_id
+          if own
+            apart = filed_apart?(own, env_session_id)
+            return nil if apart.nil?
+            return own if apart
+          end
+        end
+        nothing_filed_apart?(env_session_id) ? env_ledger_session_id : nil
       rescue
         nil
       end

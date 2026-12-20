@@ -5,6 +5,7 @@ require "../spec_helper"
 private def run_hooks_as_one_claude(
   env_id : String,
   hooks : Array(Tuple(String, Hash(String, String))),
+  extra_env : Hash(String, String) = {} of String => String,
 ) : Int64
   dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-hooks-#{Random.rand(100000)}"
   Dir.mkdir_p(dir)
@@ -18,7 +19,7 @@ private def run_hooks_as_one_claude(
   process = Process.new(
     "/bin/bash",
     args: ["-c", commands.join("; ") + "; true"],
-    env: binary_env.merge({"CLAUDE_CLI_SESSION_ID" => env_id}),
+    env: binary_env.merge({"CLAUDE_CLI_SESSION_ID" => env_id}).merge(extra_env),
     output: Process::Redirect::Close,
     error: Process::Redirect::Close,
   )
@@ -36,6 +37,46 @@ private def recorded_sessions(log : Path) : Array(Tuple(Int64, String))
     id = line.match(/--ledger-session-id (\d+)/).try(&.[1].to_i64)
     type = line.match(/--event-type (\S+)/).try(&.[1])
     {id, type} if id && type
+  end
+end
+
+# The detail each recorded event of a session and type was given on stdin.
+private def recorded_details(log : Path, ledger_session_id : Int64, type : String) : Array(String)
+  lines = File.read(log).lines
+  lines.each_index.compact_map do |i|
+    line = lines[i]
+    next unless line.starts_with?("record ") &&
+                line.includes?("--ledger-session-id #{ledger_session_id} ") &&
+                line.includes?("--event-type #{type} ")
+    lines[i + 1]?
+  end.to_a
+end
+
+# Swap the no-op agents binary for one that logs each call's arguments, and
+# yield the log path; restored afterwards, as with_recorded_timeline does.
+private def with_recorded_agents(&)
+  log = Path.new(Dir.tempdir) / "galaxy-ledger-agents-#{Random.rand(100000)}.log"
+  File.write(log, "")
+  File.write(SPEC_AGENTS_NOOP, "#!/bin/sh\ncat > /dev/null\necho \"$*\" >> #{Process.quote(log.to_s)}\n")
+  File.chmod(SPEC_AGENTS_NOOP, 0o755)
+
+  begin
+    yield log
+  ensure
+    File.write(SPEC_AGENTS_NOOP, "#!/bin/sh\nexit 0\n")
+    File.chmod(SPEC_AGENTS_NOOP, 0o755)
+    File.delete(log) if File.exists?(log)
+  end
+end
+
+# The agents calls logged once one starts with each expected prefix, or after
+# ten seconds: hooks start the agents binary without waiting for it.
+private def wait_for_agents(log : Path, expected : Array(String)) : Array(String)
+  deadline = Time.monotonic + 10.seconds
+  loop do
+    calls = File.read(log).lines
+    return calls if expected.all? { |prefix| calls.any?(&.starts_with?(prefix)) } || Time.monotonic > deadline
+    sleep 50.milliseconds
   end
 end
 
@@ -731,6 +772,219 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       GalaxyLedger::Database.session_identifiers(nested).should eq([nested_id])
       GalaxyLedger::Database.get_session_by_id(nested).not_nil!
         .current_session_identifier.should eq(nested_id)
+    end
+
+    it "still gives the root its subagents, message display, turn text and a galaxy CLI lookup, beside a nested claude" do
+      root_id = "env-inherit-root-extras-#{rand(100000)}"
+      nested_id = "env-inherit-root-extras-nested-#{rand(100000)}"
+
+      with_recorded_timeline do |log|
+        with_recorded_agents do |agents_log|
+          run_binary(
+            ["on-startup"],
+            stdin: {"session_id" => root_id, "source" => "startup"}.to_json,
+            extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+          )
+          root = GalaxyLedger::Database.resolve_session_identifier(root_id).not_nil!
+
+          run_hooks_as_one_claude(root_id, [
+            {"on-startup", {"session_id" => nested_id, "source" => "startup"}},
+            {"on-user-prompt-submit", {"session_id" => nested_id, "prompt" => "the nested claude's turn"}},
+            {"on-subagent-start", {"session_id" => nested_id, "agent_id" => "nested-agent", "agent_type" => "general-purpose"}},
+          ])
+          nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+          nested.should_not eq(root)
+
+          root_env = {"CLAUDE_CLI_SESSION_ID" => root_id}
+          # The agent speaks with no turn open, so the message's display opens one.
+          run_binary(["on-message-display"], stdin: {"session_id" => root_id}.to_json, extra_env: root_env)
+          GalaxyLedger::Hooks::TurnState.exists?(root_id).should be_true
+          run_binary(["on-stop"], stdin: {"session_id" => root_id, "last_assistant_message" => "the root's shown reply"}.to_json, extra_env: root_env)
+
+          run_binary(["on-user-prompt-submit"], stdin: {"session_id" => root_id, "prompt" => "the root's own prompt"}.to_json, extra_env: root_env)
+          agent = {"session_id" => root_id, "agent_id" => "root-agent", "agent_type" => "general-purpose"}
+          run_binary(["on-subagent-start"], stdin: agent.to_json, extra_env: root_env)
+          run_binary(["on-subagent-stop"], stdin: agent.merge({"last_assistant_message" => "the agent's report"}).to_json, extra_env: root_env)
+          run_binary(["on-stop"], stdin: {"session_id" => root_id, "last_assistant_message" => "the root's answer"}.to_json, extra_env: root_env)
+
+          # What `galaxy session whoami` asks, from a Bash tool under the root's claude.
+          run_binary(["resolve-session", "--pid", Process.pid.to_s])[:output].strip.should eq(root.to_s)
+          run_binary(["resolve-session", "--session", root_id])[:output].strip.should eq(root.to_s)
+
+          wait_for_recorded(log, nested, ["session:started", "turn:initiated"])
+          events = wait_for_recorded(log, root, [
+            "session:started", "turn:initiated", "turn:initiated", "turn:completed", "turn:completed",
+          ])
+          root_types = events.select { |(id, _)| id == root }.map(&.[1])
+          root_types.count("turn:initiated").should eq(2)
+          root_types.count("turn:completed").should eq(2)
+          root_types.should_not contain("turn:abandoned")
+          File.read(log).should contain("--ledger-session-id #{root} --event-type turn:initiated --source galaxy-ledger/message-display")
+          texts = recorded_details(log, root, "turn:completed")
+          texts.any?(&.includes?("the root's shown reply")).should be_true
+          texts.any? { |text| text.includes?("the root's own prompt") && text.includes?("the root's answer") }.should be_true
+
+          calls = wait_for_agents(agents_log, [
+            "start --ledger-session-id #{root} --agent-id root-agent",
+            "stop --ledger-session-id #{root} --agent-id root-agent",
+            "start --ledger-session-id #{nested} --agent-id nested-agent",
+          ])
+          calls.select(&.includes?("root-agent")).all?(&.includes?("--ledger-session-id #{root} ")).should be_true
+          calls.select(&.includes?("nested-agent")).all?(&.includes?("--ledger-session-id #{nested} ")).should be_true
+        end
+      end
+
+      root = GalaxyLedger::Database.resolve_session_identifier(root_id).not_nil!
+      GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+      GalaxyLedger::Database.session_pids(root).should eq([Process.pid.to_i64])
+    ensure
+      GalaxyLedger::Hooks::TurnState.delete(root_id) if root_id
+    end
+
+    it "still adopts the root's own background fork, and keeps its parallel one with the root, beside a nested claude" do
+      root_id = "env-inherit-root-forks-#{rand(100000)}"
+      nested_id = "env-inherit-root-forks-nested-#{rand(100000)}"
+      parallel_id = "env-inherit-root-forks-parallel-#{rand(100000)}"
+      handoff_id = "env-inherit-root-forks-handoff-#{rand(100000)}"
+      no_wait = {"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"}
+
+      with_recorded_timeline do |log|
+        run_binary(
+          ["on-startup"],
+          stdin: {"session_id" => root_id, "source" => "startup"}.to_json,
+          extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+        )
+        root = GalaxyLedger::Database.resolve_session_identifier(root_id).not_nil!
+        run_hooks_as_one_claude(root_id, [{"on-startup", {"session_id" => nested_id, "source" => "startup"}}])
+        nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+        root_env = {"CLAUDE_CLI_SESSION_ID" => root_id}
+
+        # A worker that runs beside the root, which keeps its turns.
+        with_fork_transcripts(root_id, root_id, parallel_id, handed_off: false) do |path|
+          worker_pid = run_hooks_as_one_claude(root_id, [
+            {"on-fork", {"session_id" => parallel_id, "source" => "fork", "transcript_path" => path}},
+            {"on-user-prompt-submit", {"session_id" => parallel_id, "prompt" => "the parallel worker's turn"}},
+            {"on-stop", {"session_id" => parallel_id}},
+          ], no_wait)
+          GalaxyLedger::Database.resolve_claude_pid(worker_pid).should eq(root)
+          GalaxyLedger::Database.resolve_session_identifier(parallel_id).should eq(root)
+        end
+        GalaxyLedger::Database.get_session_by_id(root).not_nil!
+          .current_session_identifier.should eq(root_id)
+        run_binary(["on-user-prompt-submit"], stdin: {"session_id" => root_id, "prompt" => "the root's turn beside it"}.to_json, extra_env: root_env)
+        run_binary(["on-stop"], stdin: {"session_id" => root_id}.to_json, extra_env: root_env)
+
+        # A worker the root's conversation is handed to.
+        with_fork_transcripts(root_id, root_id, handoff_id, handed_off: true) do |path|
+          handoff_pid = run_hooks_as_one_claude(root_id, [
+            {"on-fork", {"session_id" => handoff_id, "source" => "fork", "transcript_path" => path}},
+            {"on-user-prompt-submit", {"session_id" => handoff_id, "prompt" => "the handed-off turn"}},
+            {"on-stop", {"session_id" => handoff_id}},
+          ], no_wait)
+          GalaxyLedger::Database.resolve_claude_pid(handoff_pid).should eq(root)
+        end
+        GalaxyLedger::Database.get_session_by_id(root).not_nil!
+          .current_session_identifier.should eq(handoff_id)
+
+        wait_for_recorded(log, nested, ["session:started"])
+        events = wait_for_recorded(log, root, [
+          "session:started", "session:forked", "turn:initiated", "turn:initiated", "turn:completed", "turn:completed",
+        ])
+        root_types = events.select { |(id, _)| id == root }.map(&.[1])
+        root_types.should contain("session:forked")
+        root_types.count("turn:initiated").should eq(2)
+        root_types.count("turn:completed").should eq(2)
+        events.select { |(id, _)| id == nested }.map(&.[1]).should eq(["session:started"])
+      end
+
+      nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+      GalaxyLedger::Database.session_identifiers(nested).should eq([nested_id])
+    end
+
+    it "keeps a nested claude's parallel background fork with the nested claude" do
+      root_id = "env-inherit-worker-root-#{rand(100000)}"
+      nested_id = "env-inherit-worker-nested-#{rand(100000)}"
+      worker_id = "env-inherit-worker-fork-#{rand(100000)}"
+
+      with_fake_claude do |root_pid|
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: root_pid)
+        flush_wal_for(root_id)
+
+        with_recorded_timeline do |log|
+          run_hooks_as_one_claude(root_id, [{"on-startup", {"session_id" => nested_id, "source" => "startup"}}])
+          nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+          nested.should_not eq(root)
+
+          with_fork_transcripts(nested_id, nested_id, worker_id, handed_off: false) do |path|
+            worker_pid = run_hooks_as_one_claude(root_id, [
+              {"on-fork", {"session_id" => worker_id, "source" => "fork", "transcript_path" => path}},
+              {"on-user-prompt-submit", {"session_id" => worker_id, "prompt" => "the worker's turn"}},
+              {"on-subagent-start", {"session_id" => worker_id, "agent_id" => "worker-agent", "agent_type" => "general-purpose"}},
+              {"on-stop", {"session_id" => worker_id}},
+              {"on-session-end", {"session_id" => worker_id, "reason" => "other"}},
+            ], {"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"})
+
+            GalaxyLedger::Database.resolve_claude_pid(worker_pid).should eq(nested)
+            GalaxyLedger::Database.resolve_session_identifier(worker_id).should eq(nested)
+          end
+          GalaxyLedger::Database.get_session_by_id(nested).not_nil!
+            .current_session_identifier.should eq(nested_id)
+
+          events = wait_for_recorded(log, nested, ["session:started"])
+          events.select { |(id, _)| id == root }.should be_empty
+        end
+
+        GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+        GalaxyLedger::Database.session_pids(root).should eq([root_pid])
+        GalaxyLedger::Database.get_session_by_id(root).not_nil!
+          .current_session_identifier.should eq(root_id)
+      end
+    end
+
+    it "keeps a nested claude's resume under a new id, as --fork-session makes, in a session of its own" do
+      root_id = "env-inherit-forked-root-#{rand(100000)}"
+      nested_id = "env-inherit-forked-nested-#{rand(100000)}"
+      fork_id = "env-inherit-forked-fork-#{rand(100000)}"
+
+      with_fake_claude do |root_pid|
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: root_pid)
+        flush_wal_for(root_id)
+
+        with_recorded_timeline do |log|
+          run_hooks_as_one_claude(root_id, [
+            {"on-startup", {"session_id" => nested_id, "source" => "startup"}},
+            {"on-session-end", {"session_id" => nested_id, "reason" => "other"}},
+          ])
+          nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+
+          fork_pid = run_hooks_as_one_claude(root_id, [
+            {"on-fork", {"session_id" => fork_id, "source" => "fork", "transcript_path" => resumed_fork_transcript(fork_id)}},
+            {"on-message-display", {"session_id" => fork_id}},
+            {"on-stop", {"session_id" => fork_id, "last_assistant_message" => "the fork's reply"}},
+            {"on-user-prompt-submit", {"session_id" => fork_id, "prompt" => "the fork's turn"}},
+            {"on-stop", {"session_id" => fork_id}},
+            {"on-session-end", {"session_id" => fork_id, "reason" => "other"}},
+          ], {"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"})
+
+          forked = GalaxyLedger::Database.resolve_session_identifier(fork_id).not_nil!
+          [root, nested].should_not contain(forked)
+          GalaxyLedger::Database.resolve_claude_pid(fork_pid).should eq(forked)
+
+          events = wait_for_recorded(log, forked, [
+            "session:started", "turn:initiated", "turn:initiated", "turn:completed", "turn:completed", "session:ended",
+          ])
+          events.select { |(id, _)| id == root }.should be_empty
+          types = events.select { |(id, _)| id == forked }.map(&.[1])
+          ["session:started", "session:ended"].each { |type| types.should contain(type) }
+          types.count("turn:initiated").should eq(2)
+          GalaxyLedger::Database.session_identifiers(nested).should eq([nested_id])
+        end
+
+        GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+        GalaxyLedger::Database.session_pids(root).should eq([root_pid])
+        GalaxyLedger::Database.get_session_by_id(root).not_nil!
+          .current_session_identifier.should eq(root_id)
+      end
     end
   end
 end

@@ -1,38 +1,5 @@
 require "../spec_helper"
 
-# A parent transcript, optionally ending in its hand-off to the fork, and the
-# fork's transcript beside it, opening with a record copied from the parent.
-private def with_fork_transcripts(
-  parent_sid : String,
-  launch_id : String,
-  fork_sid : String,
-  handed_off : Bool,
-  copied_records : Bool = true,
-  &
-)
-  dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-fork-#{Random.rand(100000)}"
-  Dir.mkdir_p(dir)
-  File.open(dir / "#{parent_sid}.jsonl", "w") do |f|
-    f.puts(%|{"type":"assistant","sessionId":"#{parent_sid}","session_id":"#{launch_id}"}|)
-    if handed_off
-      f.puts(%|{"type":"continued-in","sessionId":"#{parent_sid}","continuedInSessionId":"#{fork_sid}"}|)
-    end
-  end
-  fork_path = dir / "#{fork_sid}.jsonl"
-  File.open(fork_path, "w") do |f|
-    if copied_records
-      f.puts(%|{"type":"attachment","sessionId":"#{fork_sid}","session_id":"#{launch_id}"}|)
-    end
-    f.puts(%|{"type":"user","sessionId":"#{fork_sid}","session_id":"#{fork_sid}"}|)
-  end
-
-  begin
-    yield fork_path.to_s
-  ensure
-    FileUtils.rm_rf(dir.to_s)
-  end
-end
-
 # A ledger session as it stands just before a fork: launched under one id,
 # currently on another.
 private def session_before_fork(launch_id : String, parent_sid : String) : Int64
@@ -53,6 +20,31 @@ private def run_on_fork(
     stdin: input.to_json,
     extra_env: {"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"}.merge(extra_env),
   )
+end
+
+# on-fork as Claude Code's daemon runs a background worker's hooks: from a
+# claude whose parent is named as the daemon's host for one session.
+private def run_on_fork_as_worker(
+  fork_sid : String,
+  transcript : String,
+  extra_env : Hash(String, String),
+)
+  dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-worker-#{Random.rand(100000)}"
+  Dir.mkdir_p(dir)
+  host, worker = dir / "claude bg-pty-host", dir / "claude bg-spare"
+  File.symlink("/bin/bash", host.to_s)
+  File.symlink("/bin/bash", worker.to_s)
+  input = dir / "input.json"
+  File.write(input, {"session_id" => fork_sid, "source" => "fork", "transcript_path" => transcript}.to_json)
+  # The trailing true keeps each shell alive as its child's parent.
+  File.write(dir / "worker.sh", "#{Process.quote(BINARY_PATH.to_s)} on-fork < #{Process.quote(input.to_s)} > /dev/null 2>&1\ntrue\n")
+  File.write(dir / "host.sh", "#{Process.quote(worker.to_s)} #{Process.quote((dir / "worker.sh").to_s)}\ntrue\n")
+
+  ENV.delete("GALAXY_LEDGER_SKIP_CLI")
+  Process.run(host.to_s, [(dir / "host.sh").to_s],
+    env: binary_env.merge({"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"}).merge(extra_env))
+ensure
+  FileUtils.rm_rf(dir.to_s) if dir
 end
 
 private def ids
@@ -222,6 +214,24 @@ describe "OnFork leaving a parent that kept running" do
       .current_session_identifier.should eq(parent_sid)
   end
 
+  it "registers a nested claude's worker with the nested claude's session, not the one its env var names" do
+    launch_id, parent_sid, fork_sid = ids
+    root_id = "#{launch_id}-root"
+    root = GalaxyLedger::Database.create_session(root_id)
+    nested = GalaxyLedger::Database.create_session(launch_id, context: {"inherited_session_id" => root_id}.to_json)
+    GalaxyLedger::Database.update_session(nested, session_identifier: parent_sid)
+
+    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: false) do |path|
+      run_on_fork(fork_sid, path, {"CLAUDE_CLI_SESSION_ID" => root_id})[:error].should contain("not adopted")
+    end
+
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(nested)
+    GalaxyLedger::Database.get_session_by_id(nested).not_nil!
+      .current_session_identifier.should eq(parent_sid)
+    GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+    GalaxyLedger::Database.session_pids(root).should be_empty
+  end
+
   it "ignores a hand-off to a different fork" do
     launch_id, parent_sid, fork_sid = ids
     ledger_id = session_before_fork(launch_id, parent_sid)
@@ -235,6 +245,88 @@ describe "OnFork leaving a parent that kept running" do
 
     GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!
       .current_session_identifier.should eq(parent_sid)
+  end
+end
+
+describe "OnFork resuming a conversation under a new id, as --fork-session does" do
+  it "files a fork no worker runs, under an inherited id, as a session of its own" do
+    _, _, fork_sid = ids
+    root_id = "#{fork_sid}-root"
+    root = GalaxyLedger::Database.create_session(root_id, claude_pid: 99993_i64)
+
+    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})[:status].should eq(0)
+
+    forked = GalaxyLedger::Database.resolve_session_identifier(fork_sid).not_nil!
+    forked.should_not eq(root)
+    GalaxyLedger::Database.session_context_value(forked, "inherited_session_id").should eq(root_id)
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(forked)
+    GalaxyLedger::Database.get_session_by_id(forked).not_nil!
+      .current_session_identifier.should eq(fork_sid)
+
+    GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+    GalaxyLedger::Database.session_pids(root).should eq([99993_i64])
+    GalaxyLedger::Database.get_session_by_id(root).not_nil!
+      .current_session_identifier.should eq(root_id)
+  end
+
+  it "files it apart from a nested claude's session as well as the env var's" do
+    _, nested_id, fork_sid = ids
+    root_id = "#{fork_sid}-root"
+    root = GalaxyLedger::Database.create_session(root_id)
+    nested = GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => root_id}.to_json)
+
+    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})
+
+    forked = GalaxyLedger::Database.resolve_session_identifier(fork_sid).not_nil!
+    [root, nested].should_not contain(forked)
+    GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+    GalaxyLedger::Database.session_identifiers(nested).should eq([nested_id])
+  end
+
+  it "leaves a fork made by the env var's session's own process alone" do
+    _, _, fork_sid = ids
+    root_id = "#{fork_sid}-root"
+    root = GalaxyLedger::Database.create_session(root_id, claude_pid: Process.pid.to_i64)
+
+    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
+    GalaxyLedger::Database.list_sessions.size.should eq(1)
+    GalaxyLedger::Database.get_session_by_id(root).not_nil!
+      .current_session_identifier.should eq(root_id)
+  end
+
+  it "leaves a fork a background worker runs alone, though its transcript names no parent" do
+    _, _, fork_sid = ids
+    root_id = "#{fork_sid}-root"
+    GalaxyLedger::Database.create_session(root_id)
+
+    run_on_fork_as_worker(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
+    GalaxyLedger::Database.list_sessions.size.should eq(1)
+  end
+
+  it "leaves a fork alone when the lookup of its process fails" do
+    _, other_id, fork_sid = ids
+    root_id = "#{fork_sid}-root"
+    GalaxyLedger::Database.create_session(root_id)
+    GalaxyLedger::Database.create_session(other_id, claude_pid: Process.pid.to_i64)
+    unreadable_pid(Process.pid.to_i64)
+
+    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
+    GalaxyLedger::Database.list_sessions.size.should eq(2)
+  end
+
+  it "leaves a fork with no inherited env var alone" do
+    _, _, fork_sid = ids
+
+    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid))
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
+    GalaxyLedger::Database.list_sessions.should be_empty
   end
 end
 

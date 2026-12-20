@@ -223,6 +223,48 @@ describe GalaxyLedger::Database do
     end
   end
 
+  describe ".session_context_holds?" do
+    it "is true when some session's context holds the value under the key" do
+      GalaxyLedger::Database.create_session("sess-holds-other")
+      GalaxyLedger::Database.create_session("sess-holds", context: {"inherited_session_id" => "sess-root"}.to_json)
+
+      GalaxyLedger::Database.session_context_holds?("inherited_session_id", "sess-root").should be_true
+    end
+
+    it "is false when none does" do
+      GalaxyLedger::Database.create_session("sess-holds-none", context: {"inherited_session_id" => "sess-other"}.to_json)
+
+      GalaxyLedger::Database.session_context_holds?("inherited_session_id", "sess-root").should be_false
+    end
+  end
+
+  describe ".lookup_session_identifier and .lookup_claude_pid" do
+    it "find the session an identifier or pid is registered to" do
+      id = GalaxyLedger::Database.create_session("sess-lookup", claude_pid: 61001_i64)
+
+      GalaxyLedger::Database.lookup_session_identifier("sess-lookup").should eq(id)
+      GalaxyLedger::Database.lookup_claude_pid(61001_i64).should eq(id)
+    end
+
+    it "return nil for an identifier or pid registered to none" do
+      GalaxyLedger::Database.create_session("sess-lookup-some")
+
+      GalaxyLedger::Database.lookup_session_identifier("sess-lookup-none").should be_nil
+      GalaxyLedger::Database.lookup_claude_pid(61002_i64).should be_nil
+    end
+
+    it "raise when the mapping can't be read, where the resolve methods answer nil" do
+      GalaxyLedger::Database.create_session("sess-lookup-bad", claude_pid: 61003_i64)
+      unreadable_identifier("sess-lookup-bad")
+      unreadable_pid(61003_i64)
+
+      expect_raises(Exception) { GalaxyLedger::Database.lookup_session_identifier("sess-lookup-bad") }
+      expect_raises(Exception) { GalaxyLedger::Database.lookup_claude_pid(61003_i64) }
+      GalaxyLedger::Database.resolve_session_identifier("sess-lookup-bad").should be_nil
+      GalaxyLedger::Database.resolve_claude_pid(61003_i64).should be_nil
+    end
+  end
+
   describe ".ensure_session" do
     it "returns existing session PK when identifier is already registered" do
       id1 = GalaxyLedger::Database.create_session("sess-ensure-1")
