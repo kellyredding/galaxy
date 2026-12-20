@@ -185,6 +185,42 @@ describe GalaxyLedger::Database do
       id = GalaxyLedger::Database.create_session("")
       id.should eq(0_i64)
     end
+
+    it "stores the context it is given with the session itself" do
+      GalaxyLedger::Database.create_session("sess-create-ctx", context: {"inherited_session_id" => "sess-root"}.to_json)
+
+      session = GalaxyLedger::Database.get_session("sess-create-ctx").not_nil!
+      JSON.parse(session.context)["inherited_session_id"].as_s.should eq("sess-root")
+    end
+
+    it "starts with an empty context when given none" do
+      GalaxyLedger::Database.create_session("sess-create-no-ctx")
+
+      GalaxyLedger::Database.get_session("sess-create-no-ctx").not_nil!.context.should eq("{}")
+    end
+  end
+
+  describe ".session_context_value" do
+    it "returns the string the context holds under the key" do
+      id = GalaxyLedger::Database.create_session("sess-ctx-value", context: {"inherited_session_id" => "sess-root"}.to_json)
+
+      GalaxyLedger::Database.session_context_value(id, "inherited_session_id").should eq("sess-root")
+    end
+
+    it "returns nil for a key the context lacks, or a session that does not exist" do
+      id = GalaxyLedger::Database.create_session("sess-ctx-value-none")
+
+      GalaxyLedger::Database.session_context_value(id, "inherited_session_id").should be_nil
+      GalaxyLedger::Database.session_context_value(id + 1000, "inherited_session_id").should be_nil
+    end
+
+    it "raises when the value can't be read as a string" do
+      id = GalaxyLedger::Database.create_session("sess-ctx-value-bad", context: {"inherited_session_id" => 5}.to_json)
+
+      expect_raises(Exception) do
+        GalaxyLedger::Database.session_context_value(id, "inherited_session_id")
+      end
+    end
   end
 
   describe ".ensure_session" do

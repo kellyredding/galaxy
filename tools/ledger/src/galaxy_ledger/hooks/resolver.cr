@@ -1,5 +1,3 @@
-require "json"
-
 module GalaxyLedger
   module Hooks
     # Shared session resolution and mapping registration.
@@ -12,7 +10,8 @@ module GalaxyLedger
     #
     # One exception to the order: a claude that OnStartup filed apart because
     # it inherited the env var resolves by its PID, and the env var is never
-    # registered against its session.
+    # registered against its session. When that note can't be read while the
+    # env var names another session, nothing resolves.
     #
     # After resolving (or creating), registers mappings for all available
     # inputs so future lookups from any tier succeed.
@@ -40,18 +39,22 @@ module GalaxyLedger
         cwd : String? = nil,
       ) : Int64?
         # 1. Env var (CLAUDE_CLI_SESSION_ID) — durable identity from persona
-        ledger_session_id : Int64? = nil
+        env_ledger_session_id : Int64? = nil
         if env_id = env_session_id
-          ledger_session_id = Database.resolve_session_identifier(env_id) unless env_id.empty?
+          env_ledger_session_id = Database.resolve_session_identifier(env_id) unless env_id.empty?
         end
+        ledger_session_id = env_ledger_session_id
 
         # 2. PID (Process.ppid), which outranks the env var only for a claude
         # filed apart from the session that env var names.
         pid_session_id = Database.resolve_claude_pid(claude_pid)
-        inherited = !ledger_session_id.nil? && !pid_session_id.nil? &&
-                    pid_session_id != ledger_session_id &&
-                    filed_apart?(pid_session_id, env_session_id)
-        ledger_session_id = pid_session_id if inherited || ledger_session_id.nil?
+        apart = false
+        if pid_session_id && pid_session_id != ledger_session_id
+          apart = filed_apart?(pid_session_id, env_session_id)
+          # Unread, the note can't say whether the pid or the env var is this claude's.
+          return nil if apart.nil? && ledger_session_id
+          ledger_session_id = pid_session_id if apart || ledger_session_id.nil?
+        end
 
         # 3. Hook session_id
         unless ledger_session_id
@@ -79,8 +82,10 @@ module GalaxyLedger
         if lid = ledger_session_id
           if lid > 0
             Database.register_claude_pid(lid, claude_pid)
-            if env_id = env_session_id
-              Database.register_session_identifier(lid, env_id) unless env_id.empty? || inherited
+            if (env_id = env_session_id) && !env_id.empty? && lid != env_ledger_session_id
+              # Never against a session filed apart from the one it names.
+              noted = lid == pid_session_id ? apart : filed_apart?(lid, env_id)
+              Database.register_session_identifier(lid, env_id) if noted == false
             end
             if sid = stdin_session_id
               Database.register_session_identifier(lid, sid) unless sid.empty?
@@ -92,14 +97,13 @@ module GalaxyLedger
       end
 
       # Whether OnStartup filed this session apart from the one the env var
-      # names. A stale PID's session carries no such note, so it never wins.
-      def self.filed_apart?(ledger_session_id : Int64, env_session_id : String?) : Bool
-        return false unless env_session_id
-        context = Database.get_session_by_id(ledger_session_id).try(&.context)
-        return false unless context
-        JSON.parse(context)[INHERITED_KEY]?.try(&.as_s?) == env_session_id
+      # names, or nil when its note can't be read. A stale PID's session
+      # carries no such note, so it never wins.
+      def self.filed_apart?(ledger_session_id : Int64, env_session_id : String?) : Bool?
+        return false if env_session_id.nil? || env_session_id.empty?
+        Database.session_context_value(ledger_session_id, INHERITED_KEY) == env_session_id
       rescue
-        false
+        nil
       end
     end
   end

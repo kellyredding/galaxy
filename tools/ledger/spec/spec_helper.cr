@@ -394,14 +394,23 @@ end
 # also what lets it cover both in-process calls and run_binary
 # subprocesses. Restored afterwards, since every other spec depends on
 # the no-op staying silent.
+#
+# Hooks record without waiting, so several copies can run at once: each
+# reads its input first, then appends its whole record under a lock, so no
+# record lands inside another's.
 def with_recorded_timeline(&)
   log = Path.new(Dir.tempdir) /
         "galaxy-ledger-timeline-#{Random.rand(100000)}.log"
+  lock = "#{log}.lock"
   File.write(log, "")
 
   File.write(SPEC_TIMELINE_NOOP, <<-SH)
   #!/bin/sh
-  { printf '%s\\n' "$*"; cat; printf '\\n'; } >> "#{log}"
+  body=$(cat)
+  n=0
+  until mkdir "#{lock}" 2>/dev/null || [ $((n += 1)) -gt 500 ]; do sleep 0.01; done
+  printf '%s\\n%s\\n' "$*" "$body" >> "#{log}"
+  rmdir "#{lock}" 2>/dev/null
   exit 0
   SH
   File.chmod(SPEC_TIMELINE_NOOP, 0o755)
@@ -412,6 +421,7 @@ def with_recorded_timeline(&)
     File.write(SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n")
     File.chmod(SPEC_TIMELINE_NOOP, 0o755)
     File.delete(log) if File.exists?(log)
+    Dir.delete(lock) if Dir.exists?(lock)
   end
 end
 

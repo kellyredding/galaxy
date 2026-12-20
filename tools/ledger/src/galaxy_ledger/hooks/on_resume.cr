@@ -5,7 +5,8 @@ module GalaxyLedger
     # Handles the SessionStart(resume) hook.
     #
     # Resolves the original session via env var (preferred) or stdin
-    # session_id. PID is NOT used for resolution — on resume the PID is
+    # session_id; stdin first when it names a session OnStartup filed apart
+    # from the env var's. PID is NOT used for resolution — on resume the PID is
     # always a new process, and OnStartup may have claimed it for an
     # orphan when env_session_id was missing at startup time.
     #
@@ -151,10 +152,19 @@ module GalaxyLedger
         stdin_session_id : String?,
         claude_pid : Int64,
       ) : Int64?
-        # 1. Env var (durable identity from persona)
+        # 1. Env var (durable identity from persona), unless a nested claude
+        # resumes its own conversation, filed apart from the env var's.
         if env_id = env_session_id
           unless env_id.empty?
             lid = Database.resolve_session_identifier(env_id)
+            if lid && (sid = stdin_session_id) && !sid.empty?
+              own = Database.resolve_session_identifier(sid)
+              if own && own != lid
+                apart = Resolver.filed_apart?(own, env_id)
+                return nil if apart.nil?
+                return own if apart
+              end
+            end
             return lid if lid
           end
         end

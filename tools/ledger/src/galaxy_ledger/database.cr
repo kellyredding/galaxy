@@ -392,6 +392,7 @@ module GalaxyLedger
       cwd : String? = nil,
       project_dir : String? = nil,
       git_branch : String? = nil,
+      context : String = "{}",
     ) : Int64
       return 0_i64 if session_identifier.empty?
 
@@ -399,14 +400,15 @@ module GalaxyLedger
         open do |db|
           db.exec(
             <<-SQL,
-              INSERT INTO ledger_sessions (current_session_identifier, current_claude_pid, cwd, project_dir, git_branch)
-              VALUES (?, ?, ?, ?, ?)
+              INSERT INTO ledger_sessions (current_session_identifier, current_claude_pid, cwd, project_dir, git_branch, context)
+              VALUES (?, ?, ?, ?, ?, ?)
             SQL
             session_identifier,
             claude_pid,
             cwd,
             project_dir,
             git_branch,
+            context,
           )
           ledger_session_id = db.scalar("SELECT last_insert_rowid()").as(Int64)
 
@@ -1153,6 +1155,18 @@ module GalaxyLedger
         end
       rescue
         false
+      end
+    end
+
+    # The string a session's context holds under key, or nil when it holds
+    # none. Unlike the lookups around it, raises on a read error.
+    def self.session_context_value(ledger_session_id : Int64, key : String) : String?
+      open do |db|
+        db.query_one?(
+          "SELECT json_extract(context, ?) FROM ledger_sessions WHERE id = ?",
+          "$.#{key}", ledger_session_id,
+          as: String?,
+        )
       end
     end
 

@@ -309,6 +309,47 @@ describe "OnResume resolves to original session via env var" do
     output = JSON.parse(result[:output])
     output["systemMessage"].as_s.should contain("1 session file")
   end
+
+  it "resolves a nested claude's own id to the session filed apart for it, not the env var's" do
+    root_id = "resume-nested-root-#{Random.rand(10000)}"
+    root = GalaxyLedger::Database.create_session(root_id, claude_pid: 99995_i64)
+    nested_id = "resume-nested-own-#{Random.rand(10000)}"
+    nested = GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => root_id}.to_json)
+
+    result = run_binary(
+      ["on-resume"],
+      stdin: {"session_id" => nested_id}.to_json,
+      extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+    )
+    result[:status].should eq(0)
+
+    GalaxyLedger::Database.resolve_session_identifier(nested_id).should eq(nested)
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(nested)
+    GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+    GalaxyLedger::Database.session_pids(root).should eq([99995_i64])
+    GalaxyLedger::Database.get_session_by_id(root).not_nil!
+      .current_session_identifier.should eq(root_id)
+  end
+
+  it "resolves nothing when the note of the id's session can't be read" do
+    root_id = "resume-unread-root-#{Random.rand(10000)}"
+    root = GalaxyLedger::Database.create_session(root_id)
+    nested_id = "resume-unread-nested-#{Random.rand(10000)}"
+    GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => 5}.to_json)
+
+    result = run_binary(
+      ["on-resume"],
+      stdin: {"session_id" => nested_id}.to_json,
+      extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+    )
+    result[:status].should eq(0)
+    JSON.parse(result[:output])["systemMessage"].as_s.should contain("Resumed")
+
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should be_nil
+    GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+    GalaxyLedger::Database.get_session_by_id(root).not_nil!
+      .current_session_identifier.should eq(root_id)
+  end
 end
 
 describe "OnResume with stale PID collision" do

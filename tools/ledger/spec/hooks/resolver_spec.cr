@@ -75,6 +75,28 @@ describe GalaxyLedger::Hooks::Resolver do
         GalaxyLedger::Database.resolve_claude_pid(50003_i64).should eq(other)
       end
 
+      it "resolves nothing when the note of a PID's session can't be read" do
+        root_id = "resolver-unread-root-#{rand(100000)}"
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50005_i64)
+        nested = GalaxyLedger::Database.create_session("resolver-unread-nested-#{rand(100000)}", claude_pid: 50006_i64)
+        # A note of the wrong type fails its read, as a locked database would.
+        GalaxyLedger::Database.open do |db|
+          db.exec("UPDATE ledger_sessions SET context = json_set(context, '$.inherited_session_id', 5) WHERE id = ?", nested)
+        end
+
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50006_i64,
+          env_session_id: root_id,
+          stdin_session_id: "resolver-unread-hook",
+        )
+
+        result.should be_nil
+        GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+        GalaxyLedger::Database.session_pids(root).should eq([50005_i64])
+        GalaxyLedger::Database.resolve_claude_pid(50006_i64).should eq(nested)
+        GalaxyLedger::Database.resolve_session_identifier("resolver-unread-hook").should be_nil
+      end
+
       it "resolves by PID (tier 2) when env var fails" do
         session_id = "resolver-pid-#{rand(100000)}"
         ledger_id = GalaxyLedger::Database.create_session(session_id, claude_pid: 12345_i64)
@@ -227,6 +249,59 @@ describe GalaxyLedger::Hooks::Resolver do
         GalaxyLedger::Database.resolve_session_identifier(root_id).should eq(root)
         GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
         GalaxyLedger::Database.resolve_claude_pid(50004_i64).should eq(nested)
+      end
+
+      it "never registers the env var against a session filed apart from it, when the env var resolves nowhere" do
+        # The env var's own lookup failed, so only the PID finds a session.
+        env_id = "resolver-reg-unresolved-env-#{rand(100000)}"
+        nested = GalaxyLedger::Database.create_session(
+          "resolver-reg-unresolved-nested-#{rand(100000)}",
+          claude_pid: 50007_i64,
+          context: {"inherited_session_id" => env_id}.to_json,
+        )
+
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50007_i64,
+          env_session_id: env_id,
+          stdin_session_id: "resolver-reg-unresolved-hook",
+        )
+
+        result.should eq(nested)
+        GalaxyLedger::Database.resolve_session_identifier(env_id).should be_nil
+        GalaxyLedger::Database.resolve_session_identifier("resolver-reg-unresolved-hook").should eq(nested)
+      end
+
+      it "registers no env var against a PID's session whose note can't be read, when the env var resolves nowhere" do
+        env_id = "resolver-reg-unread-env-#{rand(100000)}"
+        nested = GalaxyLedger::Database.create_session(
+          "resolver-reg-unread-nested-#{rand(100000)}",
+          claude_pid: 50009_i64,
+          context: {"inherited_session_id" => 5}.to_json,
+        )
+
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50009_i64,
+          env_session_id: env_id,
+          stdin_session_id: "resolver-reg-unread-hook",
+        )
+
+        result.should eq(nested)
+        GalaxyLedger::Database.resolve_session_identifier(env_id).should be_nil
+      end
+
+      it "never registers the env var against a session filed apart from it, found by hook session_id" do
+        env_id = "resolver-reg-tier3-env-#{rand(100000)}"
+        nested_id = "resolver-reg-tier3-nested-#{rand(100000)}"
+        nested = GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => env_id}.to_json)
+
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50008_i64, # unregistered PID
+          env_session_id: env_id,
+          stdin_session_id: nested_id,
+        )
+
+        result.should eq(nested)
+        GalaxyLedger::Database.resolve_session_identifier(env_id).should be_nil
       end
 
       it "registers all three mappings after creation" do

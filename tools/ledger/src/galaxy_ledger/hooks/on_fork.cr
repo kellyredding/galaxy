@@ -68,21 +68,26 @@ module GalaxyLedger
         # Silently ignore parse errors
       end
 
-      # Env var, then the fork transcript's record of its parent. Never the
-      # pid: the worker is a process the ledger has not seen.
+      # Env var, then the fork transcript's record of its parent; the record
+      # first when it names a session filed apart from the env var's, a nested
+      # claude's. Never the pid: the worker is a process the ledger has not seen.
       private def resolve_parent(sid : String, transcript : String) : Int64?
+        parent = TranscriptScanner.forked_from(transcript, sid)
+          .try { |id| Database.resolve_session_identifier(id) }
+
         if env_id = ENV[Resolver::ENV_SESSION_ID_KEY]?
           unless env_id.empty?
             lid = Database.resolve_session_identifier(env_id)
+            if lid && parent && parent != lid
+              apart = Resolver.filed_apart?(parent, env_id)
+              return nil if apart.nil?
+              return parent if apart
+            end
             return lid if lid
           end
         end
 
-        if parent = TranscriptScanner.forked_from(transcript, sid)
-          return Database.resolve_session_identifier(parent)
-        end
-
-        nil
+        parent
       end
 
       # The parent transcript sits beside the fork's: Claude Code launches

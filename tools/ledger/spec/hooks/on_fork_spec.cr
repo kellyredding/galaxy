@@ -130,6 +130,48 @@ describe "OnFork adopting a fork that replaced its parent" do
       .current_session_identifier.should eq(fork_sid)
   end
 
+  it "adopts a nested claude's fork into the nested claude's session, not the one its env var names" do
+    launch_id, parent_sid, fork_sid = ids
+    root_id = "#{launch_id}-root"
+    root = GalaxyLedger::Database.create_session(root_id)
+    nested = GalaxyLedger::Database.create_session(launch_id, context: {"inherited_session_id" => root_id}.to_json)
+    GalaxyLedger::Database.update_session(nested, session_identifier: parent_sid)
+
+    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: true) do |path|
+      run_on_fork(fork_sid, path, {"CLAUDE_CLI_SESSION_ID" => root_id})
+    end
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should eq(nested)
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(nested)
+    GalaxyLedger::Database.get_session_by_id(nested).not_nil!
+      .current_session_identifier.should eq(fork_sid)
+
+    GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+    GalaxyLedger::Database.session_pids(root).should be_empty
+    GalaxyLedger::Database.get_session_by_id(root).not_nil!
+      .current_session_identifier.should eq(root_id)
+  end
+
+  it "adopts the root's own fork into the root beside a nested claude filed apart from it" do
+    launch_id, parent_sid, fork_sid = ids
+    ledger_id = session_before_fork(launch_id, parent_sid)
+    nested_id = "#{launch_id}-nested"
+    nested = GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => launch_id}.to_json)
+
+    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: true) do |path|
+      run_on_fork(fork_sid, path, {"CLAUDE_CLI_SESSION_ID" => launch_id})
+    end
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should eq(ledger_id)
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(ledger_id)
+    GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!
+      .current_session_identifier.should eq(fork_sid)
+
+    GalaxyLedger::Database.session_identifiers(nested).should eq([nested_id])
+    GalaxyLedger::Database.get_session_by_id(nested).not_nil!
+      .current_session_identifier.should eq(nested_id)
+  end
+
   it "waits for a hand-off record written just after it starts" do
     launch_id, parent_sid, fork_sid = ids
     ledger_id = session_before_fork(launch_id, parent_sid)
@@ -159,6 +201,20 @@ describe "OnFork leaving a parent that kept running" do
       result = run_on_fork(fork_sid, path)
       result[:status].should eq(0)
       result[:error].should contain("not adopted")
+    end
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
+    GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!
+      .current_session_identifier.should eq(parent_sid)
+  end
+
+  it "neither registers nor adopts the root's own fork beside a nested claude filed apart from it" do
+    launch_id, parent_sid, fork_sid = ids
+    ledger_id = session_before_fork(launch_id, parent_sid)
+    GalaxyLedger::Database.create_session("#{launch_id}-nested", context: {"inherited_session_id" => launch_id}.to_json)
+
+    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: false) do |path|
+      run_on_fork(fork_sid, path, {"CLAUDE_CLI_SESSION_ID" => launch_id})[:error].should contain("not adopted")
     end
 
     GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil

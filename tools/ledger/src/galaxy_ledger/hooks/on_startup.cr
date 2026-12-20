@@ -38,14 +38,14 @@ module GalaxyLedger
 
         # Check if env var resolves to an existing session.
         ledger_session_id : Int64? = nil
-        inherited = false
+        inherited_id : String? = nil
         if env_id = env_session_id
           unless env_id.empty?
             ledger_session_id = Database.resolve_session_identifier(env_id)
             # Galaxy and claude-persona set the variable to the id they start
             # claude with, so a different one was inherited from a session.
             if ledger_session_id && env_id != session_id
-              inherited = true
+              inherited_id = env_id
               ledger_session_id = nil
             end
           end
@@ -57,12 +57,15 @@ module GalaxyLedger
           Database.register_claude_pid(ledger_session_id, claude_pid)
           Database.register_session_identifier(ledger_session_id, session_id)
         else
-          # No env var match, or an inherited one — a fresh start. Create new session.
+          # No env var match, or an inherited one — a fresh start. Create new
+          # session, noting an inherited id in the insert itself so the
+          # session never exists without it.
           ledger_session_id = Database.create_session(
             session_id,
             claude_pid: claude_pid,
             cwd: current_cwd,
             git_branch: current_git_branch,
+            context: inherited_id ? {Resolver::INHERITED_KEY => inherited_id}.to_json : "{}",
           )
 
           return if ledger_session_id <= 0
@@ -70,11 +73,7 @@ module GalaxyLedger
           # Register env var mapping if available.
           # create_session already registers session_id + PID internally.
           if env_id = env_session_id
-            if inherited
-              Database.merge_session_context(ledger_session_id, Resolver::INHERITED_KEY, env_id)
-            elsif !env_id.empty?
-              Database.register_session_identifier(ledger_session_id, env_id)
-            end
+            Database.register_session_identifier(ledger_session_id, env_id) unless inherited_id || env_id.empty?
           end
         end
 
