@@ -884,7 +884,9 @@ class SessionManager: ObservableObject {
 
     private func performResume(_ session: Session, activate: Bool = true) {
         // Check if Claude has this session saved on disk
-        let canResume = claudeSessionExists(sessionId: session.claudeSessionId, workingDirectory: session.workingDirectory)
+        let canResume = claudeSessionFile(
+            sessionId: session.claudeSessionId, workingDirectory: session.workingDirectory
+        ) != nil
 
         if canResume {
             GalaxyLog.session("Resuming session \(session.sessionRef) (found in Claude storage)")
@@ -1042,8 +1044,11 @@ class SessionManager: ObservableObject {
     @MainActor
     private func conversationHolders(for session: Session) async -> [ClaudeSessionHolder] {
         let sessionId = session.claudeSessionId
-        let directory = ClaudeConversation.transcript(
-            sessionId: sessionId, workingDirectory: session.workingDirectory
+        let directory = (
+            ClaudeConversation.found(
+                sessionId: sessionId, workingDirectory: session.workingDirectory)
+            ?? ClaudeConversation.transcript(
+                sessionId: sessionId, workingDirectory: session.workingDirectory)
         ).deletingLastPathComponent()
         let chain = await Task.detached {
             ClaudeConversationChain.resolve(sessionId: sessionId, in: directory)
@@ -1525,18 +1530,20 @@ class SessionManager: ObservableObject {
         return truncated + "…"
     }
 
-    /// Check if Claude has a session saved on disk for the given session ID and working directory
-    private func claudeSessionExists(sessionId: String, workingDirectory: String) -> Bool {
+    /// Check if Claude has a session saved on disk for the given session ID,
+    /// under the working directory's folder or any other. Nil when it has not.
+    private func claudeSessionFile(sessionId: String, workingDirectory: String) -> URL? {
         // Check for the actual session data file (not just the index)
-        let sessionFile = ClaudeConversation.transcript(
+        let sessionFile = ClaudeConversation.found(
             sessionId: sessionId, workingDirectory: workingDirectory)
-        let exists = FileManager.default.fileExists(atPath: sessionFile.path)
+        let folder = (sessionFile ?? ClaudeConversation.transcript(
+            sessionId: sessionId, workingDirectory: workingDirectory)).deletingLastPathComponent()
 
         GalaxyLog.session(
-            "Session file \(sessionId).jsonl \(exists ? "found" : "not found")"
-            + " at \(sessionFile.deletingLastPathComponent().path)"
+            "Session file \(sessionId).jsonl \(sessionFile == nil ? "not found" : "found")"
+            + " at \(folder.path)"
         )
-        return exists
+        return sessionFile
     }
 
     // MARK: - View State Save/Restore

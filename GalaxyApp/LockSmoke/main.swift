@@ -1438,11 +1438,21 @@ struct ConversationFixture {
             sessionId: sessionId, workingDirectory: directory, home: home).path
     }
 
+    /// Where a resume from `directory` finds the conversation, if anywhere.
+    /// Real paths, so a search that spells /tmp as /private/tmp still compares equal.
+    func found(_ directory: String) -> String? {
+        ClaudeConversation.found(sessionId: sessionId, workingDirectory: directory, home: home)
+            .flatMap { realPathOf($0) }
+    }
+
+    func transcript(in folder: String) -> String? {
+        realPathOf(URL(fileURLWithPath: "\(folder)/\(sessionId).jsonl"))
+    }
+
     /// What a resume from `directory` launches, as SessionManager decides it.
     func resumeArguments(from directory: String) -> [String] {
         ClaudeConversation.launchArguments(
-            sessionId: sessionId, persona: nil,
-            resume: FileManager.default.fileExists(atPath: lookup(directory)), vibe: false)
+            sessionId: sessionId, persona: nil, resume: found(directory) != nil, vibe: false)
     }
 
     func remove() { try? FileManager.default.removeItem(atPath: home) }
@@ -1506,6 +1516,47 @@ check("a link between the two project folders changes nothing, in place or remov
         && resumes()
     try FileManager.default.removeItem(atPath: projectLink)
     return linked && resumes()
+}
+
+check("a conversation filed under an unrelated folder is found and resumes") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let shortened = "-" + String(repeating: "x", count: 200) + "-1273my"
+    let elsewhere = fixture.filed("-moved-away")
+    try fixture.file(under: elsewhere)
+    let plain = "\(fixture.real)/work/plain.dir"
+    guard fixture.found(plain) == fixture.transcript(in: elsewhere),
+        fixture.found("\(fixture.real)/link") == fixture.transcript(in: elsewhere)
+    else { return false }
+    try FileManager.default.removeItem(atPath: elsewhere)
+    let hashed = "\(fixture.home)/.claude/projects/\(shortened)"
+    try fixture.file(under: hashed)
+    return fixture.found(plain) == fixture.transcript(in: hashed)
+        && fixture.resumeArguments(from: plain) == ["--resume", fixture.sessionId]
+}
+
+check("only another conversation elsewhere still starts under its own id") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let other = fixture.filed("-moved-away")
+    try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+    try Data("{}\n".utf8).write(to: URL(fileURLWithPath: "\(other)/\(UUID().uuidString.lowercased()).jsonl"))
+    let plain = "\(fixture.real)/work/plain.dir"
+    return fixture.found(plain) == nil
+        && fixture.resumeArguments(from: plain) == ["--session-id", fixture.sessionId]
+}
+
+check("a conversation in the session's own folder is used over one elsewhere") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let own = fixture.filed("-work-plain-dir")
+    try fixture.file(under: own)
+    try fixture.file(under: fixture.filed("-aaa-before"))
+    try fixture.file(under: fixture.filed("-zzz-after"))
+    let plain = "\(fixture.real)/work/plain.dir"
+    return fixture.found(plain) == fixture.transcript(in: own)
+        && fixture.found("\(fixture.real)/link") == fixture.transcript(in: own)
+        && fixture.resumeArguments(from: plain) == ["--resume", fixture.sessionId]
 }
 
 check("a folder that is gone is looked for as it was given") {

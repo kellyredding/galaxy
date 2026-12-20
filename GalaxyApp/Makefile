@@ -98,11 +98,13 @@ smoke-turn-history: own-build generate
 	xcodebuild -scheme TurnHistorySmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/TurnHistorySmoke
 
-# Driven sessions' lock state, token and launch arguments. Foundation and
-# Security only, so like the lists this needs no framework path to run.
+# Driven sessions' lock state, token and launch arguments, and where a resume
+# finds its conversation. That search is Galactic's, so like the keystrokes this
+# needs the framework path to run.
 smoke-driven: own-build generate
 	xcodebuild -scheme LockSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
-	./$(DERIVED_DATA)/Build/Products/Debug/LockSmoke
+	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
+	  ./$(DERIVED_DATA)/Build/Products/Debug/LockSmoke
 
 # The sidebar's rules for programs: moves, markers, refusals and events.
 # Foundation and CryptoKit only, so it needs no framework path to run.

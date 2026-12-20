@@ -163,9 +163,10 @@ targets:
 
   # Driven sessions' model, on the same bargain as ListSmoke: the lock state,
   # the owner's token and the launch arguments stay Foundation-only (Security
-  # for the random bytes), which this list enforces. The lock's effect on the
-  # terminal is Galactic's to test; what is asserted here is what Galaxy
-  # decides — who may lock, what a release records, what every launch carries.
+  # for the random bytes), which this list enforces; ClaudeConversation also
+  # uses Galactic's transcript search. The lock's effect on the terminal is
+  # Galactic's to test; what is asserted here is what Galaxy decides — who may
+  # lock, what a release records, what every launch carries.
   #
   # Named to sort after GalaxyApp: xcodegen builds groups in target order, and a
   # target that reaches GalaxyApp/Models first claims the folder for itself.
@@ -208,6 +209,11 @@ targets:
       # Not a driven session's, but too small for a target of its own.
       - GalaxyApp/Models/ExternalOpen.swift
       - LockSmoke
+    dependencies:
+      # ClaudeConversation finds a conversation by id with Galactic's search,
+      # which is why this run step needs DYLD_FRAMEWORK_PATH too.
+      - package: Galactic
+        product: Galactic
     settings:
       base:
         SWIFT_VERSION: "5.10"
