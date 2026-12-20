@@ -7,10 +7,14 @@ module GalaxyLedger
     # On genuine fresh start (no env var match): creates a new session
     # record and registers all available identifiers.
     #
-    # On --resume (env var matches existing session): resolves to the
-    # existing session instead of creating an orphan. Claude Code fires
-    # startup before resume on --resume; without this check, an orphan
-    # record would be created.
+    # When the env var names an existing session and is this claude's own
+    # session_id (a relaunch under the same id): joins that session instead
+    # of creating an orphan.
+    #
+    # When the env var names an existing session but differs from this
+    # claude's session_id, the claude inherited it from a session it runs
+    # inside: it is filed as a session of its own, which notes the
+    # inherited id so Resolver keeps its later hooks there.
     #
     # PID is not used for resolution here — on startup the PID is always
     # a new process, so any PID match would be stale.
@@ -33,13 +37,17 @@ module GalaxyLedger
         return unless session_id && !session_id.empty?
 
         # Check if env var resolves to an existing session.
-        # On --resume, Claude Code fires startup before resume. If the env
-        # var already maps to a session, this is a resume — resolve to it
-        # instead of creating an orphan.
         ledger_session_id : Int64? = nil
+        inherited = false
         if env_id = env_session_id
           unless env_id.empty?
             ledger_session_id = Database.resolve_session_identifier(env_id)
+            # Galaxy and claude-persona set the variable to the id they start
+            # claude with, so a different one was inherited from a session.
+            if ledger_session_id && env_id != session_id
+              inherited = true
+              ledger_session_id = nil
+            end
           end
         end
 
@@ -49,7 +57,7 @@ module GalaxyLedger
           Database.register_claude_pid(ledger_session_id, claude_pid)
           Database.register_session_identifier(ledger_session_id, session_id)
         else
-          # No env var match — genuine fresh start. Create new session.
+          # No env var match, or an inherited one — a fresh start. Create new session.
           ledger_session_id = Database.create_session(
             session_id,
             claude_pid: claude_pid,
@@ -62,7 +70,9 @@ module GalaxyLedger
           # Register env var mapping if available.
           # create_session already registers session_id + PID internally.
           if env_id = env_session_id
-            unless env_id.empty?
+            if inherited
+              Database.merge_session_context(ledger_session_id, Resolver::INHERITED_KEY, env_id)
+            elsif !env_id.empty?
               Database.register_session_identifier(ledger_session_id, env_id)
             end
           end

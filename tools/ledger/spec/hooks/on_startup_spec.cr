@@ -258,17 +258,16 @@ describe "OnStartup stale PID handling (no env var)" do
   end
 end
 
-describe "OnStartup with env var matching existing session (resume scenario)" do
+describe "OnStartup with env var matching existing session (relaunch under the same id)" do
   it "resolves to existing session instead of creating a new one" do
-    # Create original session with env var UUID registered
+    # Galaxy relaunches claude with --session-id and the env var both set to
+    # an id the session already holds.
     old_session_id = "startup-env-old-#{Random.rand(10000)}"
     env_id = "startup-env-durable-#{Random.rand(10000)}"
     old_ledger_id = GalaxyLedger::Database.create_session(old_session_id)
     GalaxyLedger::Database.register_session_identifier(old_ledger_id, env_id)
 
-    # Run on-startup with same env var, different stdin session_id
-    new_session_id = "startup-env-new-#{Random.rand(10000)}"
-    hook_input = {"session_id" => new_session_id}.to_json
+    hook_input = {"session_id" => env_id}.to_json
 
     result = run_binary(
       ["on-startup"],
@@ -276,25 +275,21 @@ describe "OnStartup with env var matching existing session (resume scenario)" do
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
     )
     result[:status].should eq(0)
-
-    # Should NOT have created a new session — should resolve to old one
-    new_ledger_id = GalaxyLedger::Database.resolve_session_identifier(new_session_id)
-    new_ledger_id.should eq(old_ledger_id)
 
     # Only 1 session should exist (the original)
     sessions = GalaxyLedger::Database.list_sessions
     sessions.size.should eq(1)
     sessions[0].id.should eq(old_ledger_id)
+    GalaxyLedger::Database.resolve_session_identifier(env_id).should eq(old_ledger_id)
   end
 
-  it "registers new PID and stdin session_id against existing session" do
+  it "registers the new PID against existing session" do
     old_session_id = "startup-env-reg-old-#{Random.rand(10000)}"
     env_id = "startup-env-reg-durable-#{Random.rand(10000)}"
-    old_ledger_id = GalaxyLedger::Database.create_session(old_session_id)
+    old_ledger_id = GalaxyLedger::Database.create_session(old_session_id, claude_pid: 99997_i64)
     GalaxyLedger::Database.register_session_identifier(old_ledger_id, env_id)
 
-    new_session_id = "startup-env-reg-new-#{Random.rand(10000)}"
-    hook_input = {"session_id" => new_session_id}.to_json
+    hook_input = {"session_id" => env_id}.to_json
 
     result = run_binary(
       ["on-startup"],
@@ -303,12 +298,8 @@ describe "OnStartup with env var matching existing session (resume scenario)" do
     )
     result[:status].should eq(0)
 
-    # New stdin session_id should be registered against old session
-    GalaxyLedger::Database.resolve_session_identifier(new_session_id).should eq(old_ledger_id)
-
-    # Session should have a PID registered
-    pids = GalaxyLedger::Database.session_pids(old_ledger_id)
-    pids.size.should be >= 1
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(old_ledger_id)
+    GalaxyLedger::Database.session_pids(old_ledger_id).size.should eq(2)
   end
 
   it "outputs awareness context with correct PID" do
@@ -317,8 +308,7 @@ describe "OnStartup with env var matching existing session (resume scenario)" do
     old_ledger_id = GalaxyLedger::Database.create_session(old_session_id)
     GalaxyLedger::Database.register_session_identifier(old_ledger_id, env_id)
 
-    new_session_id = "startup-env-ctx-new-#{Random.rand(10000)}"
-    hook_input = {"session_id" => new_session_id}.to_json
+    hook_input = {"session_id" => env_id}.to_json
 
     result = run_binary(
       ["on-startup"],
@@ -331,6 +321,34 @@ describe "OnStartup with env var matching existing session (resume scenario)" do
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Ledger PID**:")
     ctx.should contain("## Galaxy Ledger")
+  end
+
+  it "files a claude that inherited the env var as a session of its own" do
+    root_id = "startup-inherit-root-#{Random.rand(10000)}"
+    root_ledger_id = GalaxyLedger::Database.create_session(root_id, claude_pid: 99996_i64)
+
+    nested_id = "startup-inherit-nested-#{Random.rand(10000)}"
+    result = run_binary(
+      ["on-startup"],
+      stdin: {"session_id" => nested_id}.to_json,
+      extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+    )
+    result[:status].should eq(0)
+
+    nested_ledger_id = GalaxyLedger::Database.resolve_session_identifier(nested_id)
+    nested_ledger_id.should_not be_nil
+    nested_ledger_id.should_not eq(root_ledger_id)
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(nested_ledger_id)
+
+    # The root keeps its id, its pid and its current identifier.
+    GalaxyLedger::Database.resolve_session_identifier(root_id).should eq(root_ledger_id)
+    GalaxyLedger::Database.session_identifiers(root_ledger_id).should eq([root_id])
+    GalaxyLedger::Database.session_pids(root_ledger_id).should eq([99996_i64])
+    GalaxyLedger::Database.get_session_by_id(root_ledger_id).not_nil!
+      .current_session_identifier.should eq(root_id)
+
+    context = JSON.parse(GalaxyLedger::Database.get_session_by_id(nested_ledger_id.not_nil!).not_nil!.context)
+    context["inherited_session_id"].as_s.should eq(root_id)
   end
 end
 

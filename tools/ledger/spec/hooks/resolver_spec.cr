@@ -39,6 +39,42 @@ describe GalaxyLedger::Hooks::Resolver do
         result.should eq(ledger_a)
       end
 
+      it "resolves by PID for a claude filed apart from the session its env var names" do
+        root_id = "resolver-apart-root-#{rand(100000)}"
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: 50001_i64)
+        nested = GalaxyLedger::Database.create_session("resolver-apart-nested-#{rand(100000)}", claude_pid: 50002_i64)
+        GalaxyLedger::Database.merge_session_context(nested, "inherited_session_id", root_id)
+
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50002_i64,
+          env_session_id: root_id,
+          stdin_session_id: "resolver-apart-cleared",
+        )
+
+        result.should eq(nested)
+        GalaxyLedger::Database.resolve_session_identifier("resolver-apart-cleared").should eq(nested)
+        GalaxyLedger::Database.resolve_session_identifier(root_id).should eq(root)
+      end
+
+      it "resolves env var before a stale PID filed apart from a different session" do
+        # A dead nested claude's pid, reused by a claude in another session.
+        other = GalaxyLedger::Database.create_session("resolver-other-#{rand(100000)}")
+        stale = GalaxyLedger::Database.create_session("resolver-stale-#{rand(100000)}", claude_pid: 50003_i64)
+        GalaxyLedger::Database.merge_session_context(stale, "inherited_session_id", "some-other-root")
+
+        env_id = "resolver-other-env-#{rand(100000)}"
+        GalaxyLedger::Database.register_session_identifier(other, env_id)
+
+        result = GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50003_i64,
+          env_session_id: env_id,
+          stdin_session_id: "resolver-other-hook",
+        )
+
+        result.should eq(other)
+        GalaxyLedger::Database.resolve_claude_pid(50003_i64).should eq(other)
+      end
+
       it "resolves by PID (tier 2) when env var fails" do
         session_id = "resolver-pid-#{rand(100000)}"
         ledger_id = GalaxyLedger::Database.create_session(session_id, claude_pid: 12345_i64)
@@ -174,6 +210,23 @@ describe GalaxyLedger::Hooks::Resolver do
         GalaxyLedger::Database.resolve_session_identifier(hook_id).should eq(ledger_id)
         # PID still resolves
         GalaxyLedger::Database.resolve_claude_pid(44444_i64).should eq(ledger_id)
+      end
+
+      it "leaves the env var with its session when resolving a claude filed apart" do
+        root_id = "resolver-reg-apart-root-#{rand(100000)}"
+        root = GalaxyLedger::Database.create_session(root_id)
+        nested = GalaxyLedger::Database.create_session("resolver-reg-apart-nested-#{rand(100000)}", claude_pid: 50004_i64)
+        GalaxyLedger::Database.merge_session_context(nested, "inherited_session_id", root_id)
+
+        GalaxyLedger::Hooks::Resolver.resolve_session(
+          claude_pid: 50004_i64,
+          env_session_id: root_id,
+          stdin_session_id: "resolver-reg-apart-hook",
+        )
+
+        GalaxyLedger::Database.resolve_session_identifier(root_id).should eq(root)
+        GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+        GalaxyLedger::Database.resolve_claude_pid(50004_i64).should eq(nested)
       end
 
       it "registers all three mappings after creation" do

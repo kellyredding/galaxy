@@ -153,8 +153,10 @@ describe "Backup integration: on-startup" do
         )
         flush_wal
 
+        # A startup joins the session only under the id it was launched with.
+        session_id = hook == "on-startup" ? env_id : "backup-#{hook}-new-#{Random.rand(100000)}"
         hook_input = {
-          "session_id" => "backup-#{hook}-new-#{Random.rand(100000)}",
+          "session_id" => session_id,
           "source"     => hook.lchop("on-"),
         }.to_json
 

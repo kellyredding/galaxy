@@ -1,5 +1,70 @@
 require "../spec_helper"
 
+# Runs each hook in turn as a child of one shell, the way one claude runs its
+# hooks, so all of them see the same parent pid. Returns that pid.
+private def run_hooks_as_one_claude(
+  env_id : String,
+  hooks : Array(Tuple(String, Hash(String, String))),
+) : Int64
+  dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-hooks-#{Random.rand(100000)}"
+  Dir.mkdir_p(dir)
+  commands = hooks.map_with_index do |(hook, input), i|
+    path = dir / "#{i}.json"
+    File.write(path, input.to_json)
+    "#{Process.quote(BINARY_PATH.to_s)} #{hook} < #{Process.quote(path.to_s)} > /dev/null 2>&1"
+  end
+
+  ENV.delete("GALAXY_LEDGER_SKIP_CLI")
+  process = Process.new(
+    "/bin/bash",
+    args: ["-c", commands.join("; ") + "; true"],
+    env: binary_env.merge({"CLAUDE_CLI_SESSION_ID" => env_id}),
+    output: Process::Redirect::Close,
+    error: Process::Redirect::Close,
+  )
+  pid = process.pid.to_i64
+  process.wait
+  pid
+ensure
+  FileUtils.rm_rf(dir.to_s) if dir
+end
+
+# The ledger session of every event the recorded timeline was asked to record.
+private def recorded_sessions(log : Path) : Array(Tuple(Int64, String))
+  File.read(log).lines.compact_map do |line|
+    next unless line.starts_with?("record ")
+    id = line.match(/--ledger-session-id (\d+)/).try(&.[1].to_i64)
+    type = line.match(/--event-type (\S+)/).try(&.[1])
+    {id, type} if id && type
+  end
+end
+
+# The recorded events once the block accepts them, or as they stand after
+# three seconds: the hooks record theirs without waiting.
+private def wait_for_recorded(log : Path, & : Array(Tuple(Int64, String)) -> Bool) : Array(Tuple(Int64, String))
+  deadline = Time.monotonic + 3.seconds
+  loop do
+    events = recorded_sessions(log)
+    return events if yield(events) || Time.monotonic > deadline
+    sleep 50.milliseconds
+  end
+end
+
+# A nested claude's whole life: a turn, a /clear (SessionEnd then
+# SessionStart), another turn, and its exit.
+private def nested_lifecycle(nested_id : String, cleared_id : String) : Array(Tuple(String, Hash(String, String)))
+  [
+    {"on-startup", {"session_id" => nested_id, "source" => "startup"}},
+    {"on-user-prompt-submit", {"session_id" => nested_id, "prompt" => "the nested claude's first turn"}},
+    {"on-stop", {"session_id" => nested_id}},
+    {"on-session-end", {"session_id" => nested_id, "reason" => "clear"}},
+    {"on-clear", {"session_id" => cleared_id, "source" => "clear"}},
+    {"on-user-prompt-submit", {"session_id" => cleared_id, "prompt" => "the nested claude's second turn"}},
+    {"on-stop", {"session_id" => cleared_id}},
+    {"on-session-end", {"session_id" => cleared_id, "reason" => "other"}},
+  ]
+end
+
 describe "CLAUDE_CLI_SESSION_ID env var resolution" do
   describe "on-startup" do
     it "creates session and registers env var mapping" do
@@ -317,7 +382,8 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       result[:status].should eq(0)
       ledger_id = GalaxyLedger::Database.resolve_session_identifier(hook_id_1).not_nil!
 
-      # Step 2: Exit and resume — on-startup fires again (env var now registered)
+      # Step 2: Exit and resume — should on-startup fire again under an id of
+      # its own, it is filed apart, as an inherited env var would be
       hook_id_2 = "env-resume-noorphan-h2-#{rand(100000)}"
       result = run_binary(
         ["on-startup"],
@@ -325,12 +391,9 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
       )
       result[:status].should eq(0)
+      GalaxyLedger::Database.resolve_session_identifier(hook_id_2).should_not eq(ledger_id)
 
-      # Should NOT have created a second session — env var resolves to original
-      GalaxyLedger::Database.resolve_session_identifier(hook_id_2).should eq(ledger_id)
-      GalaxyLedger::Database.list_sessions.size.should eq(1)
-
-      # Step 3: on-resume fires
+      # Step 3: on-resume fires, and merges that fresh session back in
       hook_id_3 = "env-resume-noorphan-h3-#{rand(100000)}"
       result = run_binary(
         ["on-resume"],
@@ -421,7 +484,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       GalaxyLedger::Database.resolve_session_identifier(hook_id_2).should eq(ledger_id)
 
       # Step 3: Exit and resume (new process)
-      #   a. on-startup fires (env var already registered → resolves, no orphan)
+      #   a. on-startup, should it fire under an id of its own, is filed apart
       hook_id_3 = "env-lc2-h3-#{rand(100000)}"
       result = run_binary(
         ["on-startup"],
@@ -429,9 +492,9 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
       )
       result[:status].should eq(0)
-      GalaxyLedger::Database.resolve_session_identifier(hook_id_3).should eq(ledger_id)
+      GalaxyLedger::Database.resolve_session_identifier(hook_id_3).should_not eq(ledger_id)
 
-      #   b. on-resume fires
+      #   b. on-resume fires, and merges that fresh session back in
       hook_id_4 = "env-lc2-h4-#{rand(100000)}"
       result = run_binary(
         ["on-resume"],
@@ -458,6 +521,113 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       [hook_id_1, hook_id_2, hook_id_3, hook_id_4, hook_id_5, env_id].each do |id|
         GalaxyLedger::Database.resolve_session_identifier(id).should eq(ledger_id)
       end
+    end
+  end
+
+  describe "inherited by a claude running inside the session" do
+    it "keeps the nested claude's start, turns, clear and exit in a session of its own" do
+      root_id = "env-inherit-root-#{rand(100000)}"
+      nested_id = "env-inherit-nested-#{rand(100000)}"
+      cleared_id = "env-inherit-cleared-#{rand(100000)}"
+
+      # The root mid-turn, its claude alive, so the nested claude's sweep
+      # would close that turn if the root stopped looking current.
+      with_fake_claude do |root_pid|
+        root = GalaxyLedger::Database.create_session(root_id, claude_pid: root_pid)
+        GalaxyLedger::Hooks::TurnState.write(root_id, "root-turn", "the root's own turn")
+        flush_wal_for(root_id)
+
+        with_recorded_timeline do |log|
+          nested_pid = run_hooks_as_one_claude(root_id, nested_lifecycle(nested_id, cleared_id))
+
+          nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+          nested.should_not eq(root)
+          GalaxyLedger::Database.resolve_session_identifier(cleared_id).should eq(nested)
+          GalaxyLedger::Database.resolve_claude_pid(nested_pid).should eq(nested)
+          GalaxyLedger::Database.get_session_by_id(nested).not_nil!
+            .current_session_identifier.should eq(cleared_id)
+
+          events = wait_for_recorded(log) { |found| found.includes?({nested, "session:ended"}) }
+          # Filtered, as a hook left running by an earlier spec may record too.
+          events.select { |(id, _)| id == root }.should be_empty
+          types = events.select { |(id, _)| id == nested }.map(&.[1])
+          ["session:started", "context:cleared", "session:ended"].each { |type| types.should contain(type) }
+          types.count("turn:initiated").should eq(2)
+          types.count("turn:completed").should eq(2)
+        end
+
+        GalaxyLedger::Database.session_identifiers(root).should eq([root_id])
+        GalaxyLedger::Database.session_pids(root).should eq([root_pid])
+        GalaxyLedger::Database.get_session_by_id(root).not_nil!
+          .current_session_identifier.should eq(root_id)
+        GalaxyLedger::Hooks::TurnState.read(root_id).not_nil!.uuid.should eq("root-turn")
+        GalaxyLedger::Hooks::TurnState.exists?(nested_id).should be_false
+        GalaxyLedger::Hooks::TurnState.exists?(cleared_id).should be_false
+      end
+    ensure
+      GalaxyLedger::Hooks::TurnState.delete(root_id) if root_id
+    end
+
+    it "still resolves the root's own startup, turns, clear, compact, resume and exit to the root" do
+      root_id = "env-inherit-own-#{rand(100000)}"
+      nested_id = "env-inherit-own-nested-#{rand(100000)}"
+      cleared_id = "env-inherit-own-cleared-#{rand(100000)}"
+      compacted_id = "env-inherit-own-compacted-#{rand(100000)}"
+
+      with_recorded_timeline do |log|
+        # The root's claude is this process: run_binary's hooks are its children.
+        run_binary(
+          ["on-startup"],
+          stdin: {"session_id" => root_id, "source" => "startup"}.to_json,
+          extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
+        )
+        root = GalaxyLedger::Database.resolve_session_identifier(root_id).not_nil!
+
+        run_hooks_as_one_claude(root_id, [
+          {"on-startup", {"session_id" => nested_id, "source" => "startup"}},
+          {"on-user-prompt-submit", {"session_id" => nested_id, "prompt" => "the nested claude's turn"}},
+        ])
+        nested = GalaxyLedger::Database.resolve_session_identifier(nested_id).not_nil!
+        nested.should_not eq(root)
+
+        root_env = {"CLAUDE_CLI_SESSION_ID" => root_id}
+        run_binary(["on-user-prompt-submit"], stdin: {"session_id" => root_id, "prompt" => "the root's turn"}.to_json, extra_env: root_env)
+        GalaxyLedger::Hooks::TurnState.exists?(root_id).should be_true
+        run_binary(["on-stop"], stdin: {"session_id" => root_id}.to_json, extra_env: root_env)
+        GalaxyLedger::Hooks::TurnState.exists?(root_id).should be_false
+
+        run_binary(["on-clear"], stdin: {"session_id" => cleared_id, "source" => "clear"}.to_json, extra_env: root_env)
+        GalaxyLedger::Database.resolve_session_identifier(cleared_id).should eq(root)
+        run_binary(["on-compact"], stdin: {"session_id" => compacted_id, "source" => "compact"}.to_json, extra_env: root_env)
+        GalaxyLedger::Database.resolve_session_identifier(compacted_id).should eq(root)
+
+        # Galaxy relaunches the root with --resume, a new process.
+        resumed_pid = run_hooks_as_one_claude(compacted_id, [
+          {"on-resume", {"session_id" => compacted_id, "source" => "resume"}},
+          {"on-user-prompt-submit", {"session_id" => compacted_id, "prompt" => "the root's resumed turn"}},
+          {"on-stop", {"session_id" => compacted_id}},
+          {"on-session-end", {"session_id" => compacted_id, "reason" => "other"}},
+        ])
+        GalaxyLedger::Database.resolve_claude_pid(resumed_pid).should eq(root)
+
+        events = wait_for_recorded(log) { |found| found.includes?({root, "session:ended"}) }
+        root_types = events.select { |(id, _)| id == root }.map(&.[1])
+        ["session:started", "context:cleared", "context:compacted", "session:resumed", "session:ended"].each do |type|
+          root_types.should contain(type)
+        end
+        root_types.count("turn:initiated").should eq(2)
+        root_types.count("turn:completed").should eq(2)
+        root_types.should_not contain("turn:abandoned")
+        nested_types = events.select { |(id, _)| id == nested }.map(&.[1])
+        nested_types.should contain("session:started")
+        nested_types.should contain("turn:initiated")
+      end
+
+      GalaxyLedger::Database.list_sessions.size.should eq(2)
+      root = GalaxyLedger::Database.resolve_session_identifier(root_id).not_nil!
+      GalaxyLedger::Database.get_session_by_id(root).not_nil!
+        .current_session_identifier.should eq(compacted_id)
+      GalaxyLedger::Database.session_identifiers(root).sort.should eq([root_id, cleared_id, compacted_id].sort)
     end
   end
 end
