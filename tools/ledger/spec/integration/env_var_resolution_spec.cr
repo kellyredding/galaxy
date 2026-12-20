@@ -680,7 +680,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       GalaxyLedger::Database.session_identifiers(root).sort.should eq([root_id, cleared_id, compacted_id].sort)
     end
 
-    it "still moves the root to its new id on /clear when its pid can't be read, once its nested claude has exited" do
+    it "still moves the root to its new id on /clear when its pid can't be read, beside a nested claude" do
       root_id = "env-inherit-pidfail-root-#{rand(100000)}"
       nested_id = "env-inherit-pidfail-nested-#{rand(100000)}"
       cleared_id = "env-inherit-pidfail-cleared-#{rand(100000)}"

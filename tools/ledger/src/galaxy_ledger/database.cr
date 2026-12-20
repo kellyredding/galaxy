@@ -1177,30 +1177,6 @@ module GalaxyLedger
       end
     end
 
-    # Whether any session's context holds value under key. Raises on a read
-    # error.
-    def self.session_context_holds?(key : String, value : String) : Bool
-      open do |db|
-        !db.query_one?(
-          "SELECT 1 FROM ledger_sessions WHERE json_extract(context, ?) = ? LIMIT 1",
-          "$.#{key}", value,
-          as: Int64,
-        ).nil?
-      end
-    end
-
-    # The current claude pid of each session whose context holds value under
-    # key. Raises on a read error.
-    def self.context_claude_pids(key : String, value : String) : Array(Int64)
-      open do |db|
-        db.query_all(
-          "SELECT current_claude_pid FROM ledger_sessions WHERE json_extract(context, ?) = ? AND current_claude_pid IS NOT NULL",
-          "$.#{key}", value,
-          as: Int64,
-        )
-      end
-    end
-
     # Get a session record by PK
     def self.get_session_by_id(ledger_session_id : Int64) : SessionRecord?
       return nil if ledger_session_id <= 0

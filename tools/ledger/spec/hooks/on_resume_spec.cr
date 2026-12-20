@@ -351,24 +351,29 @@ describe "OnResume resolves to original session via env var" do
       .current_session_identifier.should eq(root_id)
   end
 
-  it "resolves nothing when the lookup of the resume's own id fails beside a claude filed apart" do
+  it "still resumes into the env var's session when the lookup of its id fails after a claude was filed apart" do
     root_id = "resume-idfail-root-#{Random.rand(10000)}"
     root = GalaxyLedger::Database.create_session(root_id, claude_pid: 99994_i64)
-    nested_id = "resume-idfail-nested-#{Random.rand(10000)}"
-    GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => root_id}.to_json)
-    unreadable_identifier(nested_id)
+    GalaxyLedger::Database.upsert_session_file(root, "/original/idfail-root.cr", :read)
+    GalaxyLedger::Database.create_session(
+      "resume-idfail-nested-#{Random.rand(10000)}",
+      context: {"inherited_session_id" => root_id}.to_json,
+    )
+    resumed_id = "resume-idfail-root-new-#{Random.rand(10000)}"
+    GalaxyLedger::Database.register_session_identifier(root, resumed_id)
+    unreadable_identifier(resumed_id)
 
     result = run_binary(
       ["on-resume"],
-      stdin: {"session_id" => nested_id}.to_json,
+      stdin: {"session_id" => resumed_id}.to_json,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
     )
     result[:status].should eq(0)
 
-    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should be_nil
-    GalaxyLedger::Database.session_pids(root).should eq([99994_i64])
+    JSON.parse(result[:output])["systemMessage"].as_s.should contain("1 session file")
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(root)
     GalaxyLedger::Database.get_session_by_id(root).not_nil!
-      .current_session_identifier.should eq(root_id)
+      .current_session_identifier.should eq(resumed_id)
   end
 
   it "still resumes into the env var's session when the lookup of its id fails and nothing was filed apart" do

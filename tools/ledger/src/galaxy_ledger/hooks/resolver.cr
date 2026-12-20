@@ -11,9 +11,9 @@ module GalaxyLedger
     # One exception to the order: a claude that OnStartup filed apart because
     # it inherited the env var resolves by its PID, and the env var is never
     # registered against its session. When that note can't be read while the
-    # env var names another session, nothing resolves; nor when the PID can't
-    # be read, a claude filed apart from the env var's session still runs, and
-    # the hook's own id can't say which of the two fired it.
+    # env var names another session, nothing resolves. When the PID can't be
+    # read, the env var's session stands unless the hook's own id reads as a
+    # session filed apart from it.
     #
     # After resolving (or creating), registers mappings for all available
     # inputs so future lookups from any tier succeed.
@@ -24,12 +24,6 @@ module GalaxyLedger
 
       # The session-context key OnStartup records an inherited env var under.
       INHERITED_KEY = "inherited_session_id"
-
-      # The pause before each retry of a PID read that failed.
-      PID_READ_RETRIES = [50.milliseconds, 200.milliseconds]
-
-      # Swappable so specs can fail a read once without breaking the database.
-      class_property pid_reader : Proc(Int64, Int64?) = ->(pid : Int64) { Database.lookup_claude_pid(pid) }
 
       # Resolve to an existing ledger_session_id, optionally creating a new
       # session as a last resort.
@@ -56,11 +50,10 @@ module GalaxyLedger
         # 2. PID (Process.ppid), which outranks the env var only for a claude
         # filed apart from the session that env var names.
         pid_session_id = begin
-          read_claude_pid(claude_pid)
+          Database.lookup_claude_pid(claude_pid)
         rescue
           if (lid = ledger_session_id) && (env_id = env_session_id)
             ledger_session_id = without_pid(lid, env_id, stdin_session_id)
-            return nil unless ledger_session_id
           end
           nil
         end
@@ -122,58 +115,21 @@ module GalaxyLedger
         nil
       end
 
-      # Whether no session was filed apart from the one the env var names, so
-      # the env var can mean only that one. False when that can't be read.
-      def self.nothing_filed_apart?(env_session_id : String) : Bool
-        !Database.session_context_holds?(INHERITED_KEY, env_session_id)
-      rescue
-        false
-      end
-
-      # Whether no claude filed apart from the env var's session still runs, so
-      # a hook can only be that session's. True when that can't be read, as it
-      # was before any claude was filed apart.
-      def self.nothing_running_apart?(env_session_id : String) : Bool
-        Database.context_claude_pids(INHERITED_KEY, env_session_id)
-          .none? { |pid| TurnState.claude_process?(pid) }
-      rescue
-        true
-      end
-
-      # Each attempt may also wait out the database's busy timeout, so the
-      # retries stay few.
-      private def self.read_claude_pid(claude_pid : Int64) : Int64?
-        PID_READ_RETRIES.each do |pause|
-          begin
-            return pid_reader.call(claude_pid)
-          rescue
-            sleep pause
-          end
-        end
-        pid_reader.call(claude_pid)
-      end
-
-      # The session of a hook whose PID couldn't be read: the env var's, unless
-      # a claude filed apart from it still runs, when only the hook's own id can
-      # say which of them fired it. Nil when that can't either.
+      # The session of a hook whose PID couldn't be read: the one its own id
+      # reads as, when that was filed apart from the env var's, and otherwise,
+      # any read that fails included, the env var's.
       private def self.without_pid(
         env_ledger_session_id : Int64,
         env_session_id : String,
         stdin_session_id : String?,
-      ) : Int64?
-        if (sid = stdin_session_id) && !sid.empty?
-          return env_ledger_session_id if sid == env_session_id
-          own = Database.lookup_session_identifier(sid)
-          return env_ledger_session_id if own == env_ledger_session_id
-          if own
-            apart = filed_apart?(own, env_session_id)
-            return nil if apart.nil?
-            return own if apart
-          end
-        end
-        nothing_running_apart?(env_session_id) ? env_ledger_session_id : nil
+      ) : Int64
+        sid = stdin_session_id
+        return env_ledger_session_id if sid.nil? || sid.empty? || sid == env_session_id
+        own = Database.lookup_session_identifier(sid)
+        return own if own && own != env_ledger_session_id && filed_apart?(own, env_session_id)
+        env_ledger_session_id
       rescue
-        nil
+        env_ledger_session_id
       end
     end
   end
