@@ -9,7 +9,6 @@ struct SessionStatusDot: View {
     @ObservedObject var session: Session
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isPulsePhase = false
 
     /// Theme-adaptive stroke to define the dot edge against light backgrounds
     private var strokeColor: Color {
@@ -19,42 +18,13 @@ struct SessionStatusDot: View {
     }
 
     var body: some View {
-        Circle()
-            .fill(statusColor)
-            .overlay(
-                Circle()
-                    .stroke(strokeColor, lineWidth: 0.5)
-            )
-            .frame(width: 8, height: 8)
-            .opacity(isPulsePhase ? 0.3 : 1.0)
-            .animation(pulseAnimation, value: isPulsePhase)
-            .onChange(of: session.isInTurn) { _, newValue in
-                isPulsePhase = newValue
-            }
-    }
-
-    /// The pulse curve, scoped to this view rather than handed to
-    /// `withAnimation`.
-    ///
-    /// `withAnimation` puts its curve on the transaction and not on a
-    /// view, so every animatable change committed in the same update
-    /// pass inherits it — and a `repeatForever` curve inherited by a
-    /// *frame* never ends, because there is no completion to return it
-    /// to rest. A sibling row's `ViewThatFits` measuring its CWD line in
-    /// the pass where some session began a turn would then slide back
-    /// and forth on this 0.6s autoreversing cycle for the life of the
-    /// window, and rows joined that state one at a time for as long as
-    /// the app stayed up. Scoped here, the curve reaches nothing but
-    /// this circle's opacity.
-    ///
-    /// The same shape the refresh spinner in `ArtifactsView` already
-    /// uses, which repeats forever without leaking for exactly this
-    /// reason.
-    private var pulseAnimation: Animation {
-        session.isInTurn
-            ? .easeInOut(duration: 0.6)
-                .repeatForever(autoreverses: true)
-            : .easeInOut(duration: 0.3)
+        PulsingDot(
+            fill: statusColor,
+            stroke: strokeColor,
+            isPulsing: session.isInTurn
+        )
+        .frame(width: 8, height: 8)
+        .allowsHitTesting(false)
     }
 
     private var statusColor: Color {

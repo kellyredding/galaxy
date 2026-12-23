@@ -173,12 +173,7 @@ struct AgentsView: View {
         }
         .listNavigation(
             from: sessionManager,
-            isActive: {
-                sessionManager.activeTab == .agents
-                    && session.id
-                        == sessionManager.activeSessionId
-                    && selectedAgent == nil
-            },
+            isActive: { isOnScreen && selectedAgent == nil },
             onAction: { action in
                 switch action {
                 case .up:
@@ -456,15 +451,21 @@ struct AgentsView: View {
         colorScheme == .dark ? .yellow : Color(red: 0.75, green: 0.5, blue: 0.0)
     }
 
+    /// This session is the active one and its Agents tab is showing.
+    private var isOnScreen: Bool {
+        sessionManager.activeTab == .agents
+            && session.id == sessionManager.activeSessionId
+    }
+
     /// What a waiting agent's leftover tasks are, aged, under its row. Redrawn
     /// each minute, since nothing else redraws the list while an agent waits.
     private func waitingLine(_ agent: AgentRun) -> some View {
         let tasks = session.waitingOn.filter { $0.agentId == agent.agentId }
-        return SwiftUI.TimelineView(.everyMinute) { context in
+        return MinuteRefreshing(isOnScreen: isOnScreen) { now in
             (Text("Waiting on: ")
                 .fontWeight(.semibold)
                 .foregroundColor(waitingLabelColor)
-                + Text(WaitingAgentsText.rowLine(tasks, now: context.date))
+                + Text(WaitingAgentsText.rowLine(tasks, now: now))
                 .foregroundColor(.secondary))
                 .chromeFont(size: fontSize.caption)
                 .lineLimit(1)
@@ -477,7 +478,7 @@ struct AgentsView: View {
     private func waitingSection(_ agent: AgentRun) -> some View {
         let tasks = session.waitingOn.filter { $0.agentId == agent.agentId }
         return detailSection("Waiting on") {
-            SwiftUI.TimelineView(.everyMinute) { context in
+            MinuteRefreshing(isOnScreen: isOnScreen) { now in
                 VStack(alignment: .leading, spacing: 4) {
                     if tasks.isEmpty {
                         Text("Background tasks it launched (named within a minute)")
@@ -485,7 +486,7 @@ struct AgentsView: View {
                     }
                     ForEach(tasks, id: \.taskId) { task in
                         WaitingTaskLine(
-                            task: task, now: context.date,
+                            task: task, now: now,
                             size: fontSize.caption, ageSize: fontSize.caption)
                     }
                     Text("Stopping the session or restarting Galaxy kills these.")

@@ -327,6 +327,21 @@ targets:
       base:
         SWIFT_VERSION: "5.10"
 
+  # The status dot's layer animation and the waiting line's clock, hosted in a
+  # window that is never ordered in. The two views take nothing from the app but
+  # a Session, which the smoke stands in for. Sorts after GalaxyApp.
+  RedrawSmoke:
+    type: tool
+    platform: macOS
+    sources:
+      - GalaxyApp/Views/SessionStatusDot.swift
+      - GalaxyApp/Views/PulsingDot.swift
+      - GalaxyApp/Views/MinuteRefreshing.swift
+      - RedrawSmoke
+    settings:
+      base:
+        SWIFT_VERSION: "5.10"
+
   # What Galaxy hands the file index, with the index a closure: `Models/FileIndex/`
   # stays Foundation-only, as ListSmoke's folder does. Sorts after GalaxyApp.
   IndexSmoke:
@@ -360,3 +375,4 @@ schemes:
         RequestSmoke: all
         PublishSmoke: all
         IndexSmoke: all
+        RedrawSmoke: all
