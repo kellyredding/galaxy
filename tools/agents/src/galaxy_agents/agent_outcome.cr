@@ -21,43 +21,69 @@ module GalaxyAgents
     record ErrorDeath, message : String, died_at : String?
 
     # A cancellation the parent wrote down, with the moment it happened.
-    record Cancellation, died_at : String?
+    record Cancellation, died_at : String
 
     DEFAULT_MESSAGE   = "Agent ended on an API error"
     CANCELLED_MESSAGE = "Agent stopped by request"
 
     # The marker a cancellation leaves in the parent transcript. Matched as a
-    # literal rather than by parsing every line as JSON: these sessions reach
-    # several megabytes and the sweep reads one per running row on every tick,
-    # so the common answer — no match anywhere — has to cost a substring scan
-    # rather than a parse of every record in the session.
+    # literal before any line is parsed: these sessions reach several megabytes
+    # and the sweep reads one per running row on every tick, so the common
+    # answer — no match anywhere — has to cost a substring scan rather than a
+    # parse of every record in the session.
     CANCEL_MARKER = "Successfully stopped task"
 
-    # Where Claude Code keeps subagent transcripts, two levels down:
-    # projects/<project>/<session-uuid>/subagents/agent-<id>.jsonl
+    # The stop writes the interruption into the agent's own transcript up to
+    # 44 ms after the parent's record of it, over the 37 stops measured.
+    STOP_TRAILS = 1.second
+
+    DB_TIME = "%Y-%m-%d %H:%M:%S"
+
+    # The transcript of an agent whose session transcript is known. It may not
+    # exist yet: SubagentStart fires at about the moment it is created.
+    def self.transcript_beside(
+      parent_transcript_path : String, agent_id : String,
+    ) : String?
+      return nil unless parent_transcript_path.ends_with?(".jsonl")
+      "#{parent_transcript_path.rchop(".jsonl")}/subagents/agent-#{agent_id}.jsonl"
+    end
+
     def self.transcript_path(agent_id : String) : String?
-      return nil if agent_id.empty?
+      find_transcripts([agent_id])[agent_id]?
+    end
+
+    # projects/<project>/<session-uuid>/subagents/agent-<id>.jsonl, by agent id.
+    # Several sessions can hold a copy; only the newest is still written to.
+    def self.find_transcripts(agent_ids : Array(String)) : Hash(String, String)
+      found = {} of String => String
+      ids = agent_ids.reject(&.empty?)
+      return found if ids.empty?
 
       root = GalaxyAgents::CLAUDE_CONFIG_DIR / "projects"
-      Dir.glob(
-        "#{root}/*/*/subagents/agent-#{agent_id}.jsonl",
-      ).first?
+      dirs = Dir.glob("#{root}/*/*/subagents")
+      ids.each do |id|
+        copies = dirs.compact_map do |dir|
+          path = "#{dir}/agent-#{id}.jsonl"
+          File.info?(path).try { |info| {info.modification_time, path} }
+        end
+        if newest = copies.max_by?(&.[0])
+          found[id] = newest[1]
+        end
+      end
+      found
     rescue
-      nil
+      {} of String => String
     end
 
     # The death the agent declared, or nil for anything else.
     #
-    # Located by glob rather than a stored path: `agent_id` is unique across
-    # every row ever recorded, so at most one file can match and nothing has
-    # to have been persisted when the agent started. That also means rows
-    # stranded before this code existed are recoverable.
-    #
     # Every uncertain answer is nil — a clean final record, a missing file, an
     # unreadable one, a line that will not parse. Each of those means "not
     # proven dead", and the caller keeps the row.
-    def self.error_death(agent_id : String) : ErrorDeath?
-      path = transcript_path(agent_id)
+    def self.error_death(
+      agent_id : String,
+      path : String? = transcript_path(agent_id),
+    ) : ErrorDeath?
       return nil unless path
 
       last = last_line(path)
@@ -76,7 +102,8 @@ module GalaxyAgents
       nil
     end
 
-    # Whether the parent recorded stopping this agent.
+    # Whether the parent recorded stopping this agent, and nothing happened to
+    # the agent since. `last_seen` is when its row last started or waited.
     #
     # `SubagentStop` does not fire for a cancellation — spawning an agent,
     # killing it, and polling for eighteen seconds leaves the row `running`
@@ -90,85 +117,87 @@ module GalaxyAgents
     # transcript. Nothing here infers a stop from silence, which is what rules
     # transcript staleness out: an agent cancelled a minute ago and one
     # thinking for a minute leave identical files.
-    def self.cancellation(agent_id : String) : Cancellation?
-      return nil if agent_id.empty?
-
-      path = transcript_path(agent_id)
-      return nil unless path
+    def self.cancellation(
+      agent_id : String,
+      path : String? = transcript_path(agent_id),
+      last_seen : String? = nil,
+    ) : Cancellation?
+      return nil if agent_id.empty? || path.nil?
 
       parent = parent_transcript_path(path)
       return nil unless parent && File.exists?(parent)
 
-      File.each_line(parent) do |line|
-        next unless line.includes?(CANCEL_MARKER)
-        next unless names_agent?(line, agent_id)
-        return Cancellation.new(died_at: line_timestamp(line))
-      end
-      nil
+      stopped = last_stop(parent, agent_id)
+      return nil unless stopped
+
+      # The row keeps whole seconds, so a tie can't be ordered and is kept.
+      died_at = stopped.to_s(DB_TIME)
+      return nil if last_seen && last_seen >= died_at
+      return nil if active_after?(path, stopped + STOP_TRAILS)
+
+      Cancellation.new(died_at: died_at)
     rescue
       nil
     end
 
-    # Whether a marker line names *this* agent and not one whose id merely
-    # contains it.
+    # When the parent last stopped this agent.
     #
-    # A plain `includes?` closes the wrong row: cancel `abcdef` and an agent
-    # called `abc` matches the same line, and `stop_agent` will not move a
-    # terminal row back. Ids are long and random enough that a collision is
-    # unlikely rather than impossible, and "unlikely" is the wrong standard
-    # for a write that cannot be undone.
-    #
-    # Both sides are checked because the id can be embedded either way, and
-    # the surrounding characters in the payload — a quote, a space, a
-    # bracket — are never identifier characters.
-    private def self.names_agent?(
-      line : String, agent_id : String,
-    ) : Bool
-      offset = 0
-      while found = line.index(agent_id, offset)
-        before = found == 0 ? nil : line[found - 1]
-        after_index = found + agent_id.size
-        after = after_index < line.size ? line[after_index] : nil
+    # Read from the TaskStop's own result: the marker's text and an agent's id
+    # also share a line in a prompt that quotes both, or in a saved API request.
+    private def self.last_stop(parent : String, agent_id : String) : Time?
+      quoted_id = agent_id.to_json
+      latest : Time? = nil
 
-        unless identifier_char?(before) || identifier_char?(after)
-          return true
-        end
-        offset = found + 1
+      File.each_line(parent) do |line|
+        next unless line.includes?(CANCEL_MARKER) && line.includes?(quoted_id)
+
+        entry = parse_object(line)
+        result = entry.try(&.["toolUseResult"]?).try(&.as_h?)
+        next unless entry && result
+        next unless result["task_id"]?.try(&.as_s?) == agent_id
+        next unless result["message"]?.try(&.as_s?).try(&.starts_with?(CANCEL_MARKER))
+
+        at = record_time(entry)
+        latest = at if at && (latest.nil? || at > latest)
+      end
+      latest
+    end
+
+    # Whether the agent wrote anything later than `time`. A record that can't
+    # be read counts, since it may be one being written now.
+    private def self.active_after?(path : String, time : Time) : Bool
+      File.each_line(path) do |line|
+        next if line.blank?
+        entry = parse_object(line)
+        return true unless entry
+        at = record_time(entry)
+        return true if at && at > time
       end
       false
     end
 
-    private def self.identifier_char?(char : Char?) : Bool
-      return false unless char
-      char.ascii_alphanumeric? || char == '-' || char == '_'
+    private def self.parse_object(line : String) : Hash(String, JSON::Any)?
+      JSON.parse(line).as_h?
+    rescue JSON::ParseException
+      nil
+    end
+
+    private def self.record_time(entry : Hash(String, JSON::Any)) : Time?
+      entry["timestamp"]?.try(&.as_s?).try { |raw| Time.parse_rfc3339(raw).to_utc }
+    rescue Time::Format::Error
+      nil
     end
 
     # The session transcript that owns a subagent transcript.
     #
     # `…/<session>/subagents/agent-<id>.jsonl` sits beside `…/<session>.jsonl`,
-    # so the parent is two directories up with the extension put back. Derived
-    # rather than stored, for the same reason the agent transcript is globbed:
-    # rows written before this existed stay recoverable.
+    # so the parent is two directories up with the extension put back.
     private def self.parent_transcript_path(
       agent_path : String,
     ) : String?
       session_dir = File.dirname(File.dirname(agent_path))
       return nil if session_dir.empty? || session_dir == "."
       "#{session_dir}.jsonl"
-    rescue
-      nil
-    end
-
-    # The record's own time, or nil when the line will not parse.
-    #
-    # Separated from `cancellation` so a parse failure cannot reach that
-    # method's rescue and turn a cancellation we have already proven back into
-    # "not proven". A matched marker is proof the stop happened; only *when* is
-    # in doubt, and the caller stamps its own time for a nil.
-    private def self.line_timestamp(line : String) : String?
-      normalized_timestamp(
-        JSON.parse(line)["timestamp"]?.try(&.as_s?),
-      )
     rescue
       nil
     end
@@ -235,14 +264,13 @@ module GalaxyAgents
     ) : String?
       return nil unless raw
 
-      Time.parse_rfc3339(raw).to_utc
-        .to_s("%Y-%m-%d %H:%M:%S")
+      Time.parse_rfc3339(raw).to_utc.to_s(DB_TIME)
     rescue
       nil
     end
 
     private def self.parse_db_time(value : String) : Time?
-      Time.parse_utc(value, "%Y-%m-%d %H:%M:%S")
+      Time.parse_utc(value, DB_TIME)
     rescue
       nil
     end

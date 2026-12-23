@@ -34,6 +34,11 @@ class AgentsQueryService {
         defaultTimeout: 5
     )
 
+    /// Reconcile reads every live agent's transcripts, which takes far longer
+    /// than a query on a loaded machine.
+    private static let reconcileTimeout: TimeInterval = 30
+    private let reconciles = OneAtATime()
+
     /// One agent's full record. Its own lane, so opening an agent never
     /// cancels a list refresh; opening another one supersedes it.
     private let detailRunner = ProcessRunner(
@@ -149,13 +154,18 @@ class AgentsQueryService {
     /// invocation therefore covers every session at once,
     /// which also keeps the tick to a single subprocess no
     /// matter how many sessions are open.
-    func reconcile() async throws -> ReconcileResult {
-        let data = try await runMutationCLI(
-            args: ["reconcile"]
-        )
-        return try JSONDecoder().decode(
-            ReconcileResult.self, from: data
-        )
+    ///
+    /// Nil when the last one is still running.
+    func reconcile() async throws -> ReconcileResult? {
+        try await reconciles.run {
+            let data = try await runMutationCLI(
+                args: ["reconcile"],
+                timeout: Self.reconcileTimeout
+            )
+            return try JSONDecoder().decode(
+                ReconcileResult.self, from: data
+            )
+        }
     }
 
     /// Mark a single agent as abandoned. Idempotent — the
@@ -214,13 +224,13 @@ class AgentsQueryService {
 
     /// Mutation-lane subprocess runner. Uses `mutationRunner` and
     /// never cancels reads — a concurrent polling read must not
-    /// terminate an in-flight write. Short-lived; callers should
-    /// not fire overlapping mutations.
+    /// terminate an in-flight write.
     private func runMutationCLI(
-        args: [String]
+        args: [String],
+        timeout: TimeInterval? = nil
     ) async throws -> Data {
         do {
-            return try await mutationRunner.run(args: args)
+            return try await mutationRunner.run(args: args, timeout: timeout)
         } catch {
             throw Self.mapError(error)
         }

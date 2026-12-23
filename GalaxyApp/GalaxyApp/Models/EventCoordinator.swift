@@ -1132,8 +1132,12 @@ final class EventCoordinator {
 
         Task {
             do {
-                let result = try await AgentsQueryService
+                guard let result = try await AgentsQueryService
                     .shared.reconcile()
+                else {
+                    GalaxyLog.events("reconcile not started: the last one is still running")
+                    return
+                }
 
                 await MainActor.run {
                     if result.skipped {

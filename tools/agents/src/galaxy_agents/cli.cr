@@ -172,8 +172,12 @@ module GalaxyAgents
 
       # Read description from .meta.json (best-effort)
       description : String? = nil
+      transcript_path : String? = nil
       if ptp = parent_transcript_path
         description = MetaReader.read_description(
+          ptp, agent_id,
+        )
+        transcript_path = AgentOutcome.transcript_beside(
           ptp, agent_id,
         )
       end
@@ -205,6 +209,7 @@ module GalaxyAgents
         agent_id,
         agent_type,
         description,
+        transcript_path,
       )
 
       # Timeline event + socket signal (fire-and-forget)
@@ -603,124 +608,33 @@ module GalaxyAgents
       finished = [] of Database::RunningOwner
       still_waiting = [] of {Database::RunningOwner, Array(BackgroundWork::Launch)}
 
-      Database.running_with_owner_pids.each do |row|
-        if death = AgentOutcome.error_death(row.agent_id)
+      rows = Database.running_with_owner_pids
+      transcripts = live_transcripts(rows, save: !dry_run)
+
+      # Each row is written as it is judged, so a sweep that runs
+      # out of time keeps what it had found.
+      rows.each do |row|
+        path = transcripts[row.agent_id]?
+        if death = AgentOutcome.error_death(row.agent_id, path)
           died << {row, death}
-        elsif cancel = AgentOutcome.cancellation(row.agent_id)
+          record_death(row, death) unless dry_run
+        elsif (cancel = AgentOutcome.cancellation(row.agent_id, path, row.updated_at)) && as_read?(row)
           # Above liveness for the reason stated there: the parent
           # wrote this down, so it is a fact rather than a
           # deduction, and it holds while the session runs on.
           cancelled << {row, cancel}
+          record_cancellation(row, cancel) unless dry_run
         elsif !ProcessLiveness.claude_alive?(row.owner_pid)
           orphaned << row
+          record_orphan(row) unless dry_run
         elsif row.waiting?
-          pending = outstanding_work(row)
-          if waiting_done?(row, pending)
+          pending = outstanding_work(row, path)
+          if waiting_done?(row, path, pending)
             finished << row
+            record_finish(row) unless dry_run
           else
             still_waiting << {row, pending}
           end
-        end
-      end
-
-      unless dry_run
-        died.each do |(row, death)|
-          # The ordinary completion write, so a recovered row
-          # ends up the same shape a normal stop would have left.
-          recorded = Database.stop_agent(
-            row.ledger_session_id,
-            row.agent_id,
-            "failed",
-            last_message: death.message,
-            duration_ms: AgentOutcome.duration_ms(
-              started_at: row.started_at,
-              died_at: death.died_at,
-            ),
-            completed_at: death.died_at,
-          )
-          next unless recorded
-
-          TimelinePublisher.agent_failed(
-            row.ledger_session_id,
-            agent_id: row.agent_id,
-            agent_type: row.agent_type,
-            duration_ms: AgentOutcome.duration_ms(
-              started_at: row.started_at,
-              died_at: death.died_at,
-            ) || 0_i64,
-            prompt: nil,
-            last_message: death.message,
-          )
-        end
-
-        cancelled.each do |(row, cancel)|
-          # `canceled` rather than any status already in use.
-          # Not `failed`, because nothing failed. Not
-          # `abandoned`, because the owner is alive — which is
-          # the case this exists for. And not `stopped`, which
-          # a normal completion writes, so reusing it would
-          # hide that the agent never finished its work.
-          recorded = Database.stop_agent(
-            row.ledger_session_id,
-            row.agent_id,
-            "canceled",
-            last_message: AgentOutcome::CANCELLED_MESSAGE,
-            duration_ms: AgentOutcome.duration_ms(
-              started_at: row.started_at,
-              died_at: cancel.died_at,
-            ),
-            completed_at: cancel.died_at,
-          )
-          next unless recorded
-
-          TimelinePublisher.agent_failed(
-            row.ledger_session_id,
-            agent_id: row.agent_id,
-            agent_type: row.agent_type,
-            duration_ms: AgentOutcome.duration_ms(
-              started_at: row.started_at,
-              died_at: cancel.died_at,
-            ) || 0_i64,
-            prompt: nil,
-            last_message: AgentOutcome::CANCELLED_MESSAGE,
-          )
-        end
-
-        orphaned.each do |row|
-          agent = Database.abandon_agent(
-            row.ledger_session_id, row.agent_id,
-          )
-          next unless agent
-
-          # Same publication a manual abandon makes. The
-          # timeline opened a duration for this agent at start
-          # and needs its close, or the bar runs forever.
-          TimelinePublisher.agent_abandoned(
-            row.ledger_session_id,
-            agent_id: agent.agent_id,
-            agent_type: agent.agent_type,
-          )
-        end
-
-        finished.each do |row|
-          # Timed from the pause, which is when the agent last worked.
-          recorded = Database.stop_agent(
-            row.ledger_session_id,
-            row.agent_id,
-            "stopped",
-            duration_ms: row.duration_ms,
-            completed_at: row.completed_at,
-          )
-          next unless recorded
-
-          TimelinePublisher.agent_stopped(
-            row.ledger_session_id,
-            agent_id: row.agent_id,
-            agent_type: row.agent_type,
-            duration_ms: row.duration_ms || 0_i64,
-            prompt: nil,
-            last_message: nil,
-          )
         end
       end
 
@@ -834,6 +748,133 @@ module GalaxyAgents
             end
           end
         end,
+      )
+    end
+
+    # Each live agent's transcript: the one its row names, or for a row that
+    # names none, or one that isn't there, the one found on disk and kept.
+    private def self.live_transcripts(
+      rows : Array(Database::RunningOwner), save : Bool,
+    ) : Hash(String, String)
+      paths = {} of String => String
+      unplaced = [] of Database::RunningOwner
+      rows.each do |row|
+        path = row.transcript_path
+        if path && File.exists?(path)
+          paths[row.agent_id] = path
+        else
+          unplaced << row
+        end
+      end
+
+      found = AgentOutcome.find_transcripts(unplaced.map(&.agent_id))
+      unplaced.each do |row|
+        next unless path = found[row.agent_id]?
+        paths[row.agent_id] = path
+        Database.save_transcript_path(row.ledger_session_id, row.agent_id, path) if save
+      end
+      paths
+    end
+
+    # Whether the row hasn't moved since the sweep read it: an agent can be
+    # resumed while the sweep is still on the rows before it.
+    private def self.as_read?(row : Database::RunningOwner) : Bool
+      Database.get_agent(row.ledger_session_id, row.agent_id)
+        .try(&.updated_at) == row.updated_at
+    end
+
+    private def self.record_death(row : Database::RunningOwner, death : AgentOutcome::ErrorDeath) : Nil
+      duration_ms = AgentOutcome.duration_ms(
+        started_at: row.started_at,
+        died_at: death.died_at,
+      )
+      # The ordinary completion write, so a recovered row
+      # ends up the same shape a normal stop would have left.
+      recorded = Database.stop_agent(
+        row.ledger_session_id,
+        row.agent_id,
+        "failed",
+        last_message: death.message,
+        duration_ms: duration_ms,
+        completed_at: death.died_at,
+      )
+      return unless recorded
+
+      TimelinePublisher.agent_failed(
+        row.ledger_session_id,
+        agent_id: row.agent_id,
+        agent_type: row.agent_type,
+        duration_ms: duration_ms || 0_i64,
+        prompt: nil,
+        last_message: death.message,
+      )
+    end
+
+    private def self.record_cancellation(row : Database::RunningOwner, cancel : AgentOutcome::Cancellation) : Nil
+      duration_ms = AgentOutcome.duration_ms(
+        started_at: row.started_at,
+        died_at: cancel.died_at,
+      )
+      # `canceled` rather than any status already in use.
+      # Not `failed`, because nothing failed. Not
+      # `abandoned`, because the owner is alive — which is
+      # the case this exists for. And not `stopped`, which
+      # a normal completion writes, so reusing it would
+      # hide that the agent never finished its work.
+      recorded = Database.stop_agent(
+        row.ledger_session_id,
+        row.agent_id,
+        "canceled",
+        last_message: AgentOutcome::CANCELLED_MESSAGE,
+        duration_ms: duration_ms,
+        completed_at: cancel.died_at,
+      )
+      return unless recorded
+
+      TimelinePublisher.agent_failed(
+        row.ledger_session_id,
+        agent_id: row.agent_id,
+        agent_type: row.agent_type,
+        duration_ms: duration_ms || 0_i64,
+        prompt: nil,
+        last_message: AgentOutcome::CANCELLED_MESSAGE,
+      )
+    end
+
+    private def self.record_orphan(row : Database::RunningOwner) : Nil
+      agent = Database.abandon_agent(
+        row.ledger_session_id, row.agent_id,
+      )
+      return unless agent
+
+      # Same publication a manual abandon makes. The
+      # timeline opened a duration for this agent at start
+      # and needs its close, or the bar runs forever.
+      TimelinePublisher.agent_abandoned(
+        row.ledger_session_id,
+        agent_id: agent.agent_id,
+        agent_type: agent.agent_type,
+      )
+    end
+
+    private def self.record_finish(row : Database::RunningOwner) : Nil
+      # Timed from the pause, which is when the agent last worked.
+      recorded = Database.stop_agent(
+        row.ledger_session_id,
+        row.agent_id,
+        "stopped",
+        duration_ms: row.duration_ms,
+        completed_at: row.completed_at,
+      )
+      return unless recorded
+
+      TimelinePublisher.agent_stopped(
+        row.ledger_session_id,
+        agent_id: row.agent_id,
+        agent_type: row.agent_type,
+        duration_ms: row.duration_ms || 0_i64,
+        prompt: nil,
+        last_message: nil,
       )
     end
 
@@ -1401,31 +1442,27 @@ module GalaxyAgents
     # back without waking it, or it has waited longer than anything should.
     private def self.waiting_done?(
       row : Database::RunningOwner,
+      path : String?,
       pending : Array(BackgroundWork::Launch),
     ) : Bool
       if paused = row.completed_at.try { |at| Time.parse_utc(at, "%Y-%m-%d %H:%M:%S") rescue nil }
         return true if Time.utc - paused >= max_wait
       end
 
-      path = waiting_transcript(row)
       return false unless path
       pending.empty? && BackgroundWork.quiet?(path, waiting_grace)
     end
 
     # The background work a waiting agent launched and has not heard back from.
-    private def self.outstanding_work(row : Database::RunningOwner) : Array(BackgroundWork::Launch)
-      path = waiting_transcript(row)
+    private def self.outstanding_work(
+      row : Database::RunningOwner, path : String?,
+    ) : Array(BackgroundWork::Launch)
       return [] of BackgroundWork::Launch unless path
 
       BackgroundWork.outstanding_launches(
         path,
         BackgroundWork.session_transcripts(path, row.ledger_session_id),
       )
-    end
-
-    private def self.waiting_transcript(row : Database::RunningOwner) : String?
-      path = row.transcript_path || AgentOutcome.transcript_path(row.agent_id)
-      path if path && File.exists?(path)
     end
 
     # Determine if a stopped agent succeeded or failed.
@@ -1876,7 +1913,7 @@ module GalaxyAgents
         Closes running agents that cannot still be running, then
         reports the running count for each session as JSON.
 
-        Two ways an agent qualifies.
+        Three ways an agent qualifies.
 
         It recorded its own death. An agent that ends on an API
         error writes a final transcript record saying so, and
@@ -1885,6 +1922,10 @@ module GalaxyAgents
         the time from the record rather than from this sweep.
         True even while the session runs on, which is the case
         the liveness check below structurally cannot see.
+
+        Or its session recorded stopping it, and it has neither
+        started nor written anything since: the row is closed as
+        CANCELED, at the time of that stop.
 
         Or its owning Claude Code process is gone, in which case
         the row is marked ABANDONED.

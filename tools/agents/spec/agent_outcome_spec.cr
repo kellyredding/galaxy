@@ -32,6 +32,35 @@ describe GalaxyAgents::AgentOutcome do
       GalaxyAgents::AgentOutcome
         .transcript_path("").should be_nil
     end
+
+    # A session resumed under a new id carries its agents' transcripts along,
+    # and the old copies, which end at the old stop, stay behind.
+    it "takes the newest copy when an agent has more than one" do
+      project = SPEC_CLAUDE_CONFIG_DIR / "projects" / "-Users-someone-projects"
+      paths = ["aaaaaaaa", "bbbbbbbb", "cccccccc"].map do |session|
+        Dir.mkdir_p(project / session / "subagents")
+        (project / session / "subagents" / "agent-moved.jsonl").to_s
+      end
+      paths.each { |path| File.write(path, clean_record + "\n") }
+      paths.each { |path| File.touch(path, Time.utc - 1.hour) }
+      File.touch(paths[1], Time.utc)
+
+      GalaxyAgents::AgentOutcome
+        .transcript_path("moved").should eq(paths[1])
+    end
+  end
+
+  describe ".transcript_beside" do
+    it "names the transcript from its session's" do
+      GalaxyAgents::AgentOutcome
+        .transcript_beside("/p/session.jsonl", "abc")
+        .should eq("/p/session/subagents/agent-abc.jsonl")
+    end
+
+    it "names nothing for a path that isn't a transcript" do
+      GalaxyAgents::AgentOutcome
+        .transcript_beside("/p/session", "abc").should be_nil
+    end
   end
 
   describe ".error_death" do
@@ -245,25 +274,42 @@ describe GalaxyAgents::AgentOutcome do
         .should be_nil
     end
 
-    # A matched marker is proof the stop happened; only when is
-    # in doubt. Losing the whole cancellation because its line
-    # will not parse would put the row back to waiting days for
-    # the liveness rule.
-    it "reports a cancellation with no time when the line will not parse" do
+    # A stop that can't be ordered against a resume proves nothing.
+    it "ignores a cancellation with no readable time" do
       write_transcript("aaa111", [clean_record])
       write_parent_transcript([
-        "Successfully stopped task: aaa111 (not json)",
+        cancel_record("aaa111", timestamp: "not-a-timestamp"),
+        %(Successfully stopped task: "aaa111" (not json)),
       ])
 
-      result = GalaxyAgents::AgentOutcome
-        .cancellation("aaa111")
-      result.should_not be_nil
-      result.not_nil!.died_at.should be_nil
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111").should be_nil
     end
 
-    # The first stop is the one that ended it; a later line
-    # mentioning the same agent cannot un-cancel it.
-    it "takes the first cancellation when several match" do
+    # An agent's launch record holds its id and its whole prompt, and a saved
+    # API request holds the whole conversation; neither stopped anything.
+    it "ignores the marker's text in a record that isn't a stop" do
+      write_transcript("aaa111", [clean_record])
+      write_parent_transcript([
+        {
+          "type"          => "user",
+          "timestamp"     => "2026-08-14T21:05:00.000Z",
+          "toolUseResult" => {
+            "agentId" => "aaa111",
+            "prompt"  => "Look for \"Successfully stopped task\"",
+          },
+        }.to_json,
+        {
+          "type" => "api-request-blob",
+          "blob" => cancel_record("aaa111"),
+        }.to_json,
+      ])
+
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111").should be_nil
+    end
+
+    it "takes the newest of several stops" do
       write_transcript("aaa111", [clean_record])
       write_parent_transcript([
         cancel_record(
@@ -274,7 +320,68 @@ describe GalaxyAgents::AgentOutcome do
 
       GalaxyAgents::AgentOutcome
         .cancellation("aaa111").not_nil!.died_at
-        .should eq("2026-08-14 21:05:00")
+        .should eq("2026-08-14 22:00:00")
+    end
+
+    it "ignores a stop the agent was active after" do
+      write_transcript("aaa111", [
+        clean_record,
+        clean_record(timestamp: "2026-08-14T21:23:20.000Z"),
+      ])
+      write_parent_transcript([cancel_record("aaa111")])
+
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111").should be_nil
+    end
+
+    it "reads a second stop after a resume" do
+      write_transcript("aaa111", [
+        clean_record,
+        clean_record(timestamp: "2026-08-14T21:23:20.000Z"),
+      ])
+      write_parent_transcript([
+        cancel_record("aaa111"),
+        cancel_record(
+          "aaa111", timestamp: "2026-08-14T21:30:00.000Z"),
+      ])
+
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111", last_seen: "2026-08-14 21:23:19")
+        .not_nil!.died_at.should eq("2026-08-14 21:30:00")
+    end
+
+    # Resumed, and nothing written yet: only the row says so.
+    it "ignores a stop the row started again after" do
+      write_transcript("aaa111", [clean_record])
+      write_parent_transcript([cancel_record("aaa111")])
+
+      {"2026-08-14 21:05:00", "2026-08-14 21:05:01"}.each do |seen|
+        GalaxyAgents::AgentOutcome
+          .cancellation("aaa111", last_seen: seen).should be_nil
+      end
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111", last_seen: "2026-08-14 21:04:59")
+        .should_not be_nil
+    end
+
+    # The interruption is written just after the parent's record of it.
+    it "doesn't take the stop's own last records for activity" do
+      write_transcript("aaa111", [
+        clean_record,
+        clean_record(timestamp: "2026-08-14T21:05:00.044Z"),
+      ])
+      write_parent_transcript([cancel_record("aaa111")])
+
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111").should_not be_nil
+    end
+
+    it "keeps an agent whose transcript ends mid-record" do
+      write_transcript("aaa111", [clean_record, %({"type":"user","time)])
+      write_parent_transcript([cancel_record("aaa111")])
+
+      GalaxyAgents::AgentOutcome
+        .cancellation("aaa111").should be_nil
     end
   end
 end

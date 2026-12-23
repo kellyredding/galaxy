@@ -252,6 +252,7 @@ describe "CLI reconcile command", tags: "integration" do
         "start", "--ledger-session-id", "20",
         "--agent-id", "c1", "--agent-type", "Explore",
       ])
+      seen_at("c1")
       build_ledger_db([{20_i64, owner}])
       write_transcript("c1", [clean_record])
       write_parent_transcript([cancel_record("c1")])
@@ -295,6 +296,7 @@ describe "CLI reconcile command", tags: "integration" do
         "start", "--ledger-session-id", "21",
         "--agent-id", "c2", "--agent-type", "Explore",
       ])
+      seen_at("c2")
       build_ledger_db([{21_i64, owner}])
       write_transcript("c2", [clean_record])
       write_parent_transcript([cancel_record("c2")])
@@ -383,6 +385,7 @@ describe "CLI reconcile command", tags: "integration" do
       "start", "--ledger-session-id", "24",
       "--agent-id", "c3", "--agent-type", "Explore",
     ])
+    seen_at("c3")
     build_ledger_db([{24_i64, dead_pid}])
     write_transcript("c3", [clean_record])
     write_parent_transcript([cancel_record("c3")])
@@ -557,6 +560,240 @@ describe "CLI reconcile command", tags: "integration" do
       parsed["swept"].as_a.map(&.["agent_id"].as_s).should eq(["wf4"])
       show_agent("wf4", "33")["status"].as_s.should eq("abandoned")
     end
+  end
+
+  describe "an agent stopped and then resumed" do
+    it "stays live, though its session still records the stop" do
+      with_live_process do |owner|
+        start = [
+          "start", "--ledger-session-id", "40",
+          "--agent-id", "rs1", "--agent-type", "Explore",
+        ]
+        run_binary(start)
+        seen_at("rs1")
+        build_ledger_db([{40_i64, owner}])
+        write_transcript("rs1", [clean_record])
+        write_parent_transcript([cancel_record("rs1")])
+        run_binary(start)
+        flush_wal
+
+        parsed = reconcile_live(grace: "0")
+        parsed["cancelled"].as_a.should be_empty
+        parsed["running"]["40"].as_i.should eq(1)
+        show_agent("rs1", "40")["status"].as_s.should eq("running")
+      end
+    end
+
+    # Holds the sweep on the first row with a pipe, and resumes the second
+    # while the sweep still has it as it was.
+    it "stays live when it is resumed during the sweep" do
+      pipe = (SPEC_GALAXY_DIR / "held.jsonl").to_s
+      Process.run("/usr/bin/mkfifo", [pipe]).success?.should be_true
+      start = ["start", "--ledger-session-id", "47", "--agent-type", "Explore", "--agent-id"]
+      ["held", "rs3"].each do |agent_id|
+        run_binary(start + [agent_id])
+        seen_at(agent_id)
+      end
+      GalaxyAgents::Database.save_transcript_path(47_i64, "held", pipe)
+      write_transcript("rs3", [clean_record])
+      write_parent_transcript([cancel_record("rs3")])
+
+      with_live_process do |owner|
+        build_ledger_db([{47_i64, owner}])
+        flush_wal
+
+        # The shell's open returns once the sweep opens the pipe to read it.
+        writer = Process.new(
+          "/bin/sh", ["-c", %(exec 3>"$1"; echo opened; read -r go; echo '{}' >&3), "sh", pipe],
+          input: Process::Redirect::Pipe, output: Process::Redirect::Pipe,
+        )
+        resumed = Channel(Nil).new
+        spawn do
+          writer.output.gets
+          run_binary(start + ["rs3"])
+          writer.input.puts "go"
+          resumed.send(nil)
+        end
+        parsed = reconcile_live(grace: "0")
+        resumed.receive
+        writer.wait
+
+        parsed["cancelled"].as_a.should be_empty
+        show_agent("rs3", "47")["status"].as_s.should eq("running")
+      end
+    ensure
+      File.delete(pipe) if pipe && File.exists?(pipe)
+    end
+
+    it "leaves the count once it is stopped again" do
+      with_live_process do |owner|
+        run_binary([
+          "start", "--ledger-session-id", "41",
+          "--agent-id", "rs2", "--agent-type", "Explore",
+        ])
+        seen_at("rs2", "2026-08-14 21:23:19")
+        build_ledger_db([{41_i64, owner}])
+        write_transcript("rs2", [
+          clean_record, clean_record(timestamp: "2026-08-14T21:23:20.000Z"),
+        ])
+        write_parent_transcript([
+          cancel_record("rs2"),
+          cancel_record("rs2", timestamp: "2026-08-14T21:30:00.000Z"),
+        ])
+        flush_wal
+
+        parsed = reconcile_live(grace: "0")
+        parsed["running"].as_h.has_key?("41").should be_false
+        detail = show_agent("rs2", "41")
+        detail["status"].as_s.should eq("canceled")
+        detail["completed_at"].as_s.should eq("2026-08-14 21:30:00")
+      end
+    end
+  end
+
+  describe "an agent's transcript path" do
+    before_each do
+      FileUtils.rm_rf((SPEC_CLAUDE_CONFIG_DIR / "projects").to_s)
+    end
+
+    it "is saved when the agent starts, before the file exists" do
+      path = agent_transcript("tp1")
+      run_binary([
+        "start", "--ledger-session-id", "42",
+        "--agent-id", "tp1", "--agent-type", "Explore",
+        "--parent-transcript-path", "#{File.dirname(File.dirname(path))}.jsonl",
+      ])
+      show_agent("tp1", "42")["transcript_path"].as_s.should eq(path)
+    end
+
+    it "is found once for a row without one, and kept" do
+      with_live_process do |owner|
+        run_binary([
+          "start", "--ledger-session-id", "43",
+          "--agent-id", "tp2", "--agent-type", "Explore",
+        ])
+        seen_at("tp2")
+        build_ledger_db([{43_i64, owner}])
+        write_transcript("tp2", [clean_record])
+        flush_wal
+        show_agent("tp2", "43")["transcript_path"].raw.should be_nil
+
+        reconcile_live(grace: "0")
+        path = agent_transcript("tp2")
+        show_agent("tp2", "43")["transcript_path"].as_s.should eq(path)
+        GalaxyAgents::Database.get_agent(43_i64, "tp2")
+          .not_nil!.updated_at.should eq("2026-08-14 21:00:00")
+
+        # A search would take this newer copy.
+        newer = path.sub("11111111", "22222222")
+        Dir.mkdir_p(File.dirname(newer))
+        File.write(newer, clean_record + "\n")
+        File.touch(path, Time.utc - 1.hour)
+
+        reconcile_live(grace: "0")
+        show_agent("tp2", "43")["transcript_path"].as_s.should eq(path)
+      end
+    end
+
+    it "is looked for again when the saved one isn't there" do
+      with_live_process do |owner|
+        run_binary([
+          "start", "--ledger-session-id", "44",
+          "--agent-id", "tp3", "--agent-type", "Explore",
+          "--parent-transcript-path", "/nowhere/session.jsonl",
+        ])
+        build_ledger_db([{44_i64, owner}])
+        write_transcript("tp3", [clean_record])
+        flush_wal
+
+        JSON.parse(run_binary(["reconcile", "--dry-run"])[:output])
+        show_agent("tp3", "44")["transcript_path"].as_s
+          .should eq("/nowhere/session/subagents/agent-tp3.jsonl")
+
+        reconcile_live(grace: "0")
+        show_agent("tp3", "44")["transcript_path"].as_s
+          .should eq(agent_transcript("tp3"))
+      end
+    end
+  end
+
+  # A database an earlier version wrote: its live rows name no transcript, and
+  # nothing in it needs changing first.
+  it "closes a stop in a database from before transcript paths were saved" do
+    ["", "-wal", "-shm"].each do |suffix|
+      file = "#{SPEC_DATABASE_PATH}#{suffix}"
+      File.delete(file) if File.exists?(file)
+    end
+    GalaxyAgents::Database.create_schema
+    DB.open("sqlite3://#{SPEC_DATABASE_PATH}") do |db|
+      db.exec("UPDATE schema_info SET value = '0.1.0' WHERE key = 'version'")
+      ["old1", "old2"].each do |agent_id|
+        db.exec("INSERT INTO agents (ledger_session_id, agent_id, agent_type, status, started_at, updated_at) " \
+                "VALUES (45, ?, 'Explore', 'running', '2026-08-14 21:00:00', '2026-08-14 21:00:00')", agent_id)
+      end
+    end
+
+    with_live_process do |owner|
+      build_ledger_db([{45_i64, owner}])
+      write_transcript("old1", [clean_record])
+      write_transcript("old2", [clean_record])
+      write_parent_transcript([cancel_record("old1")])
+
+      parsed = reconcile_live(grace: "0")
+      parsed["cancelled"].as_a.map(&.["agent_id"].as_s).should eq(["old1"])
+      parsed["running"]["45"].as_i.should eq(1)
+
+      closed = show_agent("old1", "45")
+      closed["status"].as_s.should eq("canceled")
+      closed["transcript_path"].as_s.should eq(agent_transcript("old1"))
+      show_agent("old2", "45")["transcript_path"].as_s.should eq(agent_transcript("old2"))
+    end
+  end
+
+  it "keeps what it had found when it runs out of time" do
+    # Reading a pipe nobody writes to never ends.
+    pipe = (SPEC_GALAXY_DIR / "never-ends.jsonl").to_s
+    Process.run("/usr/bin/mkfifo", [pipe]).success?.should be_true
+    writer = File.open(pipe, "r+")
+
+    ["ot1", "ot2"].each do |agent_id|
+      run_binary([
+        "start", "--ledger-session-id", "46",
+        "--agent-id", agent_id, "--agent-type", "Explore",
+      ])
+      seen_at(agent_id)
+    end
+    GalaxyAgents::Database.save_transcript_path(46_i64, "ot2", pipe)
+    write_transcript("ot1", [clean_record])
+    write_parent_transcript([cancel_record("ot1")])
+
+    with_live_process do |owner|
+      build_ledger_db([{46_i64, owner}])
+      flush_wal
+
+      sweep = Process.new(
+        BINARY_PATH.to_s, ["reconcile"],
+        env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
+        output: Process::Redirect::Close,
+        error: Process::Redirect::Close,
+      )
+      begin
+        deadline = Time.monotonic + 10.seconds
+        until show_agent("ot1", "46")["status"].as_s == "canceled" || Time.monotonic > deadline
+          sleep 25.milliseconds
+        end
+        sweep.terminated?.should be_false
+      ensure
+        sweep.terminate rescue nil
+        sweep.wait
+      end
+
+      show_agent("ot1", "46")["status"].as_s.should eq("canceled")
+      show_agent("ot2", "46")["status"].as_s.should eq("running")
+    end
+  ensure
+    writer.try(&.close)
+    File.delete(pipe) if pipe && File.exists?(pipe)
   end
 
   it "reports a declared death under --dry-run without writing" do

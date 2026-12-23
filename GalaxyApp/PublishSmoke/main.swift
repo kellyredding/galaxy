@@ -2,10 +2,11 @@ import Combine
 import Foundation
 
 // Sandboxed smoke check for what reaches the main thread's views: the status
-// coalescer's publishes, the ledger version's bumps, and the agent refresh
-// subject. Runs as its own process — no app, no window, no clock (the
-// coalescer's timer is a closure this file fires by hand). Run via
-// `make smoke`. Exits non-zero if any check fails.
+// coalescer's publishes, the ledger version's bumps, the agent refresh
+// subject, and the guard that keeps two agent sweeps from overlapping. Runs as
+// its own process — no app, no window, no clock (the coalescer's timer is a
+// closure this file fires by hand). Run via `make smoke`. Exits non-zero if
+// any check fails.
 //
 // What this does NOT check: that a skipped publish saves layout time, which
 // only a sample of the running app shows; or that `LedgerReaderFields(Session)`
@@ -276,6 +277,42 @@ check("control: assigning a @Published does announce a change") {
     seen.cancellable = holder.objectWillChange.sink { seen.count += 1 }
     holder.trigger = (UUID(), Date())
     return seen.count == 1
+}
+
+// MARK: - One sweep at a time
+
+/// Runs async work to its end from this file's synchronous checks.
+func finish(_ work: @escaping @Sendable () async -> Bool) -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    var passed = false
+    Task.detached {
+        passed = await work()
+        done.signal()
+    }
+    done.wait()
+    return passed
+}
+
+check("work asked for while other work runs is refused, and never starts") {
+    finish {
+        let sweeps = OneAtATime()
+        var secondRan = false
+        let first = await sweeps.run {
+            await sweeps.run { secondRan = true } == nil
+        }
+        return first == true && !secondRan
+    }
+}
+
+check("work runs again once the last has ended, or thrown") {
+    finish {
+        struct TimedOut: Error {}
+        let sweeps = OneAtATime()
+        let first = await sweeps.run { 1 }
+        let failed: Int?? = try? await sweeps.run { throw TimedOut() }
+        let third = await sweeps.run { 3 }
+        return first == 1 && failed == nil && third == 3
+    }
 }
 
 // MARK: - Result

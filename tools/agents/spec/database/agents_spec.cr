@@ -144,6 +144,33 @@ describe GalaxyAgents::Database do
       )
     end
 
+    it "keeps the transcript path, and takes a resume's new one" do
+      GalaxyAgents::Database.start_agent(
+        1_i64, "abc123", "Explore", nil, "/a.jsonl",
+      )
+      GalaxyAgents::Database.start_agent(
+        1_i64, "abc123", "Explore",
+      )
+      GalaxyAgents::Database.get_agent(1_i64, "abc123")
+        .not_nil!.transcript_path.should eq("/a.jsonl")
+
+      GalaxyAgents::Database.start_agent(
+        1_i64, "abc123", "Explore", nil, "/b.jsonl",
+      )
+      GalaxyAgents::Database.get_agent(1_i64, "abc123")
+        .not_nil!.transcript_path.should eq("/b.jsonl")
+    end
+
+    it "moves updated_at on a resume" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "Explore")
+      seen_at("abc123")
+
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "Explore")
+      agent = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      agent.updated_at.should_not eq("2026-08-14 21:00:00")
+      agent.started_at.should eq("2026-08-14 21:00:00")
+    end
+
     it "returns nil for invalid session" do
       result = GalaxyAgents::Database.start_agent(
         0_i64, "abc123", "Explore",
@@ -163,7 +190,29 @@ describe GalaxyAgents::Database do
     end
   end
 
+  describe ".save_transcript_path" do
+    it "keeps the path without moving updated_at" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "Explore")
+      seen_at("abc123")
+
+      GalaxyAgents::Database.save_transcript_path(1_i64, "abc123", "/a.jsonl")
+      agent = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      agent.transcript_path.should eq("/a.jsonl")
+      agent.updated_at.should eq("2026-08-14 21:00:00")
+    end
+  end
+
   describe ".stop_agent" do
+    it "keeps the saved transcript path when the stop names none" do
+      GalaxyAgents::Database.start_agent(
+        1_i64, "abc123", "Explore", nil, "/a.jsonl",
+      )
+      GalaxyAgents::Database.stop_agent(1_i64, "abc123", "canceled")
+
+      GalaxyAgents::Database.get_agent(1_i64, "abc123")
+        .not_nil!.transcript_path.should eq("/a.jsonl")
+    end
+
     it "updates a running agent to stopped" do
       GalaxyAgents::Database.start_agent(
         1_i64, "abc123", "Explore",

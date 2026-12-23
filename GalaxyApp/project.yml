@@ -322,6 +322,8 @@ targets:
       - GalaxyApp/Models/Publishing/StatusInfoCoalescer.swift
       - GalaxyApp/Models/Publishing/LedgerReaderFields.swift
       - GalaxyApp/Models/Publishing/AgentRefreshTrigger.swift
+      # The agent sweep's guard, too small for a target of its own.
+      - GalaxyApp/Models/OneAtATime.swift
       - PublishSmoke
     settings:
       base:

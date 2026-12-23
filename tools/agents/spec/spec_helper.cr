@@ -357,27 +357,38 @@ def notification_record(id : String, status : String = "completed") : String
   }.to_json
 end
 
-# The line a cancellation leaves in the parent transcript: a tool_result
-# carrying the TaskStop payload, which names the agent it stopped.
+# The line a cancellation leaves in the parent transcript: the TaskStop's
+# result, which names the agent it stopped, as text and as an object.
 def cancel_record(
   agent_id : String,
   timestamp : String = "2026-08-14T21:05:00.000Z",
 ) : String
-  inner = {
-    "message" => "Successfully stopped task: " \
-                 "#{agent_id} (a probe)",
-    "task_id" => agent_id,
-  }.to_json
+  payload = {
+    "message"   => "Successfully stopped task: #{agent_id} (a probe)",
+    "task_id"   => agent_id,
+    "task_type" => "local_agent",
+    "command"   => "a probe",
+  }
 
   {
     "type"      => "user",
     "timestamp" => timestamp,
     "message"   => {
       "content" => [
-        {"type" => "tool_result", "content" => inner},
+        {"type" => "tool_result", "content" => payload.to_json},
       ],
     },
+    "toolUseResult" => payload,
   }.to_json
+end
+
+# Sets when an agent's row last started or waited, which the fixtures' stops,
+# in August 2026, are ordered against.
+def seen_at(agent_id : String, time : String = "2026-08-14 21:00:00")
+  GalaxyAgents::Database.open do |db|
+    db.exec("UPDATE agents SET started_at = ?, updated_at = ? WHERE agent_id = ?",
+      time, time, agent_id)
+  end
 end
 
 def error_record(
@@ -396,10 +407,10 @@ def error_record(
   }.to_json
 end
 
-def clean_record : String
+def clean_record(timestamp : String = "2026-08-13T20:07:02.838Z") : String
   {
     "type"      => "assistant",
-    "timestamp" => "2026-08-13T20:07:02.838Z",
+    "timestamp" => timestamp,
     "message"   => {
       "role"        => "assistant",
       "stop_reason" => "end_turn",

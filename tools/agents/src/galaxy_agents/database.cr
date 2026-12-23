@@ -134,11 +134,15 @@ module GalaxyAgents
     # frequently nothing, since MetaReader races the file
     # being written. Assigning would let a later start erase
     # a description an earlier one captured.
+    #
+    # The incoming transcript path replaces the old one: a resume
+    # can continue the agent in a copy under another session.
     def self.start_agent(
       ledger_session_id : Int64,
       agent_id : String,
       agent_type : String,
       description : String? = nil,
+      transcript_path : String? = nil,
     ) : Int64?
       return nil if ledger_session_id <= 0
 
@@ -148,9 +152,10 @@ module GalaxyAgents
             <<-SQL,
               INSERT INTO agents (
                 ledger_session_id, agent_id,
-                agent_type, status, description
+                agent_type, status, description,
+                transcript_path
               )
-              VALUES (?, ?, ?, 'running', ?)
+              VALUES (?, ?, ?, 'running', ?, ?)
               ON CONFLICT(ledger_session_id, agent_id)
               DO UPDATE SET
                 status = 'running',
@@ -159,12 +164,16 @@ module GalaxyAgents
                 description = COALESCE(
                   excluded.description, description
                 ),
+                transcript_path = COALESCE(
+                  excluded.transcript_path, transcript_path
+                ),
                 updated_at = datetime('now')
             SQL
             ledger_session_id,
             agent_id,
             agent_type,
             description,
+            transcript_path,
           )
           db.query_one?(
             <<-SQL,
@@ -180,6 +189,24 @@ module GalaxyAgents
       rescue
         nil
       end
+    end
+
+    # Keep the transcript found for a row. Leaves `updated_at` alone: on a live
+    # row it says when the agent last started or waited, which reconcile reads.
+    def self.save_transcript_path(
+      ledger_session_id : Int64,
+      agent_id : String,
+      transcript_path : String,
+    ) : Nil
+      open do |db|
+        db.exec(
+          "UPDATE agents SET transcript_path = ? " \
+          "WHERE ledger_session_id = ? AND agent_id = ?",
+          transcript_path, ledger_session_id, agent_id,
+        )
+      end
+    rescue
+      # Found again by the next sweep.
     end
 
     TERMINAL_STATUSES = [
@@ -309,7 +336,8 @@ module GalaxyAgents
                   duration_ms = ?,
                   prompt = ?,
                   last_message = ?,
-                  transcript_path = ?,
+                  transcript_path =
+                    COALESCE(?, transcript_path),
                   updated_at = datetime('now')
               WHERE ledger_session_id = ?
                 AND agent_id = ?
@@ -360,7 +388,8 @@ module GalaxyAgents
                     duration_ms = ?,
                     prompt = ?,
                     last_message = ?,
-                    transcript_path = ?,
+                    transcript_path =
+                      COALESCE(?, transcript_path),
                     updated_at = datetime('now')
                 WHERE agent_id = ?
                   AND status IN #{LIVE_SQL}
@@ -563,12 +592,15 @@ module GalaxyAgents
       getter transcript_path : String? = nil
       getter completed_at : String? = nil
       getter duration_ms : Int64? = nil
+      # When it last started or waited: nothing else moves it on a live row.
+      getter updated_at : String? = nil
 
       def initialize(
         @agent_id, @agent_type,
         @ledger_session_id, @owner_pid, @started_at,
         @status = "running", @transcript_path = nil,
         @completed_at = nil, @duration_ms = nil,
+        @updated_at = nil,
       )
       end
 
@@ -638,7 +670,7 @@ module GalaxyAgents
                         FROM ledgerdb.ledger_sessions s
                        WHERE s.id = a.ledger_session_id),
                      a.started_at, a.status, a.transcript_path,
-                     a.completed_at, a.duration_ms
+                     a.completed_at, a.duration_ms, a.updated_at
               FROM agents a
               WHERE a.status IN #{LIVE_SQL}
               ORDER BY a.id
@@ -654,6 +686,7 @@ module GalaxyAgents
                   rs.read(String?),
                   rs.read(String?),
                   rs.read(Int64?),
+                  rs.read(String),
                 )
               end
             end
