@@ -431,13 +431,18 @@ check("cpu: what couldn't be read is left out") {
 
 check("cpu: this thread reads back its CPU time and a priority") {
     let port = pthread_mach_thread_np(pthread_self())
+    let ownCPU = { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000 }
+    let from = ownCPU()
     let before = StallCPUReader.thread(port)
-    spin(for: 0.2)
+    // Spin for CPU got, however long that takes; the sleep parts it from wall time.
+    Thread.sleep(forTimeInterval: 0.1)
+    while ownCPU() - from < 0.1 {}
     let after = StallCPUReader.thread(port)
+    let got = ownCPU() - from
     guard let start = before.cpu, let end = after.cpu, let priority = after.priority,
           let process = StallCPUReader.processCPU()
     else { return false }
-    return end - start >= 0.15 && (1...127).contains(priority) && process >= end - 0.01
+    return abs(end - start - got) <= 0.01 && (1...127).contains(priority) && process >= end - 0.01
 }
 
 /// The send rights this task holds for a port.
