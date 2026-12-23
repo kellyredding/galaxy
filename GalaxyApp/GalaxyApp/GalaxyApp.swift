@@ -155,15 +155,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // possibly press Cmd+W in a focused shell pane.
         _ = ShellCloseKeyMonitor.shared
 
-        // Resume the file index without waiting to be asked for a root.
-        // Indexing used to start only when a picker or a search opened one,
-        // and the file-system cursor advances only while the watcher runs —
-        // so an app could run for days with neither happening. One gap ran
-        // two days, and settling it meant accounting for 2.9M paths at the
-        // moment someone finally typed a query.
-        FileCorpusStore.shared.resumeKnownRoots()
-        watchActiveFolders()
-
         // Create and show the main window
         mainWindowController = MainWindowController()
         mainWindowController?.showWindow(nil)
@@ -544,40 +535,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak manager] in
                 guard let manager else { return }
                 busy.update(busySessions: manager.sessions.filter(\.isInTurn).count)
-            }
-            .store(in: &cancellables)
-    }
-
-    // MARK: - Active Folders
-
-    /// Tells the file index where the running sessions work whenever a session
-    /// opens, closes, starts, stops or changes folder.
-    private func watchActiveFolders() {
-        let manager = SessionManager.shared
-        let feed = ActiveFolders { FileCorpusStore.shared.setActiveFolders($0) }
-        manager.$sidebarItems
-            .map { items in
-                Publishers.MergeMany(
-                    items.compactMap { item in
-                        item.session.map { session in
-                            session.$isRunning.map { _ in () }
-                                .merge(with: session.$ledgerCwd.map { _ in () })
-                        }
-                    }
-                )
-                .prepend(())
-            }
-            .switchToLatest()
-            // @Published sends before the value is stored, so read after.
-            .receive(on: DispatchQueue.main)
-            .sink { [weak manager] in
-                guard let manager else { return }
-                feed.update(
-                    manager.sessions.map {
-                        ActiveFolders.Session(
-                            isRunning: $0.isRunning, cwd: $0.ledgerCwd,
-                            workingDirectory: $0.workingDirectory)
-                    })
             }
             .store(in: &cancellables)
     }

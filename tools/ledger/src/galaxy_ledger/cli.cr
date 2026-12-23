@@ -1129,8 +1129,6 @@ module GalaxyLedger
         - Tracks file operations (Read, Edit, Write, Glob, Grep)
         - Classifies files by type (guideline, test, source, config, etc.)
         - Detects artifacts for Write operations (delegates to galaxy-artifacts)
-        - Tells Galaxy.app the absolute path an Edit or Write touched
-          (file.written), so its file index has the file at once
 
       INPUT (stdin):
         JSON object with hook data:

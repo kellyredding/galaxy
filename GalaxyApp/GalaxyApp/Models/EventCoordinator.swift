@@ -1,5 +1,4 @@
 import Foundation
-import Galactic
 
 /// Orchestrates the Galaxy event system: socket listener, event routing,
 /// debouncing, enrichment, and session state updates.
@@ -266,12 +265,6 @@ final class EventCoordinator {
 
     /// Handle an incoming event envelope. Called on the main queue.
     private func handleEvent(_ envelope: EventEnvelope) {
-        // Ahead of the startup buffer and session matching: the index takes a
-        // write from any session, and none of them needs the sync first.
-        if WrittenPath.forward(envelope, to: { FileCorpusStore.shared.pathsChanged($0) }) {
-            return
-        }
-
         // Route based on current phase
         switch phase {
         case .listening, .syncing:

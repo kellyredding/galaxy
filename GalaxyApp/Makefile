@@ -1,4 +1,4 @@
-.PHONY: generate own-build build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-stall smoke-request smoke-publish smoke-index smoke-redraw smoke-release canary sweep lint-log test-scripts check
+.PHONY: generate own-build build release clean validate-js smoke smoke-keystrokes smoke-lists smoke-sessions-panel smoke-turn-history smoke-driven smoke-sidebar smoke-mouse smoke-stall smoke-request smoke-publish smoke-redraw smoke-release canary sweep lint-log test-scripts check
 
 # Always use -derivedDataPath to avoid polluting ~/Library/Developer/Xcode/DerivedData
 DERIVED_DATA = build
@@ -8,7 +8,7 @@ DERIVED_DATA = build
 .NOTPARALLEL:
 
 # Every smoke tool, each also in project.yml's Smoke scheme.
-SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke StallSmoke RequestSmoke PublishSmoke IndexSmoke RedrawSmoke
+SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke LockSmoke SidebarSmoke MouseSmoke StallSmoke RequestSmoke PublishSmoke RedrawSmoke
 
 # Xcode registers every app it builds with Launch Services. The installed copy
 # in ~/Applications is the one that should receive galaxy:// links, so each
@@ -139,12 +139,6 @@ smoke-request: own-build generate
 smoke-publish: own-build generate
 	xcodebuild -scheme PublishSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/PublishSmoke
-
-# What Galaxy hands the file index. Foundation only, so it needs no framework
-# path to run.
-smoke-index: own-build generate
-	xcodebuild -scheme IndexSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
-	./$(DERIVED_DATA)/Build/Products/Debug/IndexSmoke
 
 # The status dot's animation and the waiting line's clock, in a window that
 # never shows. SwiftUI and AppKit only, so it needs no framework path to run.

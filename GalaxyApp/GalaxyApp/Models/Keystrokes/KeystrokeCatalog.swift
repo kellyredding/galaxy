@@ -91,6 +91,11 @@ enum KeystrokeCatalog {
               section: .files, availability: .session(.active),
               aliases: "search across files, grep, search the project, "
                   + "find text in files, search every file, look in files"),
+        .init(binding: .literal("⌥↩"), label: "Search Deeper",
+              section: .files,
+              availability: .dialog("file picker or Search in Files"),
+              aliases: "search the rest, keep looking, read every folder, "
+                  + "search everything, stop searching"),
         .init(binding: .literal("⌘P"), label: "Switch File Set...",
               section: .files, availability: .session(.active),
               aliases: "file sets, change set, pick a set, choose a set, "

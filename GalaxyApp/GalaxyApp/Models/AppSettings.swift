@@ -121,10 +121,9 @@ struct AppSettings: Codable, Equatable {
     ///
     /// **The same key and default as Assist Ant's**, deliberately: this
     /// file is shared between the two applications, so two spellings of one
-    /// setting would have each app overwrite the other's. It is a host setting
-    /// rather than an index one — it decides how much of a file a reader is
-    /// shown, not what the corpus holds, which is why the two apps are allowed
-    /// to hold different values of it at all.
+    /// setting would have each app overwrite the other's. It is a host setting:
+    /// it decides how much of a file a reader is shown, so the two apps are
+    /// allowed to hold different values of it.
     var fileSearchContextLines: Int = 2
 
     /// Active terminal engine. Global default; each pane
