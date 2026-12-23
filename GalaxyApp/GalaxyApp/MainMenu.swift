@@ -225,9 +225,9 @@ class MainMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Open File (⌘T) and Find in Files (⇧⌘F), both reachable from any tab —
-        // each shows the Files surface before offering its panel, so the card
-        // opens over the place the file will appear.
+        // Open File (⌘T) and Search in Files (⇧⌘F), both reachable from any
+        // tab — each shows the Files surface before offering its panel, so the
+        // card opens over the place the file will appear.
         let openFileItem = NSMenuItem(
             title: "Open File...",
             action: #selector(MenuActions.openFilePicker(_:)),
@@ -239,7 +239,7 @@ class MainMenu: NSObject, NSMenuDelegate {
         // ⇧⌘F is free: the only `f` bindings in this app are bare ⌘F for Find
         // and ⌃⌘F for full screen.
         let findInFilesItem = NSMenuItem(
-            title: "Find in Files...",
+            title: "Search in Files...",
             action: #selector(MenuActions.findInFiles(_:)),
             keyEquivalent: "f"
         )

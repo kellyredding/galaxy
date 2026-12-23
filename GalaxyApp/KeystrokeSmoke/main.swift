@@ -855,6 +855,12 @@ check("search: a word query stays narrow over the real catalog") {
     }
 }
 
+// The command was once "Find in Files", and someone who learned it that way
+// types the whole name.
+check("search: “find in files” reaches Search in Files") {
+    catalogMatches("find in files").contains("Search in Files...")
+}
+
 // MARK: - The settings file
 
 // Every key but `textEntry`, which is Galactic's shape and asserted there, each
