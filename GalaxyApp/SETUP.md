@@ -27,8 +27,10 @@ Markdown automatically when Xcode opens the generated project or
 The Makefile wraps `xcodebuild` with `-derivedDataPath build`, so all
 build state — including the SwiftPM workspace — lives inside the
 project-local `build/` directory rather than `~/Library/Developer/
-Xcode/DerivedData`. Repo convention is to always build via the
-Makefile.
+Xcode/DerivedData`. It also keeps your shell's credentials out of
+that directory, where Xcode saves the environment it is started with
+([Developing Galaxy](../SETUP.md#build-and-check-without-installing)).
+Repo convention is to always build via the Makefile.
 
 ## Swift Package Dependencies
 

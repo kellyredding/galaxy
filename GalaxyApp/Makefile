@@ -15,14 +15,11 @@ SMOKE_TARGETS = KeystrokeSmoke ListSmoke SessionsPanelSmoke TurnHistorySmoke Loc
 # build unregisters what it just made.
 LSREGISTER = /System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister
 
-# Builds one configuration of the app, unregistering it however xcodebuild
-# ends: Xcode registers the app before its build finishes, so a build that
-# fails or is interrupted after that point would otherwise leave it behind.
-# $(2) is extra build settings.
-define build_app
-	trap '$(LSREGISTER) -u "$(CURDIR)/$(DERIVED_DATA)/Build/Products/$(1)/Galaxy.app" 2>/dev/null || true' EXIT INT TERM; \
-	xcodebuild -scheme GalaxyApp -configuration $(1) -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' $(2) build
-endef
+# Starts a recipe line that builds the app in configuration $(1), unregistering
+# it however xcodebuild ends: Xcode registers the app before its build
+# finishes, so a build that fails or is interrupted after that point would
+# otherwise leave it behind.
+unregister_on_exit = trap '$(LSREGISTER) -u "$(CURDIR)/$(DERIVED_DATA)/Build/Products/$(1)/Galaxy.app" 2>/dev/null || true' EXIT INT TERM
 
 # project.yml is the source of truth; the generated project file is
 # gitignored. Without this a fresh clone has no project to build at all, and
@@ -53,20 +50,29 @@ validate-js:
 # SwiftTerm, through Galactic, compiles a Metal shader, so a build first asks
 # for the Xcode components bin/package names (RK_XCODE_COMPONENTS), through
 # ReleaseKit's releasekit-xcode-components, which asks once per Xcode.
+# RK_CLEAN_ENV, in front of every xcodebuild here, is the kit's too: a build
+# saves the environment it is given in its build folder, credentials included.
 include ../vendor/ReleaseKit/releasekit.mk
 
+# In front of RK_CLEAN_ENV on the two builds `check` runs: fails one that saved
+# a variable RK_CLEAN_ENV should have kept from it. Never around a nested make,
+# which `make -n` runs, wrapper and all.
+SAVED_ENV = ../vendor/ReleaseKit/test/saved-env $(DERIVED_DATA) --
+
 build: own-build releasekit-xcode-components generate validate-js
-	$(call build_app,Debug)
+	$(call unregister_on_exit,Debug); \
+	$(SAVED_ENV) $(RK_CLEAN_ENV) xcodebuild -scheme GalaxyApp -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 
 # Releases run on Apple Silicon and Intel; development builds stay native.
 release: own-build releasekit-xcode-components generate validate-js
-	$(call build_app,Release,ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
+	$(call unregister_on_exit,Release); \
+	$(RK_CLEAN_ENV) xcodebuild -scheme GalaxyApp -configuration Release -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
 
 # Sandboxed smoke checks: build every standalone tool in one xcodebuild run
 # (the Smoke scheme), then run them side by side. No app launch — each runs as
 # its own process. The smoke-* targets below build and run one alone.
 smoke: own-build generate
-	xcodebuild -scheme Smoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(SAVED_ENV) $(RK_CLEAN_ENV) xcodebuild -scheme Smoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	scripts/run-smokes.sh $(DERIVED_DATA)/Build/Products/Debug $(SMOKE_TARGETS)
 
 # The ⌘/ catalog and its availability gates. Links Galactic so the concept
@@ -74,7 +80,7 @@ smoke: own-build generate
 # the run step needs DYLD_FRAMEWORK_PATH — the same reason assist-ant's
 # ItemsSmoke does.
 smoke-keystrokes: own-build generate
-	xcodebuild -scheme KeystrokeSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme KeystrokeSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/KeystrokeSmoke
 
@@ -82,40 +88,40 @@ smoke-keystrokes: own-build generate
 # only, so unlike the keystroke catalog this links nothing and needs no
 # framework path to run.
 smoke-lists: own-build generate
-	xcodebuild -scheme ListSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme ListSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/ListSmoke
 
 # The sessions panel's preference-versus-condition rule. Foundation only, so
 # like the lists this links nothing and needs no framework path to run.
 smoke-sessions-panel: own-build generate
-	xcodebuild -scheme SessionsPanelSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme SessionsPanelSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/SessionsPanelSmoke
 
 # How a turn's two events become one pair, and what a truncated record
 # becomes. Foundation only, so like the lists this links nothing and needs no
 # framework path to run.
 smoke-turn-history: own-build generate
-	xcodebuild -scheme TurnHistorySmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme TurnHistorySmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/TurnHistorySmoke
 
 # Driven sessions' lock state, token and launch arguments, and where a resume
 # finds its conversation. That search is Galactic's, so like the keystrokes this
 # needs the framework path to run.
 smoke-driven: own-build generate
-	xcodebuild -scheme LockSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme LockSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/LockSmoke
 
 # The sidebar's rules for programs: moves, markers, refusals and events.
 # Foundation and CryptoKit only, so it needs no framework path to run.
 smoke-sidebar: own-build generate
-	xcodebuild -scheme SidebarSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme SidebarSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/SidebarSmoke
 
 # Which views take the first click on a window that isn't key. Links Galactic
 # for its web views, so like the keystrokes it needs the framework path.
 smoke-mouse: own-build generate
-	xcodebuild -scheme MouseSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme MouseSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	DYLD_FRAMEWORK_PATH="$(DERIVED_DATA)/Build/Products/Debug/PackageFrameworks" \
 	  ./$(DERIVED_DATA)/Build/Products/Debug/MouseSmoke
 
@@ -123,27 +129,27 @@ smoke-mouse: own-build generate
 # watchdog itself against queues it blocks. Foundation only, so it needs no
 # framework path to run.
 smoke-stall: own-build generate
-	xcodebuild -scheme StallSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme StallSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/StallSmoke
 
 # The socket listener on a /tmp socket while the main thread is blocked:
 # reads answer and hook events are read. Foundation only, so it
 # needs no framework path to run.
 smoke-request: own-build generate
-	xcodebuild -scheme RequestSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme RequestSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/RequestSmoke
 
 # What reaches the main thread's views: the status coalescer, the ledger
 # version's bump rule and the agent refresh subject. Foundation and Combine
 # only, so it needs no framework path to run.
 smoke-publish: own-build generate
-	xcodebuild -scheme PublishSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme PublishSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/PublishSmoke
 
 # The status dot's animation and the waiting line's clock, in a window that
 # never shows. SwiftUI and AppKit only, so it needs no framework path to run.
 smoke-redraw: own-build generate
-	xcodebuild -scheme RedrawSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
+	$(RK_CLEAN_ENV) xcodebuild -scheme RedrawSmoke -configuration Debug -derivedDataPath $(DERIVED_DATA) -destination 'platform=macOS' build
 	./$(DERIVED_DATA)/Build/Products/Debug/RedrawSmoke
 
 # Every smoke check again, built as the installed app is: Release, so -O and
@@ -162,7 +168,7 @@ smoke-release: own-build sweep generate
 	@mkdir -p $(DERIVED_DATA)/canary
 	scripts/canary.sh $(DERIVED_DATA)/canary >$(DERIVED_DATA)/canary/report.log 2>&1 & canary=$$!; \
 	status=0; \
-	{ xcodebuild -scheme Smoke -configuration Release -derivedDataPath $(SMOKE_RELEASE_DATA) \
+	{ $(RK_CLEAN_ENV) xcodebuild -scheme Smoke -configuration Release -derivedDataPath $(SMOKE_RELEASE_DATA) \
 	    -destination 'platform=macOS' ONLY_ACTIVE_ARCH=YES build && \
 	  scripts/run-smokes.sh $(SMOKE_RELEASE_PRODUCTS) $(SMOKE_TARGETS); } || status=$$?; \
 	wait $$canary || status=1; \
@@ -188,8 +194,8 @@ lint-log:
 	scripts/lint-log.sh
 
 # What the log lint and the sweep's ast-grep check refuse and let through,
-# which build folders a checkout keeps, and what the canary calls affected,
-# fixed or broken.
+# which build folders a checkout keeps, that every build line starts behind
+# RK_CLEAN_ENV, and what the canary calls affected, fixed or broken.
 test-scripts:
 	scripts/test-own-build.sh
 	scripts/test-lint-log.sh
@@ -206,5 +212,5 @@ test-scripts:
 check: test-scripts lint-log sweep build smoke
 
 clean: own-build
-	xcodebuild -scheme GalaxyApp -derivedDataPath $(DERIVED_DATA) clean
+	$(RK_CLEAN_ENV) xcodebuild -scheme GalaxyApp -derivedDataPath $(DERIVED_DATA) clean
 	rm -rf $(DERIVED_DATA)

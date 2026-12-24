@@ -129,6 +129,16 @@ run it again (ReleaseKit's README, "A gate's record"). `make app-check`'s
 record covers `make app-sweep`, the gate `bin/package` runs beside the build.
 The variables that narrow a gate are `RK_GATE_VARIABLES`, in the Makefile.
 
+Xcode and SwiftPM save the environment they are started with in their build
+folders, credentials included. So every `xcodebuild` in `GalaxyApp/Makefile`
+starts behind `$(RK_CLEAN_ENV)`, ReleaseKit's `clean-env`, which passes on a
+short list of variables. The two builds `make app-check` runs, the app's and
+the smoke tools', start behind `$(SAVED_ENV)` too, ReleaseKit's `saved-env`,
+and fail when they saved any other. Name one a build needs in `RK_CLEAN_KEEP`,
+never a secret, and put `vendor/ReleaseKit/bin/clean-env` in front of an
+`xcodebuild` or `swift build` run by hand (ReleaseKit's README, "What a build
+is given").
+
 ## Branches
 
 `development` is where work lands. `main` is the release branch, and it only

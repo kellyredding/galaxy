@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs the Makefile's own-build step in a stand-in checkout: a build folder
 # recorded for another checkout, or for none, is cleared; this checkout's own
-# is kept. Run by make check.
+# is kept. Also holds every build line of the repository's Makefiles to starting
+# behind $(RK_CLEAN_ENV). Run by make check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,6 +67,27 @@ make --no-print-directory -s -C "$tmp/fresh" own-build
 status=0
 [ -f "$tmp/fresh/build/.checkout" ] || status=1
 ob_result "$status" "records a build folder that did not exist"
+
+# Each FILE:LINE that starts a build tool without $(RK_CLEAN_ENV). Read as text,
+# since app-check runs no Release build, single smoke or clean.
+ob_unwrapped() {
+  awk '/^[ \t]*#/ { next }
+    { line = $0
+      gsub(/\$\(RK_CLEAN_ENV\) ([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*(xcodebuild|swift) /, "", line)
+      gsub(/xcodebuild -(show|download)Component/, "", line) }
+    line ~ /xcodebuild|swift (build|test|run)/ { print FILENAME ":" FNR }' "$@"
+}
+
+unwrapped="$(ob_unwrapped Makefile ../Makefile ../tools/build.mk ../tools/*/Makefile)"
+status=0
+[ -z "$unwrapped" ] || { status=1; echo "$unwrapped" >&2; }
+ob_result "$status" "starts every build in the Makefiles behind RK_CLEAN_ENV"
+
+sed 's/\$(RK_CLEAN_ENV) //' Makefile >"$tmp/bare.mk"
+wrapped="$(grep -c '^[^#]*\$(RK_CLEAN_ENV) xcodebuild' Makefile || true)"
+status=0
+[ "$wrapped" -gt 0 ] && [ "$(ob_unwrapped "$tmp/bare.mk" | wc -l)" -eq "$wrapped" ] || status=1
+ob_result "$status" "finds each build line with RK_CLEAN_ENV taken away"
 
 echo "own-build: $passed passed, $failed failed"
 [ "$failed" = 0 ]
