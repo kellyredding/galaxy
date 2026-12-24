@@ -179,8 +179,10 @@ smoke-release: own-build sweep generate
 canary:
 	scripts/canary.sh $(DERIVED_DATA)/canary
 
-# Refuses both shapes the canary reproduces in every Swift file here
-# (Lint/rules), after the rules' own tests. The canary keeps them on purpose.
+# Refuses both shapes the canary reproduces in every Swift file here, and a
+# transcript receipt that searches on the caller's thread in the app's
+# (Lint/rules), after the rules' own tests. The canary keeps its shapes on
+# purpose.
 sweep:
 	@command -v ast-grep >/dev/null || { \
 	  echo "ast-grep is missing (the sweep's structural rules for Swift). Run:" >&2; \

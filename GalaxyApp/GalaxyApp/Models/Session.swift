@@ -1154,6 +1154,12 @@ class Session: Identifiable, ObservableObject {
     private var commandBacklog: [PendingCommand] = []
     private var commandInFlight = false
 
+    /// Finds the transcript a send is confirmed in.
+    private let transcriptFinder = ClaudeTranscriptFinder()
+
+    /// The conversation this process was opened on with `--resume`.
+    private var resumedConversationId: String?
+
     /// Start the next command, if nothing is going out already.
     ///
     /// Everything the send decides is decided in `deliverCommand`, at the
@@ -1178,9 +1184,48 @@ class Session: Identifiable, ObservableObject {
         }
         commandInFlight = true
         let next = commandBacklog.removeFirst()
-        deliverCommand(
-            next.command, verifyAccepted: next.verifyAccepted,
-            retry: next.retry, outcome: next.outcome)
+        let deliver = { [self] (transcript: URL?) in
+            deliverCommand(
+                next.command, verifyAccepted: next.verifyAccepted,
+                retry: next.retry, transcript: transcript, outcome: next.outcome)
+        }
+
+        // Only a send that will be confirmed from the transcript waits for it.
+        guard next.verifyAccepted, !isInTurn, !isContextResetCommand(next.command)
+        else {
+            deliver(nil)
+            return
+        }
+        findTranscript { [self] transcript in
+            guard isRunning && !hasExited else {
+                // Back in the lane, which answers all it holds as dropped.
+                commandBacklog.insert(next, at: 0)
+                commandInFlight = false
+                pumpCommands()
+                return
+            }
+            deliver(transcript)
+        }
+    }
+
+    private func findTranscript(then found: @escaping (URL) -> Void) {
+        let sessionId = claudeSessionId
+        transcriptFinder.find(
+            sessionId: sessionId, workingDirectory: workingDirectory,
+            resumed: sessionId == resumedConversationId
+        ) { [self] transcript, seconds in
+            if seconds > 1 {
+                SessionSubmit.log(
+                    "transcript lookup session=\(id.uuidString.prefix(8)) took "
+                        + String(format: "%.1fs", seconds))
+            }
+            // A `/clear` can move the session to another conversation meanwhile.
+            guard claudeSessionId == sessionId else {
+                findTranscript(then: found)
+                return
+            }
+            found(transcript)
+        }
     }
 
     /// Release the lane and start whatever is behind.
@@ -1193,6 +1238,7 @@ class Session: Identifiable, ObservableObject {
         _ command: String,
         verifyAccepted: Bool,
         retry: SubmitRetryPolicy,
+        transcript: URL?,
         outcome: ((SubmitOutcome) -> Void)?
     ) {
         // Capture pre-send turn state. If we're already in a turn,
@@ -1311,7 +1357,7 @@ class Session: Identifiable, ObservableObject {
         // turn is already running so there is no turn-start left to wait for.
         let verifiable = verifyAccepted && !wasInTurn && !bypassesAcceptance
         let receipt = verifiable
-            ? ClaudeTranscriptReceipt(sessionId: claudeSessionId, prompt: command)
+            ? transcript.map { ClaudeTranscriptReceipt(transcript: $0, prompt: command) }
             : nil
 
         backend.deliverPrompt(
@@ -1987,6 +2033,7 @@ class Session: Identifiable, ObservableObject {
         // and skips it on a resume; plain `claude` is launched with none.
         launchGeneration += 1
         inputReadyRecorded = false
+        resumedConversationId = resume ? claudeSessionId : nil
         if let persona = personaName, !resume {
             openingWait = .pendingLookup
             lookUpOpening(persona: persona, launcher: executablePath, generation: launchGeneration)

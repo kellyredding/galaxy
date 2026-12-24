@@ -1,0 +1,11 @@
+id: transcript-receipt-by-session-id
+valid:
+  - "let receipt = ClaudeTranscriptReceipt(transcript: url, prompt: command)"
+  - "let url = ClaudeTranscriptReceipt.locate(sessionId: id, projectsRoot: root)"
+invalid:
+  - "let receipt = ClaudeTranscriptReceipt(sessionId: claudeSessionId, prompt: command)"
+  - "let receipt = ClaudeTranscriptReceipt.init(sessionId: id, prompt: command)"
+  - |
+    let receipt = verifiable
+        ? ClaudeTranscriptReceipt(sessionId: id, prompt: command)
+        : nil

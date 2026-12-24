@@ -186,6 +186,7 @@ targets:
       - GalaxyApp/Models/Driven/ClaudeTrust.swift
       # Where a resume looks for its conversation, and what it launches with.
       - GalaxyApp/Models/ClaudeConversation.swift
+      - GalaxyApp/Models/ClaudeTranscriptFinder.swift
       - GalaxyApp/Models/Driven/DrivenExit.swift
       - GalaxyApp/Models/Driven/DrivenRename.swift
       - GalaxyApp/Models/RenameMarker.swift

@@ -40,7 +40,7 @@ enum ClaudeConversation {
         return projects(home: home).appendingPathComponent(name)
     }
 
-    private static func projects(home: String) -> URL {
+    static func projects(home: String) -> URL {
         URL(fileURLWithPath: home).appendingPathComponent(".claude/projects")
     }
 

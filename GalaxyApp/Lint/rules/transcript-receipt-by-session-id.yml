@@ -1,0 +1,23 @@
+# A receipt made from a session id searches every folder in ~/.claude/projects,
+# one file call at a time, on the thread that asks: 36 seconds on the main one.
+id: transcript-receipt-by-session-id
+language: swift
+severity: error
+message: a receipt made from a session id searches every project folder on the calling thread
+note: find the transcript with ClaudeTranscriptFinder and use init(transcript:prompt:)
+files:
+  - GalaxyApp/**
+rule:
+  kind: call_expression
+  all:
+    - has:
+        regex: '^ClaudeTranscriptReceipt(\.init)?$'
+    - has:
+        kind: call_suffix
+        has:
+          kind: value_arguments
+          has:
+            kind: value_argument
+            has:
+              field: name
+              regex: '^sessionId$'

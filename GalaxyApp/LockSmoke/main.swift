@@ -1584,6 +1584,115 @@ check("every launch shape carries exactly its own arguments") {
         && launch("p", resume: false, vibe: true) == ["p", "--session-id", "abc", "--vibe"]
 }
 
+// MARK: - Finding the transcript a send is confirmed in
+
+/// The disk's lookups, noting what each was asked and on which thread.
+final class LookupWatch {
+    private(set) var asked: [(what: String, onMain: Bool)] = []
+    var searched: Bool { asked.contains { $0.what == "search" } }
+
+    private func note(_ what: String) { asked.append((what, Thread.isMainThread)) }
+
+    func finder(home: String) -> ClaudeTranscriptFinder {
+        let disk = ClaudeTranscriptFinder.Lookups.disk(home: home)
+        return ClaudeTranscriptFinder(
+            lookups: .init(
+                own: {
+                    self.note("own")
+                    return disk.own($0, $1)
+                },
+                exists: {
+                    self.note("exists \($0.path)")
+                    return disk.exists($0)
+                },
+                search: {
+                    self.note("search")
+                    return disk.search($0)
+                }))
+    }
+}
+
+/// Asks, then runs the main queue until the answer arrives.
+func ask(
+    _ finder: ClaudeTranscriptFinder, about fixture: ConversationFixture, resumed: Bool
+) -> (path: String, onMain: Bool)? {
+    var answer: (path: String, onMain: Bool)?
+    finder.find(
+        sessionId: fixture.sessionId, workingDirectory: "\(fixture.real)/work/plain.dir",
+        resumed: resumed
+    ) { transcript, _ in
+        answer = (transcript.path, Thread.isMainThread)
+    }
+    let deadline = Date() + 5
+    while answer == nil && Date() < deadline { RunLoop.main.run(until: Date() + 0.01) }
+    return answer
+}
+
+check("a conversation in its own folder is found without asking about any other") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let own = fixture.filed("-work-plain-dir")
+    try fixture.file(under: own)
+    try fixture.file(under: fixture.filed("-aaa-before"))
+    let watch = LookupWatch()
+    let answer = ask(watch.finder(home: fixture.home), about: fixture, resumed: true)
+    let transcript = "\(own)/\(fixture.sessionId).jsonl"
+    return answer?.path == transcript && !watch.searched
+        && watch.asked.allSatisfy { $0.what == "own" || $0.what == "exists \(transcript)" }
+}
+
+check("no transcript lookup runs on the main thread, and the answer arrives on it") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    try fixture.file(under: fixture.filed("-moved-away"))
+    let watch = LookupWatch()
+    let answer = ask(watch.finder(home: fixture.home), about: fixture, resumed: true)
+    return answer?.onMain == true && !watch.asked.isEmpty && !watch.asked.contains { $0.onMain }
+}
+
+check("a resumed conversation filed under another folder is found for a send") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let elsewhere = fixture.filed("-moved-away")
+    try fixture.file(under: elsewhere)
+    let answer = ask(LookupWatch().finder(home: fixture.home), about: fixture, resumed: true)
+    return answer.flatMap { realPathOf(URL(fileURLWithPath: $0.path)) }
+        == fixture.transcript(in: elsewhere)
+}
+
+check("a fresh conversation with no transcript answers the path it will have, unsearched") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let watch = LookupWatch()
+    let answer = ask(watch.finder(home: fixture.home), about: fixture, resumed: false)
+    return answer?.path == fixture.lookup("\(fixture.real)/work/plain.dir") && !watch.searched
+}
+
+check("a second ask about a found transcript looks nothing up") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    try fixture.file(under: fixture.filed("-moved-away"))
+    let watch = LookupWatch()
+    let finder = watch.finder(home: fixture.home)
+    let first = ask(finder, about: fixture, resumed: true)
+    let asked = watch.asked.count
+    let second = ask(finder, about: fixture, resumed: true)
+    return first != nil && second?.path == first?.path && watch.asked.count == asked
+}
+
+check("a path answered for a transcript not yet written is looked for again") {
+    let fixture = try ConversationFixture()
+    defer { fixture.remove() }
+    let finder = LookupWatch().finder(home: fixture.home)
+    let before = ask(finder, about: fixture, resumed: true)
+    let elsewhere = fixture.filed("-moved-away")
+    try fixture.file(under: elsewhere)
+    let after = ask(finder, about: fixture, resumed: true)
+    return before?.path == fixture.lookup("\(fixture.real)/work/plain.dir")
+        && after.flatMap { realPathOf(URL(fileURLWithPath: $0.path)) }
+            == fixture.transcript(in: elsewhere)
+}
+
 // MARK: - Opening turn
 
 check("a persona's JSON says whether a fresh launch opens with a turn") {
