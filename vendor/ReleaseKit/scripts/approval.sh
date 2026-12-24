@@ -74,9 +74,12 @@
 # - with a symbol's spoken word in its place, from the one table below
 #   (rka_symbol_words): "Q plus", "Q +" and "Q+" each name Q+.
 # It must still name the app as a whole, beside neither a letter, a digit,
-# "_" or "-", nor any other character one of the names holds: "Sample-Tool's"
-# names sample-tool, "sample-tool-x", "mysample-tool" and "sample" don't, and
-# with "Q+" among the names, "Q++" and "Q+1" don't name Q+.
+# "_" or "-", nor any other character one of the names holds: "sample-tool-x",
+# "mysample-tool" and "sample" don't name sample-tool, and with "Q+" among the
+# names, "Q++" and "Q+1" don't name Q+. Nor does it name the app as an owner,
+# with a straight or a curly apostrophe: "Sample-Tool's fix", or "Sample
+# Tools' fix" for Sample Tools, is about something of the app's. The name in
+# single quotation marks, "'Sample Tools'", still names it.
 #
 # rk_words_name_app and rk_refuse_unnamed, which held one text at a time and
 # left which texts to the app, refuse whenever they are called.
@@ -201,7 +204,17 @@ rka_names_app() {
     # Whether a span ends inside the name of another app, at either end.
     def cuts: . as $w | any($taken[]; (.s < $w.s and $w.s < .e) or (.s < $w.e and $w.e < .e));
     [$text | match("(?:^|" + $edge + ")(" + $name + ")(?=$|" + $edge + ")"; "gi")
-     | .captures[0] | {s: .offset, e: (.offset + .length)}] as $spans
+     | .captures[0] | {s: .offset, e: (.offset + .length)}] as $all
+    # Where the name stands as an owner: an apostrophe after it, past any
+    # closing marks, with an s, or without one where the name ends in s and no
+    # single quotation mark opens right before it. A place inside one, where
+    # another of the names is part of the owner, names the app no more.
+    | "[\"\u201d)*`\\]\u0027\u2019]*[\u0027\u2019]" as $mark
+    | [$text | match("(?:^|" + $edge + ")(" + $name + ")(?=" + $mark + "s?(?![[:alnum:]]))"; "gi")
+       | .captures[0] | {s: .offset, e: (.offset + .length)}
+       | select(($text[.e:] | test("^" + $mark + "s"; "i"))
+                or (($text[:.e] | test("s$"; "i")) and ($text[:.s] | test("[\u0027\u2018]$") | not)))] as $owners
+    | [$all[] | select(. as $m | any($owners[]; .s <= $m.s and $m.e <= .e) | not)] as $spans
     | if $want == "example" then
         # The first place the name stands of its own, with up to two words on
         # each side, widened to the whole words of any other name of an app

@@ -65,10 +65,11 @@ public struct DoctorFinding: Equatable, CustomStringConvertible {
 /// against the record's pin (`--certificate-sha1` in its place); each
 /// privacy grant the record says the bundles hold, against the privacy log;
 /// and, for each bundle, its registration with Launch Services at its
-/// installed path, and, only when it is registered there, every other copy
-/// Launch Services knows by its identifier, unregistering each an Xcode
-/// build left. It changes nothing else. Exit 0 when all are ok, 1 when one is off, 2 for words it doesn't
-/// take.
+/// installed path, unless the record says the installer registers none, and,
+/// only when it is registered there, every other copy Launch Services knows
+/// by its identifier, unregistering each an Xcode build left. It changes
+/// nothing else, and prints ~ for HOME (`said`).
+/// Exit 0 when all are ok, 1 when one is off, 2 for words it doesn't take.
 public enum Doctor {
     static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
         + "LaunchServices.framework/Support/lsregister"
@@ -80,12 +81,15 @@ public enum Doctor {
         do {
             options = try DoctorOptions.parse(arguments)
         } catch {
-            console.err("\(UpdateHelper.name): \(error)")
+            console.err(said("\(UpdateHelper.name): \(error)", home: home))
             console.err("usage: \(UpdateHelper.name) --doctor [--apps-dir DIR] [--certificate-sha1 SHA1]")
             return 2
         }
         let findings = await check(executable: executable, options: options, home: home, runner: runner)
-        for finding in findings { console.out("\(finding)") }
+        // A finding holds each path in full; only what is printed is shortened.
+        let command = FileManager.default.contents(atPath: UpdateHelper.record(besideExecutable: executable).path)
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }.flatMap(updateCommand)
+        for finding in findings { console.out(said("\(finding)", home: home, keeping: command)) }
         let off = findings.filter { !$0.ok }.count
         console.out(off == 0 ? "All \(findings.count) checks are ok." : "\(off) of \(findings.count) checks are off.")
         return off == 0 ? 0 : 1
@@ -183,6 +187,10 @@ public enum Doctor {
         findings += await privacyFindings(grants: grants, bundles: installedBundles, bundleCount: bundles.count,
                                           displayName: displayName, home: home, installedAt: installedAt,
                                           log: privacyLog, again: again, runner: runner)
+        // Whether the installer registers the bundles (RK_LAUNCH_SERVICES), so
+        // one it doesn't is never off for that; a record from before
+        // bin/package wrote it holds each to being registered, as ever.
+        let registers = (record["launch_services"] as? Bool) != false
         if !installedBundles.isEmpty {
             let tool = runner.which("lsregister") ?? lsregister
             let dump = try? await runner.ask([tool, "-dump"])
@@ -191,7 +199,7 @@ public enum Doctor {
                 for bundle in installedBundles {
                     let registration = registrationFinding(name: bundle.name, installed: bundle.url,
                                                            registered: registered)
-                    findings.append(registration)
+                    if registers { findings.append(registration) }
                     // Launch Services is the user's, not HOME's: an install it
                     // doesn't know at its own path, as in a sandboxed HOME, isn't
                     // the one it opens, so no copy is unregistered or named.
@@ -234,14 +242,18 @@ public enum Doctor {
     /// checkout's build has uncommitted changes or an ad hoc signature; a clean,
     /// signed one's record is the same as a release's, so both ways are named.
     static func installAgain(_ record: [String: Any]) -> String {
-        guard let command = (record["update"] as? [String: Any])?["command"] as? String, !command.isEmpty else {
-            return "install the app again"
-        }
+        guard let command = updateCommand(record) else { return "install the app again" }
         if (record["dirty"] as? Bool) == true || (record["signing"] as? String) == "adhoc" {
             return "run \(command) --local in the checkout it was installed from to install the app again"
         }
         return "run \(command) --force to install the app again (\(command) --local in the checkout,"
             + " if it was installed from one)"
+    }
+
+    /// The record's update command, RK_UPDATE_COMMAND, which a line gives to
+    /// paste; nil with none to give.
+    static func updateCommand(_ record: [String: Any]) -> String? {
+        ((record["update"] as? [String: Any])?["command"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The record's binary checksums, name and SHA-256, in its order.
@@ -438,7 +450,7 @@ public enum Doctor {
                         + " for in the privacy log")))
                     continue
                 }
-                order.append(.asked(Asked(shown: shown, pane: known.pane, path: saidPath(bundle.url.path, home: home),
+                order.append(.asked(Asked(shown: shown, pane: known.pane, path: said(bundle.url.path, home: home),
                     failed: "Failed to match existing code requirement for subject \(identifier)"
                         + " and service \(known.service)")))
             }
@@ -476,11 +488,35 @@ public enum Doctor {
         }
     }
 
-    /// A path as a person reads it, ~ for HOME, unquoted, as the installer
-    /// says one in a line about System Settings rather than a shell.
-    static func saidPath(_ path: String, home: String) -> String {
-        guard !home.isEmpty, path.hasPrefix(home + "/") else { return path }
-        return "~/" + path.dropFirst(home.count + 1)
+    /// A path, or a line holding some, as a person reads it: ~ for HOME, itself
+    /// or the start of a path inside it, as the installer says one
+    /// (rki_said_path), since a doctor's output is pasted where anyone reads
+    /// it. COMMAND, the app's own, which a line gives to paste, stays as it is:
+    /// a shell expands no ~ in quotes or within a word.
+    static func said(_ text: String, home: String, keeping command: String? = nil) -> String {
+        let homes = homePaths(home)
+        guard !homes.isEmpty else { return text }
+        if let command, homes.contains(where: { command.contains($0) }) {
+            return text.components(separatedBy: command).map { said($0, home: home) }.joined(separator: command)
+        }
+        // Not after what may end a folder's name: a backup's copy of HOME isn't HOME.
+        let pattern = "(?<![\\p{L}\\p{M}\\p{N}._~/)-])(?:"
+            + homes.map(NSRegularExpression.escapedPattern).joined(separator: "|") + ")(?=/|$|[\\n,;:)'\"])"
+        return text.replacingOccurrences(of: pattern, with: "~", options: .regularExpression)
+    }
+
+    /// HOME's path each way a line may hold it, the longest first: as given,
+    /// and with its links resolved, as the record's path is, with and without
+    /// the /private that resolvingSymlinksInPath leaves out and Launch
+    /// Services may not.
+    static func homePaths(_ home: String) -> [String] {
+        guard home.hasPrefix("/") else { return [] }
+        var paths: Set = [URL(fileURLWithPath: home).path, URL(fileURLWithPath: home).resolvingSymlinksInPath().path]
+        if let real = realpath(home, nil) {
+            paths.insert(String(cString: real))
+            free(real)
+        }
+        return paths.subtracting(["/"]).sorted { ($0.count, $0) > ($1.count, $1) }
     }
 
     /// A time as the privacy log's compact style shows one, local, to the

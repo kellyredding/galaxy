@@ -109,13 +109,14 @@ rk_settings_from_installer() {
 
 # The names an assembled installer's install.app.sh shares with the app's
 # scripts, which the app sets once, there: the app's names, where it runs,
-# what it installs and the identity its installer may pin by name. The pin
-# itself is not among them: RK_CERTIFICATE is read where signing reads it
-# (signing-env.sh), from the same app's install.app.sh, and RK_RELEASE_SHA1,
-# which bin/assemble writes, never.
+# what it installs, the identity its installer may pin by name and whether it
+# registers its bundles with Launch Services. The pin itself is not among
+# them: RK_CERTIFICATE is read where signing reads it (signing-env.sh), from
+# the same app's install.app.sh, and RK_RELEASE_SHA1, which bin/assemble
+# writes, never.
 rk_settings_shared_names() {
   printf '%s\n' RK_TOOL RK_DISPLAY_NAME RK_REPO RK_ASSET RK_IDENTITY RK_MIN_MACOS RK_ARCHS \
-    RK_BINARIES RK_HELPERS RK_PRIVACY_GRANTS
+    RK_BINARIES RK_HELPERS RK_PRIVACY_GRANTS RK_LAUNCH_SERVICES
 }
 
 # The shared names (rk_settings_shared_names) from the install.app.sh of the

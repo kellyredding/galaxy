@@ -14,10 +14,10 @@
 #
 # The app sets first, with an assembled installer each of the names
 # install.app.sh shares (RK_TOOL, RK_DISPLAY_NAME, RK_REPO, RK_ASSET,
-# RK_IDENTITY, RK_MIN_MACOS, RK_ARCHS, RK_BINARIES, RK_HELPERS and
-# RK_PRIVACY_GRANTS) once, there, where this reads them first (settings.sh,
-# rk_settings_shared); set as well where this sees it, a name must be the same
-# words:
+# RK_IDENTITY, RK_MIN_MACOS, RK_ARCHS, RK_BINARIES, RK_HELPERS,
+# RK_PRIVACY_GRANTS and RK_LAUNCH_SERVICES) once, there, where this reads them
+# first (settings.sh, rk_settings_shared); set as well where this sees it, a
+# name must be the same words:
 #
 #   RK_TOOL              its name: the archive's folder, and its main binary
 #   RK_ASSET             the archive's name, as its releases carry it
@@ -70,6 +70,12 @@
 #                        full-disk-access, recorded in the manifest for
 #                        releasekit-update --doctor (optional; unset, an
 #                        assembled installer's install.app.sh's)
+#   RK_LAUNCH_SERVICES   whether its installer registers its bundles with
+#                        Launch Services, true or false, recorded in the
+#                        manifest for releasekit-update --doctor (optional;
+#                        unset, an assembled installer's install.app.sh's, or
+#                        its default, false; with an installer of the app's
+#                        own, not recorded)
 #   RK_PACKAGE_GATES     the app's checks before signing, make targets, run
 #                        beside the build; one a gate's record says passed on
 #                        this very tree isn't run again (gates.sh) (optional)
@@ -322,6 +328,17 @@ for rkp_word in ${rkp_grant_words[@]+"${rkp_grant_words[@]}"}; do
   [[ "$rkp_word" == full-disk-access ]] \
     || { echo "bin/package: RK_PRIVACY_GRANTS takes full-disk-access, not '$rkp_word'" >&2; exit 2; }
 done
+# Whether the installer registers the bundles with Launch Services, for the
+# same record: an assembled one doesn't unless told to, and what one of the
+# app's own does isn't known unless the app says.
+rkp_launch_services="${RK_LAUNCH_SERVICES:-}"
+if [[ -z "$rkp_launch_services" && "$(rk_setting installer "$RK_ROOT")" == assembled ]]; then
+  rkp_launch_services=false
+fi
+case "$rkp_launch_services" in
+  ''|true|false) ;;
+  *) echo "bin/package: RK_LAUNCH_SERVICES takes true or false, not '$rkp_launch_services'" >&2; exit 2 ;;
+esac
 rkp_helpers=()
 rkp_update_helper=false
 for rkp_word in ${RK_HELPERS:-}; do
@@ -894,7 +911,7 @@ if declare -F rk_manifest_fields >/dev/null; then
     [[ "$rkp_line" =~ ^\"([A-Za-z0-9_.-]+)\":\ .+$ ]] \
       || rk_die "the app's manifest fields hold '$rkp_line', not \"key\": <one line of JSON>"
     case "${BASH_REMATCH[1]}" in
-      version|commit|dirty|built_at|signing|certificate_sha1|binary_sha256|binaries_sha256|archs|min_macos|binary_versions|privacy_grants|bundles|update)
+      version|commit|dirty|built_at|signing|certificate_sha1|binary_sha256|binaries_sha256|archs|min_macos|binary_versions|privacy_grants|launch_services|bundles|update)
         rk_die "the app's manifest fields hold \"${BASH_REMATCH[1]}\", which is the manifest's own field" ;;
     esac
     rkp_fields+=("${rkp_line%,}")
@@ -931,6 +948,8 @@ if [[ -f "$rkp_stage/bin/$RK_TOOL" ]]; then
 fi
 # The privacy grants the bundles hold, words in one string, when there are any.
 (( ${#rkp_grant_words[@]} == 0 )) || rkp_manifest_lines+=("\"privacy_grants\": \"${rkp_grant_words[*]}\"")
+# Whether the installer registers the bundles, when that is known.
+[[ -z "$rkp_launch_services" ]] || rkp_manifest_lines+=("\"launch_services\": $rkp_launch_services")
 # releasekit-update's settings, read back from the install record, which is
 # this manifest's copy; checked as one line above, but for installs' newlines.
 if $rkp_update_helper; then

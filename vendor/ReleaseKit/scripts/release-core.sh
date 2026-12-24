@@ -11,9 +11,9 @@
 #
 # The app sets first, with an assembled installer each of the names
 # install.app.sh shares (RK_TOOL, RK_DISPLAY_NAME, RK_REPO, RK_ASSET,
-# RK_IDENTITY, RK_MIN_MACOS, RK_ARCHS, RK_BINARIES, RK_HELPERS and
-# RK_PRIVACY_GRANTS) once, there, where this reads them first (settings.sh,
-# rk_settings_shared):
+# RK_IDENTITY, RK_MIN_MACOS, RK_ARCHS, RK_BINARIES, RK_HELPERS,
+# RK_PRIVACY_GRANTS and RK_LAUNCH_SERVICES) once, there, where this reads them
+# first (settings.sh, rk_settings_shared):
 #
 #   RK_TOOL              its name: the archive's folder, and its main binary,
 #                        which must answer --version with "RK_TOOL X.Y.Z"
