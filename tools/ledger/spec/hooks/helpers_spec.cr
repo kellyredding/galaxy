@@ -99,7 +99,7 @@ describe GalaxyLedger::Hooks::Helpers do
         make_session_file("/path/agent-guidelines/ruby.md", file_type: "guideline"),
         make_session_file("/path/agent-guidelines/rspec.md", file_type: "guideline"),
         make_session_file("/path/agent-guidelines/git.md", file_type: "guideline"),
-        make_session_file("/path/implementation-plans/feature.md", file_type: "implementation_plan"),
+        make_session_file("/path/plans/feature.md", file_type: "implementation_plan"),
         make_session_file("/path/src/app.cr", file_type: "source"),
       ]
 

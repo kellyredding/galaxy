@@ -5,6 +5,7 @@ module GalaxyLedger
     # Valid file types, ordered by detection priority.
     FILE_TYPES = [
       "guideline",
+      # Never detected: old records hold it and must still read.
       "implementation_plan",
       "test",
       "script",
@@ -18,10 +19,6 @@ module GalaxyLedger
 
     GUIDELINE_PATHS = [
       "/agent-guidelines/",
-    ]
-
-    IMPLEMENTATION_PLAN_PATHS = [
-      "/implementation-plans/",
     ]
 
     # --- Priority 2: Test directories ---
@@ -212,11 +209,6 @@ module GalaxyLedger
       # Priority 1: Guideline files
       GUIDELINE_PATHS.each do |pattern|
         return "guideline" if file_path.includes?(pattern)
-      end
-
-      # Priority 1: Implementation plan files
-      IMPLEMENTATION_PLAN_PATHS.each do |pattern|
-        return "implementation_plan" if file_path.includes?(pattern)
       end
 
       # Priority 2: Test files (by directory convention)

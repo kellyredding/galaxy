@@ -74,7 +74,6 @@ module GalaxyLedger
       %r{/node_modules/},
       %r{/.git/},
       %r{/agent-guidelines/},
-      %r{/implementation-plans/},
     ]
 
     # Filenames that are never artifacts (even with medium-confidence extensions)

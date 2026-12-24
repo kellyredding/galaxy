@@ -10,13 +10,6 @@ describe GalaxyLedger::FileTypeDetector do
       ).should eq("guideline")
     end
 
-    # Priority 1: Implementation plans
-    it "detects implementation plan files" do
-      GalaxyLedger::FileTypeDetector.detect(
-        "/work/user/projects/implementation-plans/2026-03-14_01_feature.md"
-      ).should eq("implementation_plan")
-    end
-
     # Priority 2: Tests
     it "detects spec files" do
       GalaxyLedger::FileTypeDetector.detect(
@@ -91,13 +84,6 @@ describe GalaxyLedger::FileTypeDetector do
       GalaxyLedger::FileTypeDetector.detect(
         "/work/user/projects/agent-guidelines/ruby.md"
       ).should eq("guideline")
-    end
-
-    # .md in implementation-plans is implementation_plan, not doc
-    it "prioritizes implementation_plan over doc for .md" do
-      GalaxyLedger::FileTypeDetector.detect(
-        "/work/user/projects/implementation-plans/feature.md"
-      ).should eq("implementation_plan")
     end
 
     # Priority 5a: Known config filenames

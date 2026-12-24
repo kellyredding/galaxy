@@ -118,32 +118,6 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         GalaxyLedger::Database.delete_session(session_id)
       end
 
-      it "detects implementation_plan file type for plan files" do
-        session_id = "post-tool-test-#{rand(100000)}"
-        ledger_session_id = GalaxyLedger::Database.create_session(session_id)
-
-        input = {
-          "session_id"      => session_id,
-          "tool_name"       => "Read",
-          "tool_input"      => {"file_path" => "/work/user/implementation-plans/feature-x.md"},
-          "tool_response"   => "plan contents",
-          "hook_event_name" => "PostToolUse",
-        }.to_json
-
-        result = run_binary(["on-post-tool-use"], stdin: input)
-        result[:status].should eq(0)
-
-        # Should have a session_file record with implementation_plan file_type
-        files = GalaxyLedger::Database.session_files(ledger_session_id)
-        files.size.should eq(1)
-        files.first.file_path.should eq("/work/user/implementation-plans/feature-x.md")
-        files.first.file_type.should eq("implementation_plan")
-        files.first.is_read.should be_true
-
-        # Clean up
-        GalaxyLedger::Database.delete_session(session_id)
-      end
-
       it "detects source file type for src/ files" do
         session_id = "post-tool-test-#{rand(100000)}"
         ledger_session_id = GalaxyLedger::Database.create_session(session_id)
@@ -427,22 +401,20 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
       end
 
       it "does not invoke galaxy-artifacts for excluded paths" do
-        # Implementation plans live in an excluded source
-        # path — the hook must not classify them, so no
-        # artifacts subprocess fires from the hook even
-        # though the agent's explicit save (per the plan
-        # guideline) still publishes the show event.
+        # A Markdown file under /tmp/ is an artifact unless
+        # an excluded segment in its path says otherwise, so
+        # the hook must not fire the artifacts subprocess.
         _, log_path = build_artifacts_logging_stub
         File.delete(log_path) if File.exists?(log_path)
 
         # The exclusion regex matches the literal substring
-        # "/implementation-plans/" — keep the unique suffix
-        # on the parent dir so that segment is exact.
+        # "/agent-guidelines/" — keep the unique suffix on
+        # the parent dir so that segment is exact.
         parent_dir = "/tmp/galaxy-spec-#{rand(100000)}"
-        plan_dir = "#{parent_dir}/implementation-plans"
-        Dir.mkdir_p(plan_dir)
-        plan_path = "#{plan_dir}/2026-04-29_01_test-plan.md"
-        File.write(plan_path, "# Plan\n\nbody\n")
+        excluded_dir = "#{parent_dir}/agent-guidelines"
+        Dir.mkdir_p(excluded_dir)
+        excluded_path = "#{excluded_dir}/rules.md"
+        File.write(excluded_path, "# Rules\n\nbody\n")
 
         session_id = "post-tool-test-#{rand(100000)}"
         GalaxyLedger::Database.create_session(session_id)
@@ -451,8 +423,8 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "session_id" => session_id,
           "tool_name"  => "Write",
           "tool_input" => {
-            "file_path" => plan_path,
-            "content"   => "# Plan\n\nbody\n",
+            "file_path" => excluded_path,
+            "content"   => "# Rules\n\nbody\n",
           },
           "tool_response"   => "success",
           "hook_event_name" => "PostToolUse",
@@ -461,16 +433,16 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         result = run_binary(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
-        # The path lives under /implementation-plans/, which
+        # The path lives under /agent-guidelines/, which
         # is in SOURCE_PATH_PATTERNS — classification returns
         # nil and the artifacts binary is never invoked.
         read_artifacts_log(log_path).should be_empty
 
         GalaxyLedger::Database.delete_session(session_id)
       ensure
-        File.delete(plan_path) if (
-                                    plan_path && File.exists?(plan_path)
-                                  )
+        File.delete(excluded_path) if (
+                                        excluded_path && File.exists?(excluded_path)
+                                      )
         FileUtils.rm_rf(parent_dir) if parent_dir
         restore_artifacts_noop
       end

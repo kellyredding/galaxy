@@ -1149,7 +1149,8 @@ module GalaxyLedger
         File operations (Read, Edit, Write, Glob, Grep) are tracked in the
         session_files table with automatic file type detection. File types
         (guideline, implementation_plan, test, script, doc, config, source,
-        other) are classified by path conventions.
+        other) are classified by path conventions, except
+        implementation_plan, which only older records hold.
 
       HOOK CONFIGURATION:
         Add to ~/.claude/settings.json:

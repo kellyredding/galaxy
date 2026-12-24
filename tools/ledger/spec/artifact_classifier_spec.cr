@@ -173,14 +173,6 @@ describe GalaxyLedger::ArtifactClassifier do
       GalaxyLedger::ArtifactClassifier.classify("/proj/agent-guidelines/rules.md").should be_nil
     end
 
-    it "rejects .md in /implementation-plans/" do
-      GalaxyLedger::ArtifactClassifier.classify("/proj/implementation-plans/plan.md").should be_nil
-    end
-
-    it "rejects .markdown in /implementation-plans/" do
-      GalaxyLedger::ArtifactClassifier.classify("/proj/implementation-plans/plan.markdown").should be_nil
-    end
-
     it "rejects .markdown in /agent-guidelines/" do
       GalaxyLedger::ArtifactClassifier.classify("/proj/agent-guidelines/rules.markdown").should be_nil
     end

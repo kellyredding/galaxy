@@ -306,6 +306,29 @@ describe "CLI Integration" do
       GalaxyLedger::Database.delete_session(session_id)
     end
 
+    it "lists a stored implementation_plan record with its type" do
+      session_id = "list-files-plan-#{Random.rand(100000)}"
+      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
+      path = "/work/user/plans/feature.md"
+
+      GalaxyLedger::Database.upsert_session_file(
+        ledger_session_id, path, :read, file_type: "implementation_plan")
+      # A later access, typed as the path reads now, keeps the stored type
+      GalaxyLedger::Database.upsert_session_file(
+        ledger_session_id, path, :edit, file_type: "doc")
+
+      result = run_binary(["list-files", "--session", session_id])
+      result[:status].should eq(0)
+      result[:output].should contain("#{path} [implementation_plan]")
+
+      result = run_binary(["list-files", "--json", "--session", session_id])
+      result[:status].should eq(0)
+      files = JSON.parse(result[:output])["files"].as_a
+      files.map(&.["file_type"].as_s).should eq(["implementation_plan"])
+
+      GalaxyLedger::Database.delete_session(session_id)
+    end
+
     it "shows search patterns for searched files" do
       session_id = "list-files-search-#{Random.rand(100000)}"
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
