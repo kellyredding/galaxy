@@ -7,6 +7,10 @@ enum TimelineService {
     private static let binaryPath =
         "\(NSHomeDirectory())/.claude/galaxy/bin/galaxy-timeline"
 
+    /// Starts `recordReturningID`'s process: a launch can take seconds.
+    private static let launchQueue = DispatchQueue(
+        label: "galaxy.timeline.record", qos: .userInitiated)
+
     /// Record a timeline event with detail data passed as a
     /// CLI argument. Use for small payloads only.
     ///
@@ -112,26 +116,29 @@ enum TimelineService {
             return
         }
 
-        ProcessRunner.run(
-            executableURL: URL(fileURLWithPath: binaryPath),
-            arguments: args,
-            stdin: jsonData,
-            timeout: 5
-        ) { result in
-            var id: Int64?
-            switch result {
-            case .success(let output):
-                id = (try? JSONSerialization.jsonObject(with: output))
-                    .flatMap { $0 as? [String: Any] }
-                    .flatMap { ($0["id"] as? NSNumber)?.int64Value }
-                if id == nil {
-                    SessionSubmit.log("timeline record \(eventType): no id in output")
+        // `run` launches on the thread that calls it, inside its own limit.
+        launchQueue.async {
+            ProcessRunner.run(
+                executableURL: URL(fileURLWithPath: binaryPath),
+                arguments: args,
+                stdin: jsonData,
+                timeout: 15
+            ) { result in
+                var id: Int64?
+                switch result {
+                case .success(let output):
+                    id = (try? JSONSerialization.jsonObject(with: output))
+                        .flatMap { $0 as? [String: Any] }
+                        .flatMap { ($0["id"] as? NSNumber)?.int64Value }
+                    if id == nil {
+                        SessionSubmit.log("timeline record \(eventType): no id in output")
+                    }
+                case .failure(let error):
+                    SessionSubmit.log(
+                        "timeline record \(eventType) failed: \(error.localizedDescription)")
                 }
-            case .failure(let error):
-                SessionSubmit.log(
-                    "timeline record \(eventType) failed: \(error.localizedDescription)")
+                DispatchQueue.main.async { completion(id) }
             }
-            DispatchQueue.main.async { completion(id) }
         }
     }
 
