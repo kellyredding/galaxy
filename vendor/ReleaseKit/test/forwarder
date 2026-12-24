@@ -11,7 +11,7 @@
 #               RK_TOOL)
 #   --doctor    the app has a doctor command, `PROGRAM doctor`, which runs
 #               releasekit-update --doctor first: check 4's lone signals and
-#               checks 6 to 8 hold it
+#               checks 6 to 8 and 10 hold it
 #   --update-command COMMAND
 #               what the user types to update, as RK_UPDATE_COMMAND says it,
 #               its first word the app's (default "APP update"): the program
@@ -28,7 +28,7 @@
 #   PROGRAM     the app's built program, the file its update runs from
 #   --only-check N
 #               an aid for this kit's own spec, not for an app: runs checks N
-#               to 9 and skips the checks before N, so a planted failure aimed
+#               to 10 and skips the checks before N, so a planted failure aimed
 #               at check N doesn't first pay for the ones it isn't about. An
 #               app's own test never passes it: without it every check runs,
 #               and that is what holds an app to the rule
@@ -84,6 +84,12 @@
 #      once it has ended when no helper started (none beside it, or each of
 #      check 5's four that can't be run); without --after-removes, check 9 is
 #      reported not checked
+# and, with --doctor:
+#   10 doctor --json prints one JSON object on stdout and nothing else, both
+#      parts in it, exiting as the plain doctor does: the helper's line and
+#      each of the program's own checks, all in the line form; and with no
+#      helper beside it, or one that isn't executable, ReleaseKit's line for
+#      that, off and "checked": false
 #
 # Each run gets an environment of nothing but a sandbox HOME and TMPDIR,
 # PATH (the decoy's folder, then the system's) and LANG. The decoy never runs:
@@ -163,10 +169,10 @@ while [ $# -gt 0 ]; do
       esac
       shift ;;
     --only-check)
-      fw_only="${2:?--only-check needs the number of a check, 1 to 9}"
+      fw_only="${2:?--only-check needs the number of a check, 1 to 10}"
       case "$fw_only" in
-        [1-9]) ;;
-        *) echo "forwarder: --only-check takes the number of a check, 1 to 9, not '$fw_only'" >&2; exit 2 ;;
+        [1-9] | 10) ;;
+        *) echo "forwarder: --only-check takes the number of a check, 1 to 10, not '$fw_only'" >&2; exit 2 ;;
       esac
       shift ;;
     --update-command) fw_command_words fw_update_words --update-command "${2:?--update-command needs the command}"; shift ;;
@@ -270,7 +276,8 @@ chmod +x "$fw_copy"
 # answers --start-check alone as releasekit-update does,
 # logging it apart; otherwise logs its pid, its parent's, each word, its
 # stdin, whether SIGPIPE ends a command of its own that writes to a closed
-# pipe (141) or is ignored, and whether check 9's path is in place, then does
+# pipe (141) or is ignored, and whether check 9's path is in place, prints a
+# check in the line form when --doctor is its first word, then does
 # what the behaviour file beside it says: exit N, a signal's name, which it
 # kills itself with, or GROUP-SIGNAL: that signal to its whole process group,
 # the program's too, as a terminal's Ctrl-C sends SIGINT (or a closed one
@@ -300,6 +307,10 @@ fi
   if [ -f "$here/after-path" ] && [ -e "$(cat "$here/after-path")" ]; then echo "after-path in place"; fi
 } >>"$log"
 { read -r how; read -r waits || waits=""; } <"$here/behaviour"
+case "${1:-} $how" in
+  "--doctor 0") printf 'ok   the stand-in install record\nAll 1 checks are ok.\n' ;;
+  "--doctor "*) printf 'off  the stand-in install record\n1 of 1 checks are off.\n' ;;
+esac
 read -r test_pid <"$here/../../forwarder.pid"
 read -r settle_wait <"$here/../../settle-wait"
 # Waits for a command of its own started in the background, by wait alone:
@@ -814,6 +825,57 @@ fw_check_9() {
   fw_ok "9 ~/$fw_after is in place while the helper runs and gone once the program ends, after an exit of 0 or 3, a signal or Ctrl-C, and when no helper started (none beside it, or one that can't be run)"
 }
 
+# Usage: fw_json KEYPATH: its value in the last run's JSON, nothing for none
+fw_json() { plutil -extract "$1" raw -o - "$fw_sandbox/stdout" 2>/dev/null || true; }
+
+# The doctor, plain and then with --json, the helper doing BEHAVIOUR: the
+# second prints one JSON object, naming the app, ok only for exit 0, and exits
+# as the first. Sets fw_lines, how many checks the first printed.
+# Usage: fw_doctor_json BEHAVIOUR WHAT
+fw_doctor_json() {
+  local fw_plain fw_true=false
+  fw_run --waits-unread "$1"
+  fw_plain="$fw_status"
+  fw_lines="$(grep -cE '^(ok|info|warn|off) +[^ ]' "$fw_sandbox/stdout" || true)"
+  fw_run --waits-unread "$1" --json
+  ! fw_decoy_ran || fw_fail "10 with $2, doctor --json ran the releasekit-update PATH finds"
+  { plutil -convert json -o /dev/null "$fw_sandbox/stdout" >/dev/null 2>&1 && [ "$(fw_json schema)" = 1 ]; } \
+    || fw_fail "10 with $2, doctor --json printed other than ReleaseKit's one JSON object on stdout ($fw_sandbox/stdout): take --json and pass it on, to rk_doctor_forward_all or releasekit-forward doctor, and print nothing on stdout yourself"
+  [ "$(fw_json app)" = "$fw_app" ] || fw_fail "10 with $2, doctor --json names the app '$(fw_json app)', not $fw_app: $fw_sandbox/stdout"
+  [ "$fw_status" = "$fw_plain" ] || fw_fail "10 with $2, doctor exits $fw_plain and doctor --json $fw_status"
+  [ "$fw_status" != 0 ] || fw_true=true
+  [ "$(fw_json ok)" = "$fw_true" ] || fw_fail "10 with $2, doctor --json exits $fw_status and says ok is $(fw_json ok): $fw_sandbox/stdout"
+}
+
+fw_check_10() {
+  local fw_n fw_held fw_app_checks
+  fw_sub=doctor
+  for fw_how in 0:ok 1:off; do
+    fw_what="a helper beside it that exits ${fw_how%%:*}"
+    fw_doctor_json "${fw_how%%:*}" "$fw_what"
+    [ "$(fw_json checks.0.part)/$(fw_json checks.0.level)/$(fw_json checks.0.detail)" = "install/${fw_how#*:}/the stand-in install record" ] \
+      || fw_fail "10 with $fw_what, doctor --json leaves out the helper's check: $fw_sandbox/stdout"
+    fw_app_checks=0 fw_held="$(fw_json checks)"
+    for ((fw_n = 1; fw_n < fw_held; fw_n++)); do
+      [ "$(fw_json "checks.$fw_n.checked")" != false ] \
+        || fw_fail "10 with $fw_what, doctor --json couldn't read the program's own checks: $(fw_json "checks.$fw_n.detail"). Print each on a line of its own, ok, info, warn or off, spaces, then the text"
+      [ "$(fw_json "checks.$fw_n.part")" != app ] || fw_app_checks=$((fw_app_checks + 1))
+    done
+    [ "$fw_app_checks" = $((fw_lines - 1)) ] \
+      || fw_fail "10 with $fw_what, doctor prints $((fw_lines - 1)) checks of the program's own and doctor --json holds $fw_app_checks: $fw_sandbox/stdout"
+  done
+  for fw_how in "none:no helper beside it:rk_doctor_forward_line" "unexecutable:one beside it that isn't executable:rk_doctor_forward_cant_run_line"; do
+    fw_what="${fw_how#*:}"
+    fw_what="${fw_what%:*}"
+    # shellcheck source=SCRIPTDIR/../scripts/update-forward.sh
+    fw_want="$(. "$fw_here/../scripts/update-forward.sh" && "${fw_how##*:}" "$fw_app" "$fw_bin")"
+    fw_doctor_json "${fw_how%%:*}" "$fw_what"
+    [ "$(fw_json checks.0.part)/$(fw_json checks.0.level)/$(fw_json checks.0.checked)/$(fw_json checks.0.detail)" = "install/off/false/${fw_want#Error: }" ] \
+      || fw_fail "10 with $fw_what, doctor --json doesn't say so first, off and not checked, in ReleaseKit's words ($fw_sandbox/stdout), which are: ${fw_want#Error: }"
+  done
+  fw_ok "10 doctor --json prints one JSON object, both parts in it, exiting as doctor does, and says when there is no helper beside it, or one that can't be run"
+}
+
 [ "$fw_only" -le 1 ] || echo "forwarder: --only-check $fw_only: checks 1 to $((fw_only - 1)) are not run (a spec's aid, not a pass of them)"
 for fw_n in 1 2 3 4 5; do
   fw_check=$fw_n
@@ -831,10 +893,14 @@ if [ -n "$fw_after" ]; then
 else
   fw_ok "9 not checked: no --after-removes, so the app names no step of its own after the update"
 fi
+if $fw_doctor; then
+  fw_check=10
+  fw_check_10
+fi
 
 fw_passed=true
 if [ "$fw_only" -le 1 ]; then
   echo "forwarder: $(basename "$fw_program") passes"
 else
-  echo "forwarder: $(basename "$fw_program") passes checks $fw_only to 9 only (--only-check)"
+  echo "forwarder: $(basename "$fw_program") passes checks $fw_only to 10 only (--only-check)"
 fi

@@ -29,10 +29,11 @@ module Galaxy
       hand_over(bash, forward_args("update", program, words), error)
     end
 
-    # Becomes bash, which runs the helper's doctor, then execs Galaxy's own
-    # checks (Doctor::ENTRY) given its status; returns 1 only as update does.
-    def doctor(program : String = self.program, error : IO = STDERR, bash : String = BASH) : Int32
-      hand_over(bash, forward_args("doctor", program, [] of String, own_checks: Doctor::ENTRY), error)
+    # Becomes bash, which runs the helper's doctor with WORDS, then Galaxy's
+    # own checks (Doctor::ENTRY) given its status, and with --json prints both
+    # as JSON; returns 1 only as update does.
+    def doctor(words : Array(String), program : String = self.program, error : IO = STDERR, bash : String = BASH) : Int32
+      hand_over(bash, forward_args("doctor", program, words, own_checks: Doctor::ENTRY), error)
     end
 
     private def hand_over(bash : String, args : Array(String), error : IO) : Int32

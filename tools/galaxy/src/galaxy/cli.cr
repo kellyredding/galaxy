@@ -40,6 +40,7 @@ module Galaxy
       vibe = false
       dryrun = false
       if_due = false
+      json = false
       resume_id : String? = nil
       print_prompt : String? = nil
       session_id : String? = nil
@@ -54,22 +55,22 @@ module Galaxy
         p.on("--dry-run", "Show the launch command without running it") { dryrun = true }
         p.on("--session-id ID", "Session ID for backups (default: 0)") { |id| session_id = id }
         p.on("--if-due", "With backups create: only if today has no backup yet") { if_due = true }
+        p.on("--json", "With doctor: print the checks as JSON") { json = true }
         p.on("-p PROMPT", "--print=PROMPT", "Print response and exit (delegates to claude-persona)") { |prompt| print_prompt = prompt }
         p.on("-r ID", "--resume=ID", "Resume a previous session") { |id| resume_id = id }
         p.on("-h", "--help", "Show this help") { show_help_flag = true }
         p.on("-v", "--version", "Show version") { show_version_flag = true }
 
-        p.invalid_option do |flag|
-          STDERR.puts "Error: Unknown flag '#{flag}'"
-          STDERR.puts "Run 'galaxy --help' for usage"
-          exit(1)
-        end
+        p.invalid_option { |flag| refuse_flag(flag) }
       end
 
       # Parse and collect positional args
       positional_args = [] of String
       parser.unknown_args { |a| positional_args = a }
       parser.parse(args)
+
+      # The doctor's alone: a bare `galaxy --json` would open Galaxy.
+      refuse_flag("--json") if json && positional_args.first? != "doctor"
 
       # 1. Handle help/version flags
       if show_help_flag
@@ -108,7 +109,7 @@ module Galaxy
         puts "galaxy #{VERSION}"
         return
       when "doctor"
-        exit(Updater.doctor)
+        exit(Updater.doctor(json ? ["--json"] : [] of String))
       when "config"
         handle_config_command(rest)
         return
@@ -143,6 +144,12 @@ module Galaxy
       # 8. Otherwise → delegate to claude-persona (handles: list, show, rename,
       #    remove, mcp *, unknown commands/errors)
       delegate_to_claude_persona(original_args)
+    end
+
+    private def self.refuse_flag(flag : String) : NoReturn
+      STDERR.puts "Error: Unknown flag '#{flag}'"
+      STDERR.puts "Run 'galaxy --help' for usage"
+      exit(1)
     end
 
     # Check if a persona TOML file exists in the personas directory

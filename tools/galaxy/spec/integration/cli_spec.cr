@@ -70,6 +70,24 @@ module CLITestHelper
     FileUtils.rm_rf(dir) if dir
   end
 
+  # Runs a copy of the binary beside a stand-in releasekit-update, which finds
+  # its one check off unless HELPER_EXIT is 0; Galaxy's own check finds a
+  # backup from today, or none.
+  def self.run_doctor(args : Array(String), helper_exit : Int32, backed_up : Bool) : {Int32, String, String}
+    with_helper_dir do |dir|
+      File.copy(BINARY_PATH, dir / "galaxy")
+      level = helper_exit == 0 ? "ok " : "off"
+      write_script(dir / "releasekit-update", "echo '#{level}  the install record'\nexit #{helper_exit}")
+      galaxy_dir = dir / "galaxy-dir"
+      Dir.mkdir_p(galaxy_dir / "data" / "backups" / Time.local.to_s("%Y-%m-%d")) if backed_up
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+      env = {"HOME" => dir.to_s, "PATH" => "/usr/bin:/bin", "GALAXY_DIR" => galaxy_dir.to_s}
+      status = Process.run((dir / "galaxy").to_s, args, env: env, clear_env: true, output: stdout, error: stderr)
+      {status.exit_code, stdout.to_s, stderr.to_s}
+    end
+  end
+
   def self.claude_persona_available? : Bool
     Process.run("which", args: ["claude-persona"],
       output: Process::Redirect::Close,
@@ -197,7 +215,64 @@ describe "galaxy CLI" do
     end
   end
 
-  # What ReleaseKit's forwarder execs once the doctor's helper has ended.
+  describe "doctor" do
+    it "prints the helper's check, then Galaxy's own, and exits 1 when Galaxy's is off" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor"], helper_exit: 0, backed_up: false)
+
+      stderr.should be_empty
+      stdout.should eq("ok   the install record\n\noff  No backups yet. Run `galaxy backups create`.\n")
+      exit_code.should eq(1)
+    end
+
+    it "prints both as one JSON object with --json, nothing else on stdout, with the plain doctor's exit status" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      [{0, true, 0}, {0, false, 1}, {3, true, 3}, {3, false, 3}].each do |helper_exit, backed_up, want|
+        plain_exit, _, _ = CLITestHelper.run_doctor(["doctor"], helper_exit, backed_up)
+        exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor", "--json"], helper_exit, backed_up)
+
+        stderr.should be_empty
+        doctor = JSON.parse(stdout)
+        doctor["app"].should eq("Galaxy")
+        doctor["ok"].should eq(want == 0)
+        # A check ReleaseKit couldn't read is one more, or "checked": false,
+        # and "ok" can be true beside it.
+        checks = doctor["checks"].as_a
+        checks.size.should eq(2)
+        install, own = checks
+        install.should eq({"part" => "install", "level" => helper_exit == 0 ? "ok" : "off", "detail" => "the install record"})
+        own.as_h.keys.should eq(["part", "level", "detail"])
+        own["part"].should eq("app")
+        own["level"].should eq(backed_up ? "ok" : "off")
+        own["detail"].as_s.should start_with(backed_up ? "Newest backup: " : "No backups yet.")
+        {plain_exit, exit_code}.should eq({want, want})
+      end
+    end
+
+    it "names --json in the help" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      _, stdout, _ = CLITestHelper.run_cli(["--help"])
+
+      stdout.should match(/--json\s+With doctor:/)
+    end
+
+    it "is the only command that takes --json" do
+      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+      [["--json"], ["version", "--json"], ["list", "--json"]].each do |args|
+        exit_code, stdout, stderr = CLITestHelper.run_cli(args)
+
+        exit_code.should eq(1)
+        stdout.should be_empty
+        stderr.should contain("Error: Unknown flag '--json'")
+      end
+    end
+  end
+
+  # What ReleaseKit's forwarder runs once the doctor's helper has ended.
   describe "the doctor's entry" do
     env = {"GALAXY_DIR" => (SPEC_GALAXY_DIR / "doctor-entry").to_s}
 

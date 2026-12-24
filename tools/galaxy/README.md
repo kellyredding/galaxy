@@ -29,6 +29,7 @@ galaxy update             # Update to latest version
 galaxy update preview     # Preview update without changes
 galaxy update force       # Reinstall latest version
 galaxy doctor             # Check the installed tools and app, and backups
+galaxy doctor --json      # The same checks as JSON
 galaxy help               # Show help
 ```
 

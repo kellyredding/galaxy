@@ -10,6 +10,9 @@ module Galaxy
 
     record Finding, ok : Bool, text : String
 
+    # Prints each check in ReleaseKit's line form (its README, "The app's
+    # `doctor`"), which `doctor --json` is made from: the level, spaces, the
+    # text. Only a blank line may come before the first.
     def own_checks(
       status : Int32,
       output : IO = STDOUT,

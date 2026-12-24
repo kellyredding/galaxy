@@ -13,9 +13,9 @@ describe Galaxy::Updater do
         ["-c", File.read(VENDORED_FORWARD), "releasekit-forward", "update", "Galaxy", "/x/galaxy"] + words)
     end
 
-    it "puts the doctor's entry back into Galaxy after doctor, ahead of Galaxy's name" do
-      Galaxy::Updater.forward_args("doctor", "/x/galaxy", [] of String, own_checks: "doctor-own-checks").should eq(
-        ["-c", File.read(VENDORED_FORWARD), "releasekit-forward", "doctor", "--own-checks", "doctor-own-checks", "Galaxy", "/x/galaxy"])
+    it "puts the doctor's entry back into Galaxy after doctor, ahead of Galaxy's name, and its words last" do
+      Galaxy::Updater.forward_args("doctor", "/x/galaxy", ["--json"], own_checks: "doctor-own-checks").should eq(
+        ["-c", File.read(VENDORED_FORWARD), "releasekit-forward", "doctor", "--own-checks", "doctor-own-checks", "Galaxy", "/x/galaxy", "--json"])
     end
   end
 
@@ -55,7 +55,7 @@ describe Galaxy::Updater do
       with_helper_dir do |dir|
         error = IO::Memory.new
         begin
-          Galaxy::Updater.doctor((dir / "galaxy").to_s, error, bash: (dir / "no-bash").to_s).should eq(1)
+          Galaxy::Updater.doctor([] of String, (dir / "galaxy").to_s, error, bash: (dir / "no-bash").to_s).should eq(1)
         ensure
           Signal::PIPE.ignore
         end
