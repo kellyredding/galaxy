@@ -572,7 +572,8 @@ rkp_update_private() {
 # Usage: rkp_update_slice ARCH FOLDER
 rkp_update_slice() {
   local slice swift
-  swift=(swift build -c release --product releasekit-update --package-path "$rkp_update_pkg"
+  # Behind clean-env, since a build saves the environment it is given.
+  swift=("$rkp_dir/../bin/clean-env" swift build -c release --product releasekit-update --package-path "$rkp_update_pkg"
     --scratch-path "$2/$1" --triple "$1-apple-macosx$RK_MIN_MACOS.0")
   "${swift[@]}" || return 1
   slice="$("${swift[@]}" --show-bin-path 2>/dev/null)" \

@@ -475,8 +475,8 @@ fw_keep releasekit-update "$fw_sandbox/releasekit-update"
 echo "$$" >"$fw_sandbox/forwarder.pid"
 echo "$fw_tools/calls" >"$fw_sandbox/calls-reader"
 # How long the stand-in waits for the program to settle before it gives up, a
-# guard against a hang alone. RKT_FORWARDER_SETTLE_WAIT shortens it for this
-# kit's own spec, and only under its harness's marker, RK_SANDBOX.
+# guard against a hang alone. RKT_FORWARDER_SETTLE_WAIT sets it for this kit's
+# own specs, and only under its harness's marker, RK_SANDBOX.
 fw_settle_wait=10
 if [ "${RK_SANDBOX:-}" = 1 ] && [ -n "${RKT_FORWARDER_SETTLE_WAIT:-}" ]; then
   case "$RKT_FORWARDER_SETTLE_WAIT" in

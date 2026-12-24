@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assembled from install.app.sh and ReleaseKit v0.10.0's install-core.sh
+# Assembled from install.app.sh and ReleaseKit main's install-core.sh
 # (vendor/ReleaseKit/scripts). Edit install.app.sh, then run
 # vendor/ReleaseKit/bin/assemble; vendor/ReleaseKit/bin/check refuses any
 # other edit.
@@ -102,6 +102,13 @@ rk_before_record() {
 #   RK_RESTART_COMMAND  what restarts the app, for a closing "Restart APP
 #                  with: …" line after one saying it must be restarted now
 #                  (default: none, and no such line)
+#   RK_EXTRA_LAUNCH_AGENTS  other launch agents, each running a binary of
+#                  RK_BINARIES or RK_HELPERS no other agent runs: a bash array,
+#                  an element each, BINARY|LABEL|NAME|COMMAND. A copy launchd
+#                  started still running BINARY from before the install is
+#                  restarted through LABEL, or said to need it, as the app's
+#                  is, by NAME, then "Restart NAME with: COMMAND" when one is
+#                  given (default: none)
 #   RK_ROOT_VAR    the name of the variable the app's own commands read its
 #                  root from (A_TOOL_ROOT, say): set to anything but
 #                  RK_ROOT_DIR (a trailing / aside), as a test sandboxing the
@@ -124,8 +131,8 @@ rk_before_record() {
 #   rk_next_step      last of all, after the kit's closing lines (restarted,
 #                     restart now, open with): the app's own last line, what
 #                     to do next, reading RK_RESTART_NEEDED too (true once a
-#                     closing line said the app must be restarted now); its
-#                     status is ignored
+#                     closing line said the app, or another of its launch
+#                     agents, must be restarted now); its status is ignored
 #
 # Options (after `bash -s --` when piped):
 #
@@ -254,6 +261,14 @@ if [[ -n "${RK_LAUNCH_AGENT_BINARY:-}" ]]; then
      && " $RK_BINARIES ${RK_HELPERS:-} " == *" $RK_LAUNCH_AGENT_BINARY "* ]] \
     || rk_die "RK_LAUNCH_AGENT_BINARY takes a binary RK_BINARIES or RK_HELPERS names, not $RK_LAUNCH_AGENT_BINARY"
 fi
+rki_agent_binaries=" ${RK_LAUNCH_AGENT_BINARY:-} "
+for rki_x in ${RK_EXTRA_LAUNCH_AGENTS[@]+"${RK_EXTRA_LAUNCH_AGENTS[@]}"}; do
+  IFS='|' read -r rki_xb rki_xl rki_xn rki_xc <<<"$rki_x"
+  [[ "$rki_x" != *[[:cntrl:]]* && "$rki_xb" =~ ^[A-Za-z0-9._+-]+$ && " $RK_BINARIES ${RK_HELPERS:-} " == *" $rki_xb "* \
+     && "$rki_agent_binaries" != *" $rki_xb "* && "$rki_xl" =~ ^[A-Za-z0-9._-]+$ && -n "$rki_xn" ]] \
+    || rk_die "RK_EXTRA_LAUNCH_AGENTS takes BINARY|LABEL|NAME|COMMAND for each launch agent: a binary RK_BINARIES or RK_HELPERS names that no other agent runs, the agent's label, its name in messages and what restarts it (or nothing), not $rki_x"
+  rki_agent_binaries+="$rki_xb "
+done
 
 # --- A test's install, never into this account's own home ---------------------
 
@@ -459,7 +474,7 @@ if [[ -f "$rki_record" ]]; then
   rki_cur_version="$(rki_manifest_field version "$rki_record")"
   rki_cur_commit="$(rki_manifest_field commit "$rki_record")"
   rki_cur_dirty="$(rki_manifest_field dirty "$rki_record")"
-elif [[ -x "$RK_BIN_DIR/$rki_main" ]]; then
+elif [[ -f "$RK_BIN_DIR/$rki_main" && -x "$RK_BIN_DIR/$rki_main" ]]; then
   rki_cur_version="unknown (installed from source)"; rki_cur_commit=""; rki_cur_dirty=""
 else
   rki_cur_version="not installed"; rki_cur_commit=""; rki_cur_dirty=""
@@ -480,19 +495,86 @@ RK_PREVIOUS_VERSION="$rki_previous" RK_FIRST_INSTALL="$rki_first"
 
 rki_describe() { printf '%s' "$1"; [[ -n "$2" ]] && printf ' (%s%s)' "$2" "$([[ "$3" == true ]] && echo ', uncommitted changes')"; }
 
-# A release is up to date when it is the same commit with no local edits.
+# Usage: rki_unusable PATH [-d]: whether PATH, links followed, isn't a file (with
+# -d, a folder) that can be run, saying how. A folder passes -x, so -x alone won't do.
+rki_unusable() {
+  if test "${2:--f}" "$1" && [[ -x "$1" ]]; then return 1; fi
+  if test "${2:--f}" "$1"; then printf "%s (can't be run)" "$1"
+  elif [[ -e "$1" ]]; then printf '%s (something else is there)' "$1"
+  else printf '%s (missing)' "$1"; fi
+}
+# Says the first file missing or not runnable of just what installing this
+# archive puts in place, so an install mends it and the next run is up to date.
+rki_needs_repair() {
+  local rki_b rki_a rki_p rki_f rki_to
+  for rki_b in "${rki_binaries[@]}" ${rki_helpers[@]+"${rki_helpers[@]}"}; do
+    rki_to="$RK_BIN_DIR/$rki_b"
+    # A program looks for its helper, and the helper for the record, beside
+    # what a link reaches, so a link here breaks the app's update.
+    if [[ -L "$rki_to" && -e "$rki_to" ]]; then printf '%s (something else is there)' "$rki_to"; return 0; fi
+    if rki_unusable "$rki_to"; then return 0; fi
+  done
+  # A link of the person's own to something that runs is left as it is.
+  for rki_b in "${rki_binaries[@]}"; do
+    if rki_unusable "$RK_LOCAL_BIN/$rki_b"; then return 0; fi
+  done
+  for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
+    if rki_unusable "$RK_APPS_DIR/$rki_a" -d; then return 0; fi
+    rki_f="$rki_a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$rki_pkg/$rki_a/Contents/Info.plist" </dev/null 2>/dev/null || true)"
+    if [[ -x "$rki_pkg/$rki_f" ]] && rki_unusable "$RK_APPS_DIR/$rki_f"; then return 0; fi
+  done
+  for rki_p in ${rki_paths[@]+"${rki_paths[@]}"}; do
+    [[ -e "$rki_pkg/$rki_p" ]] || continue
+    while IFS= read -r -d '' rki_f; do
+      rki_to="$RK_ROOT_DIR/${rki_f#"$rki_pkg/"}"
+      # One the archive holds as a link need only be there, and one not to be
+      # run need only be a file.
+      if [[ -L "$rki_f" ]]; then
+        if [[ -e "$rki_to" || -L "$rki_to" ]]; then continue; fi
+      elif [[ ! -x "$rki_f" && -f "$rki_to" ]]; then continue; fi
+      if rki_unusable "$rki_to"; then return 0; fi
+    done < <(find "$rki_pkg/$rki_p" ! -type d -print0)
+  done
+}
+
+# A release is up to date when it is the same commit with no local edits, and
+# all it installs is in place and can be run.
 # --from always installs, because a local archive is installed on purpose.
-if [[ -z "$rki_from" ]] && ! $rki_force && ! $rki_preview \
+rki_repairs=""
+if [[ -z "$rki_from" ]] && ! $rki_force \
    && [[ "$rki_cur_commit" == "$rki_new_commit" && "$rki_cur_dirty" != "true" ]]; then
-  rk_say "${rki_green}$RK_DISPLAY_NAME is up to date: $(rki_describe "$rki_cur_version" "$rki_cur_commit" "$rki_cur_dirty")${rki_nc}"
-  rki_installed=true
-  exit 0
+  rki_repairs="$(rki_needs_repair)"
+  if [[ -z "$rki_repairs" ]] && ! $rki_preview; then
+    rk_say "${rki_green}$RK_DISPLAY_NAME is up to date: $(rki_describe "$rki_cur_version" "$rki_cur_commit" "$rki_cur_dirty")${rki_nc}"
+    rki_installed=true
+    exit 0
+  fi
 fi
+
+# A folder where a file or a link goes may be the person's, and mv and ln would
+# put the new one inside it, so it is refused before anything changes.
+# Usage: rki_refuse_folder PATH NAME
+rki_refuse_folder() {
+  rk_die "$1 is a folder where $2 belongs. It may be yours, so it was left as it is and nothing was installed: move it away, then run the install again."
+}
+for rki_b in "${rki_binaries[@]}" ${rki_helpers[@]+"${rki_helpers[@]}"}; do
+  rki_dest="$RK_BIN_DIR/$rki_b"
+  if [[ ! -d "$rki_dest" || -L "$rki_dest" ]]; then continue; fi
+  # Empty, or holding only what an older installer's mv left in it, it is the
+  # app's own to replace; one find can't read isn't known to be.
+  rki_held="$(find "$rki_dest" -mindepth 1 ! \( ! -type d \( -name "$rki_b" -o -name ".$rki_b.new" \) \) 2>&1 || true)"
+  [[ -z "$rki_held" ]] || rki_refuse_folder "$rki_dest" "$rki_b"
+done
+for rki_b in "${rki_binaries[@]}"; do
+  rki_dest="$RK_LOCAL_BIN/$rki_b"
+  [[ ! -d "$rki_dest" || -L "$rki_dest" ]] || rki_refuse_folder "$rki_dest" "$rki_b"
+done
 
 rk_say "${rki_bold}$([[ "$rki_cur_version" == "not installed" ]] && echo Installing || echo Updating) $RK_DISPLAY_NAME${rki_nc}"
 rk_step "From:      $rki_source"
 rk_step "Installed: $(rki_describe "$rki_cur_version" "$rki_cur_commit" "$rki_cur_dirty")"
 rk_step "New:       $(rki_describe "$rki_new_version" "$rki_new_commit" "$rki_new_dirty")"
+[[ -z "$rki_repairs" ]] || rk_step "Repairs:   $rki_repairs"
 # Several binaries in one line, as they differ only in their last word.
 if (( ${#rki_binaries[@]} > 1 )); then
   rk_step "Binaries:  ${#rki_binaries[@]} in $RK_BIN_DIR (linked into $RK_LOCAL_BIN)"
@@ -546,20 +628,40 @@ rk_say ""
 # --- Install -----------------------------------------------------------------
 
 mkdir -p "$RK_BIN_DIR" "$RK_LOCAL_BIN"
-# The binary the launch agent runs, as a copy launchd started (its parent pid
+# Each binary a launch agent runs, as a copy launchd started (its parent pid
 # 1) runs it from before the install: those pids, for the closing lines. A
 # copy a person or a command started, this install's own caller among them,
 # has another parent, and is never restarted or waited for.
+# Usage: rki_launchd_pids BINARY
+rki_launchd_pids() {
+  ps -axo pid=,ppid=,command= 2>/dev/null \
+    | awk -v p="$RK_BIN_DIR/$1" '{ pid = $1; ppid = $2; sub(/^ *[0-9]+ +[0-9]+ /, "") }
+        ppid == 1 && ($0 == p || index($0, p " ") == 1) { printf "%s ", pid }' || true
+}
 rki_agent_pids=""
 if [[ -n "${RK_LAUNCH_AGENT_BINARY:-}" ]]; then
-  rki_agent_pids="$(ps -axo pid=,ppid=,command= 2>/dev/null \
-    | awk -v p="$RK_BIN_DIR/$RK_LAUNCH_AGENT_BINARY" '{ pid = $1; ppid = $2; sub(/^ *[0-9]+ +[0-9]+ /, "") }
-        ppid == 1 && ($0 == p || index($0, p " ") == 1) { printf "%s ", pid }' || true)"
+  rki_agent_pids="$(rki_launchd_pids "$RK_LAUNCH_AGENT_BINARY")"
 fi
+rki_extra_pids=()
+for rki_x in ${RK_EXTRA_LAUNCH_AGENTS[@]+"${RK_EXTRA_LAUNCH_AGENTS[@]}"}; do
+  rki_extra_pids+=("$(rki_launchd_pids "${rki_x%%|*}")")
+done
+# Clears NAME's place in the bin folder of a folder, or of a link to one, which
+# mv would move the new file into; rmdir takes only an empty one.
+# Usage: rki_make_way NAME
+rki_make_way() {
+  local rki_to="${RK_BIN_DIR:?}/${1:?}"
+  if [[ ! -d "$rki_to" ]]; then return 0; fi
+  if [[ -L "$rki_to" ]]; then rm -f "${rki_to:?}"; return 0; fi
+  rm -f "${rki_to:?}/${1:?}" "${rki_to:?}/.${1:?}.new"
+  rmdir "${rki_to:?}"
+}
 # A new file moved over the old one, rather than copied onto it, so a running
 # copy keeps its pages and macOS sees a fresh signature.
 for rki_b in "${rki_binaries[@]}"; do
+  rm -rf "${RK_BIN_DIR:?}/.${rki_b:?}.new"
   install -m 755 "$rki_pkg/bin/$rki_b" "$RK_BIN_DIR/.$rki_b.new"
+  rki_make_way "$rki_b"
   mv -f "$RK_BIN_DIR/.$rki_b.new" "$RK_BIN_DIR/$rki_b"
   ln -sfn "$RK_BIN_DIR/$rki_b" "$RK_LOCAL_BIN/$rki_b"
   (( ${#rki_binaries[@]} > 1 )) || rk_step "Installed $rki_b"
@@ -568,7 +670,9 @@ done
 # A helper is run by the app's own commands alone, so it stays off PATH: a link
 # an older install made to it goes.
 for rki_h in ${rki_helpers[@]+"${rki_helpers[@]}"}; do
+  rm -rf "${RK_BIN_DIR:?}/.${rki_h:?}.new"
   install -m 755 "$rki_pkg/bin/$rki_h" "$RK_BIN_DIR/.$rki_h.new"
+  rki_make_way "$rki_h"
   mv -f "$RK_BIN_DIR/.$rki_h.new" "$RK_BIN_DIR/$rki_h"
   if [[ -L "$RK_LOCAL_BIN/$rki_h" && "$(readlink "$RK_LOCAL_BIN/$rki_h")" == "$RK_BIN_DIR/$rki_h" ]]; then
     rm -f "${RK_LOCAL_BIN:?}/${rki_h:?}"
@@ -626,7 +730,11 @@ for rki_p in ${rki_paths[@]+"${rki_paths[@]}"}; do
   rm -rf "${rki_dest:?}.new" "${rki_dest:?}.old"
   ditto "$rki_pkg/$rki_p" "$rki_dest.new"
   chmod -R go-w "$rki_dest.new"
-  if [[ -d "$rki_dest" && ! -L "$rki_dest" ]]; then mv "$rki_dest" "$rki_dest.old"; fi
+  # mv renames a file over a file, but never a folder over one, nor over a folder
+  # or a link to one, which it moves into.
+  if [[ -d "$rki_dest" || -d "$rki_dest.new" ]] && [[ -e "$rki_dest" || -L "$rki_dest" ]]; then
+    mv "$rki_dest" "$rki_dest.old"
+  fi
   mv -f "$rki_dest.new" "$rki_dest"
   rm -rf "${rki_dest:?}.old"
   rk_step "Installed $rki_p"
@@ -811,7 +919,8 @@ fi
 # when the app names one, by the command that restarts it (RK_RESTART_COMMAND).
 # One whose old processes have all ended (a hook restarted it, or it quit) is
 # opened as any other. A launch agent that runs a binary (RK_LAUNCH_AGENT_BINARY)
-# is restarted the same way, after the bundles.
+# is restarted the same way, after the bundles, and then each of the app's
+# other launch agents (RK_EXTRA_LAUNCH_AGENTS), by its own name and command.
 # Usage: rki_any_runs PIDS: whether any of PIDS still runs.
 rki_any_runs() {
   local rki_p
@@ -848,8 +957,10 @@ rki_ends_within() {
 }
 # Usage: rki_restart NAME PIDS AGENT: restarts NAME, whose old processes are
 # PIDS, through the launch agent AGENT (none when empty), and says how it went;
-# rki_mismatched is true once a line has said one must be restarted now.
+# rki_mismatched is true once a line has said one must be restarted now, and
+# rki_restart_needed stays so.
 rki_mismatched=false
+rki_restart_needed=false
 rki_restart() {
   local rki_kicked=no
   if [[ -n "$3" ]] && $RK_REGISTER; then
@@ -859,7 +970,7 @@ rki_restart() {
       if rki_ends_within 10 "$2"; then rki_kicked=yes; fi
     fi
   fi
-  [[ "$rki_kicked" == yes ]] || rki_mismatched=true
+  if [[ "$rki_kicked" != yes ]]; then rki_mismatched=true; rki_restart_needed=true; fi
   case "$rki_kicked" in
     yes) rk_say "Restarted $1, so it runs the version just installed." ;;
     failed) rk_say "$1 is still running the build from before this install, while its command is the one just installed, and launchctl couldn't restart it: restart $1 now, or the two stay mismatched." ;;
@@ -895,6 +1006,14 @@ fi
 if $rki_mismatched && [[ -n "${RK_RESTART_COMMAND:-}" ]]; then
   rk_say "Restart $RK_DISPLAY_NAME with: $RK_RESTART_COMMAND"
 fi
+rki_i=0
+for rki_x in ${RK_EXTRA_LAUNCH_AGENTS[@]+"${RK_EXTRA_LAUNCH_AGENTS[@]}"}; do
+  IFS='|' read -r rki_xb rki_xl rki_xn rki_xc <<<"$rki_x"
+  rki_mismatched=false
+  if rki_any_runs "${rki_extra_pids[$rki_i]}"; then rki_restart "$rki_xn" "${rki_extra_pids[$rki_i]}" "$rki_xl"; fi
+  if $rki_mismatched && [[ -n "$rki_xc" ]]; then rk_say "Restart $rki_xn with: $rki_xc"; fi
+  rki_i=$((rki_i + 1))
+done
 # The app's own next step, last of all, after the kit's closing lines, so it
 # never reads before a line saying the app must be restarted now; it reads
 # RK_RESTART_NEEDED (true once one has) to agree with them. In a subshell
@@ -902,7 +1021,7 @@ fi
 if declare -F rk_next_step >/dev/null; then
   set +e
   # shellcheck disable=SC2031 # the hook's alone, never the installer's own
-  (set -e; export RK_INSTALL_OWNS_PRIVACY=true RK_RESTART_NEEDED="$rki_mismatched"; rk_next_step)
+  (set -e; export RK_INSTALL_OWNS_PRIVACY=true RK_RESTART_NEEDED="$rki_restart_needed"; rk_next_step)
   set -e
 fi
 exit 0

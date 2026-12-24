@@ -434,6 +434,58 @@ else
 fi
 it_ok "3 the same release through $fetch is up to date, and nothing moved"
 
+# What a release run must put back, each broken in turn: HOW|PATH. The last run
+# is up to date only if none of them keeps the installer installing.
+broken=()
+if [ -n "$version_cmd" ]; then
+  binary="$(readlink -f "$home/$version_cmd")"
+  binary="${binary#"$(cd "$home" && pwd -P)/"}"
+  broken+=("deleted|$binary" "a folder in its place|$binary")
+  [ "$binary" = "$version_cmd" ] || broken+=("deleted|$version_cmd")
+fi
+for h in ${helpers[@]+"${helpers[@]}"}; do broken+=("deleted|$h" "no execute bit|$h" "a folder in its place|$h"); done
+for b in "$(dirname "$archive_manifest")"/*.app; do
+  [ -d "$b" ] || continue
+  b="$(find "$home" -type d -name "$(basename "$b")" -prune | head -1)"
+  [ -z "$b" ] || broken+=("deleted|${b#"$home/"}")
+done
+it_broken_stamps() {
+  local b
+  it_expected_stamps
+  for b in "${broken[@]}"; do stat -f '%N %i %Fm' "$home/${b#*|}"; done
+}
+if [ "${#broken[@]}" = 0 ]; then
+  it_ok "3 not checked with a file gone: no --version-cmd, no --helper and no bundle in the archive"
+else
+  broken_words=""
+  for b in "${broken[@]}"; do
+    how="${b%%|*}"
+    b="${b#*|}"
+    # Only a bundle is a folder, and -x is true of any.
+    kind=-f
+    [ ! -d "$home/$b" ] || kind=-d
+    case "$how" in
+      "no execute bit") chmod a-x "$home/$b" ;;
+      *) rm -rf "${home:?}/${b:?}" ;;
+    esac
+    [ "$how" != "a folder in its place" ] || mkdir "$home/$b"
+    it_run "$home" "$sandbox/out/repair.log"
+    [ "$it_status" = 0 ] || it_fail "3 the release run with $b broken ($how) exits $it_status: $sandbox/out/repair.log"
+    { test "$kind" "$home/$b" && [ -x "$home/$b" ]; } \
+      || it_fail "3 the release run left $b broken ($how): a release is up to date only with all it installs there and able to run: $sandbox/out/repair.log"
+    broken_words="$broken_words${broken_words:+, }$b ($how)"
+  done
+  it_absent 3
+  it_helpers 3
+  before="$(it_broken_stamps)"
+  it_run "$home" "$sandbox/out/repaired.log"
+  [ "$it_status" = 0 ] || it_fail "3 the release run after a repair exits $it_status: $sandbox/out/repaired.log"
+  grep -qi 'up to date' "$sandbox/out/repaired.log" \
+    || it_fail "3 the release run after a repair does not say it is up to date: $sandbox/out/repaired.log"
+  [ "$(it_broken_stamps)" = "$before" ] || it_fail "3 the up-to-date run after a repair moved something it had put back"
+  it_ok "3 each put back by the release run, which is then up to date: $broken_words"
+fi
+
 if [ -n "$version_cmd" ]; then
   inode_before="$(stat -L -f %i "$home/$version_cmd")"
 fi

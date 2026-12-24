@@ -53,6 +53,7 @@ rkkn_keystore="$rkkn_work/keystore.p12"
 # Usage: rkkn_die MESSAGE
 rkkn_die() { echo "$rkkn_who: $*" >&2; exit 1; }
 
+rk_no_trace
 rkkn_password="$(openssl rand -hex 32)"
 RKKS_STOREPASS="$rkkn_password" "$rkkn_keytool" -genkeypair -keystore "$rkkn_keystore" -storetype PKCS12 \
   -alias "$RK_KEYSTORE_ALIAS" -keyalg RSA -keysize 4096 -validity 36500 -dname "$RK_KEYSTORE_DNAME" \

@@ -115,6 +115,7 @@ case "$1" in
       -addext "keyUsage=critical,digitalSignature" \
       -addext "extendedKeyUsage=critical,codeSigning" \
       -addext "basicConstraints=critical,CA:false" 2>/dev/null
+    rk_no_trace
     rksi_p12pass="$(/usr/bin/openssl rand -hex 24)"
     /usr/bin/openssl pkcs12 -export -inkey "$rksi_work/key.pem" -in "$rksi_work/cert.pem" \
       -out "$rksi_work/signing.p12" -passout "pass:$rksi_p12pass" -name "$RK_IDENTITY"

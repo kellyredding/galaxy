@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Whether a build saves the environment it is given: runs COMMAND with a value
+# made up for the run in a variable of its own, then looks for that value in
+# every file written in each FOLDER since.
+#
+#   saved-env FOLDER... -- COMMAND [ARG]...
+#
+# Exits 0 when no file holds it; 1, naming each that does, never what it
+# holds; 1 too when a FOLDER has nothing written since or can't be read, which
+# proves nothing; and with COMMAND's own status when it fails.
+#
+# The value is found as it is, in UTF-16, and in a gzip file (an Xcode log).
+set -euo pipefail
+
+rkse_folders=()
+while [[ $# -gt 0 && "$1" != -- ]]; do
+  rkse_folders+=("$1")
+  shift
+done
+[[ $# -gt 1 && ${#rkse_folders[@]} -gt 0 ]] || { echo "usage: saved-env FOLDER... -- COMMAND [ARG]..." >&2; exit 2; }
+shift
+
+rkse_tmp="$(mktemp -d "${TMPDIR:-/tmp}/releasekit-saved-env.XXXXXX")"
+trap 'rm -rf "${rkse_tmp:?}"' EXIT
+: >"$rkse_tmp/start"
+rkse_value="planted-$(uuidgen)"
+RELEASEKIT_PLANTED_VALUE="$rkse_value" "$@" || exit
+
+rkse_failed=false
+rkse_fail() { echo "saved-env: $1" >&2; rkse_failed=true; }
+
+# File names on stdin, each ended by a zero byte, and the value on descriptor
+# 3, never an argument, which ps would show. Prints "held FILE" or "unread
+# FILE", then "looked COUNT". Perl, since tr and grep take eight times as long
+# over a build's binaries (MEASURED, 176 MB: 5 s and 0.6 s).
+# shellcheck disable=SC2016 # Perl's own variables
+rkse_search='
+  use strict;
+  use IO::Uncompress::Gunzip qw(gunzip);
+  open(my $given, "<&=3") or die "no value to look for\n";
+  my $value = <$given>;
+  length($value // "") or die "no value to look for\n";
+  $/ = "\0";
+  my $count = 0;
+  while (my $file = <STDIN>) {
+    chomp $file;
+    $count++;
+    my $data;
+    if (open(my $in, "<:raw", $file)) { local $/; $data = <$in>; }
+    if (!defined $data) { print "unread $file\n"; next; }
+    my @forms = ($data);
+    if ($data =~ /\A\x1f\x8b/) {
+      my $unpacked;
+      gunzip(\$data => \$unpacked, MultiStream => 1);
+      push @forms, $unpacked if defined $unpacked;
+    }
+    # Without its zero bytes, UTF-16 reads as the text it holds.
+    tr/\0//d for @forms;
+    print "held $file\n" if grep { index($_, $value) >= 0 } @forms;
+  }
+  print "looked $count\n";
+'
+
+for rkse_folder in "${rkse_folders[@]}"; do
+  [[ -d "$rkse_folder" ]] || { rkse_fail "$rkse_folder isn't there, so nothing was looked at"; continue; }
+  # By the time a file last changed in any way, so one moved or copied into
+  # place with an older date counts.
+  find "$rkse_folder" -type f -cnewer "$rkse_tmp/start" -print0 >"$rkse_tmp/files" \
+    || rkse_fail "couldn't look in every folder of $rkse_folder"
+  LC_ALL=C /usr/bin/perl -e "$rkse_search" <"$rkse_tmp/files" 3< <(printf '%s' "$rkse_value") >"$rkse_tmp/said"
+  while read -r rkse_word rkse_what; do
+    case "$rkse_word" in
+      held) rkse_fail "holds the environment it was built in: $rkse_what" ;;
+      unread) rkse_fail "couldn't read $rkse_what" ;;
+      looked)
+        if [[ "$rkse_what" == 0 ]]; then
+          rkse_fail "$rkse_folder has nothing written since the command began, so nothing was looked at"
+        else
+          echo "saved-env: looked at $rkse_what files written in $rkse_folder"
+        fi ;;
+    esac
+  done <"$rkse_tmp/said"
+done
+if $rkse_failed; then exit 1; fi
+echo "saved-env: none holds the environment it was built in"

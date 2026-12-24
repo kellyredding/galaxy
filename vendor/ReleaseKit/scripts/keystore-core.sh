@@ -91,6 +91,8 @@ trap rkks_finish EXIT
 rkks_work="$(mktemp -d "${TMPDIR:-/tmp}/${RK_TOOL:-releasekit}-keystore.XXXXXX")"
 rkks_keystore="$rkks_work/keystore.p12"
 
+# To the run's end: the build is given the password too.
+rk_no_trace
 if $RK_KEYSTORE_THROWAWAY; then
   rkks_password="$(openssl rand -hex 16)"
   RKKS_STOREPASS="$rkks_password" "$(rk_keystore_keytool)" -genkeypair -keystore "$rkks_keystore" -storetype PKCS12 \

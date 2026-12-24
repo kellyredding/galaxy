@@ -198,7 +198,8 @@ tp_check() {
 
 # Runs bin/package --local with the stand-ins and the given variables
 # (TP_FAIL=..., TP_BARRIER=...), from a clean slate, signing ad hoc; its output
-# goes to $tmp/out and its exit status to $status.
+# goes to $tmp/out and its exit status to $status. The kit's clean-env hands the
+# stand-in swift only the variables RK_CLEAN_KEEP names.
 status=0
 tp_package() {
   rm -rf "${tmp:?}/d" "${tmp:?}/dist" "${tmp:?}/t"
@@ -207,7 +208,7 @@ tp_package() {
   : >"$tmp/d/calls"
   status=0
   env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STUB="$tmp/stub" TP_HELPERS="$tmp/helpers" \
-    "$r/bin/package" --local --sign adhoc --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
+    RK_CLEAN_KEEP="TP_DIR TP_HELPERS" "$r/bin/package" --local --sign adhoc --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
 }
 
 # The last output names what it wanted, or is shown.

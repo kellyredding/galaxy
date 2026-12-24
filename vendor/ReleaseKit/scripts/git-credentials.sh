@@ -12,7 +12,7 @@
 #
 #   GH_GIT = . vendor/ReleaseKit/scripts/git-credentials.sh && rk_git_credentials_from_gh make &&
 #   build:
-#   	$(GH_GIT) swift build -c release
+#   	$(GH_GIT) $(RK_CLEAN_ENV) swift build -c release
 
 # Once gh says it is signed in, exports after any entries GIT_CONFIG_COUNT
 # already holds, which stay, its own two, in this order:
@@ -76,7 +76,8 @@ rk_git_credentials_from_gh() {
   if [ "$n" -ge 2 ]; then
     k0="GIT_CONFIG_KEY_$((n - 2))" v0="GIT_CONFIG_VALUE_$((n - 2))"
     k1="GIT_CONFIG_KEY_$((n - 1))" v1="GIT_CONFIG_VALUE_$((n - 1))"
-    if [ "${!k0-}" = "$key" ] && [ "${!v0-x}" = "" ] && [ "${!k1-}" = "$key" ] && [ "${!v1-}" = "$helper" ]; then
+    # Untraced: a helper of the caller's own may hold a token.
+    if (set +x; [ "${!k0-}" = "$key" ] && [ "${!v0-x}" = "" ] && [ "${!k1-}" = "$key" ] && [ "${!v1-}" = "$helper" ]); then
       export GIT_TERMINAL_PROMPT=0
       return 0
     fi

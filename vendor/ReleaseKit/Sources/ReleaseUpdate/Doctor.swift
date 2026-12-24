@@ -108,6 +108,7 @@ public enum Doctor {
         var findings: [DoctorFinding] = [
             .ok("the install record: \(recordURL.path), \(version) (\(commit)\(dirty ? ", uncommitted changes" : ""))"),
         ]
+        let again = installAgain(record)
         // The pin each signer is held to: the option's, else the record's.
         // A record of a build signed with the release identity, written before
         // bin/package recorded the pin (ReleaseKit 0.4), holds none: its pin
@@ -120,14 +121,14 @@ public enum Doctor {
                 pin = .pinned(text.uppercased())
             } else {
                 findings.append(.off("the install record's certificate_sha1 isn't a certificate's SHA-1,"
-                    + " so no signer can be held to it; install the app again"))
+                    + " so no signer can be held to it; \(again)"))
             }
         } else if (record["signing"] as? String) != "adhoc" {
             pin = .unknown
         }
         let sums = binarySums(record)
         for (name, sum) in sums {
-            findings.append(binaryFinding(name: name, sum: sum, at: bin.appendingPathComponent(name)))
+            findings.append(binaryFinding(name: name, sum: sum, at: bin.appendingPathComponent(name), again: again))
         }
         let versions = (record["binary_versions"] as? [String: String]) ?? [:]
         for name in versions.keys.sorted() {
@@ -140,17 +141,19 @@ public enum Doctor {
         for bundle in bundles {
             guard let name = bundle["name"] as? String, let identifier = bundle["identifier"] as? String else { continue }
             let url = apps.appendingPathComponent(name)
-            let finding = bundleFinding(name: name, identifier: identifier, at: url, version: version, commit: commit)
+            let finding = bundleFinding(name: name, identifier: identifier, at: url, version: version, commit: commit,
+                                        again: again)
             findings.append(finding)
             if finding.ok { installedBundles.append((name, identifier, url)) }
         }
-        for (name, _) in sums where FileManager.default.fileExists(atPath: bin.appendingPathComponent(name).path) {
+        // Only a file has a signature to read: codesign never returns from a pipe.
+        for (name, _) in sums where isFile(bin.appendingPathComponent(name)) {
             findings.append(await signerFinding(name: "bin/\(name)", at: bin.appendingPathComponent(name),
-                                                bundle: false, pin: pin, runner: runner))
+                                                bundle: false, pin: pin, again: again, runner: runner))
         }
         for bundle in installedBundles {
             findings.append(await signerFinding(name: bundle.name, at: bundle.url, bundle: true,
-                                                pin: pin, runner: runner))
+                                                pin: pin, again: again, runner: runner))
         }
         // Run from an install's own hook, the install says any stale grant
         // itself, once its hooks are done: one line, one read of the log.
@@ -163,7 +166,7 @@ public enum Doctor {
         let displayName = ((record["update"] as? [String: Any])?["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         findings += await privacyFindings(grants: grants, bundles: installedBundles, bundleCount: bundles.count,
                                           displayName: displayName, home: home, installedAt: installedAt,
-                                          log: privacyLog, runner: runner)
+                                          log: privacyLog, again: again, runner: runner)
         if !installedBundles.isEmpty {
             let tool = runner.which("lsregister") ?? lsregister
             let dump = try? await runner.ask([tool, "-dump"])
@@ -210,6 +213,21 @@ public enum Doctor {
         return findings
     }
 
+    /// How to install the app again over damage a plain update doesn't look for
+    /// (install-core.sh's rki_needs_repair) and calls up to date. Only a
+    /// checkout's build has uncommitted changes or an ad hoc signature; a clean,
+    /// signed one's record is the same as a release's, so both ways are named.
+    static func installAgain(_ record: [String: Any]) -> String {
+        guard let command = (record["update"] as? [String: Any])?["command"] as? String, !command.isEmpty else {
+            return "install the app again"
+        }
+        if (record["dirty"] as? Bool) == true || (record["signing"] as? String) == "adhoc" {
+            return "run \(command) --local in the checkout it was installed from to install the app again"
+        }
+        return "run \(command) --force to install the app again (\(command) --local in the checkout,"
+            + " if it was installed from one)"
+    }
+
     /// The record's binary checksums, name and SHA-256, in its order.
     static func binarySums(_ record: [String: Any]) -> [(String, String)] {
         if let all = record["binaries_sha256"] as? String {
@@ -235,12 +253,27 @@ public enum Doctor {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func binaryFinding(name: String, sum: String, at url: URL) -> DoctorFinding {
+    /// Whether what is at URL is a file itself, not a link, a folder or a pipe.
+    static func isFile(_ url: URL) -> Bool {
+        let type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+        return type == .typeRegular
+    }
+
+    static func binaryFinding(name: String, sum: String, at url: URL, again: String) -> DoctorFinding {
+        let there = FileManager.default.fileExists(atPath: url.path)
+        if there {
+            guard isFile(url) else {
+                return .off("bin/\(name): something else is at \(url.path), not the file installed there; install the app again")
+            }
+            guard FileManager.default.isExecutableFile(atPath: url.path) else {
+                return .off("bin/\(name): can't be run, as it has lost its execute permission; install the app again")
+            }
+        }
         guard let have = sha256(of: url) else {
-            return .off("bin/\(name): not installed at \(url.path); install the app again")
+            return .off("bin/\(name): not installed at \(url.path); \(there ? again : "install the app again")")
         }
         guard have == sum else {
-            return .off("bin/\(name): changed since it was installed (its SHA-256 isn't the record's); install the app again")
+            return .off("bin/\(name): changed since it was installed (its SHA-256 isn't the record's); \(again)")
         }
         return .ok("bin/\(name): the build the record names")
     }
@@ -262,20 +295,22 @@ public enum Doctor {
     }
 
     static func bundleFinding(name: String, identifier: String, at url: URL,
-                              version: String, commit: String) -> DoctorFinding {
+                              version: String, commit: String, again: String) -> DoctorFinding {
         let plistURL = url.appendingPathComponent("Contents/Info.plist")
         guard let data = FileManager.default.contents(atPath: plistURL.path),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            return .off("\(name): not installed at \(url.path); install the app again")
+            var folder: ObjCBool = false
+            let there = FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) && folder.boolValue
+            return .off("\(name): not installed at \(url.path); \(there ? again : "install the app again")")
         }
         let have = ["CFBundleShortVersionString", "CFBundleVersion", "RKBuildCommit"]
             .map { (plist[$0] as? String) ?? "none" }
         guard (plist["CFBundleIdentifier"] as? String) == identifier else {
-            return .off("\(name) at \(url.path) isn't the record's \(identifier); install the app again")
+            return .off("\(name) at \(url.path) isn't the record's \(identifier); \(again)")
         }
         guard have == [version, version, commit] else {
             return .off("\(name) is stamped \(have[0]), \(have[1]) (\(have[2])), not the record's \(version) (\(commit));"
-                + " install the app again")
+                + " \(again)")
         }
         return .ok("\(name): stamped \(version) (\(commit)), as the record says")
     }
@@ -294,11 +329,11 @@ public enum Doctor {
     static let unknownPin = "the pin is unknown: the install record, from a release built before ReleaseKit"
         + " recorded pins, holds none, so this signer can't be held to it; update to a release that records one"
 
-    static func signerFinding(name: String, at url: URL, bundle: Bool, pin: Pin,
+    static func signerFinding(name: String, at url: URL, bundle: Bool, pin: Pin, again: String,
                               runner: UpdateRunner) async -> DoctorFinding {
         let verify = ["codesign", "--verify", "--strict"] + (bundle ? ["--deep"] : []) + [url.path]
         guard let verified = try? await runner.ask(verify), verified.status == 0 else {
-            return .off("\(name): its signature doesn't verify; install the app again")
+            return .off("\(name): its signature doesn't verify; \(again)")
         }
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("releasekit-doctor-\(UUID().uuidString)")
@@ -358,7 +393,8 @@ public enum Doctor {
     /// bundle's own, and its path with ~ for HOME.
     static func privacyFindings(grants: [String], bundles: [(name: String, identifier: String, url: URL)],
                                 bundleCount: Int, displayName: String?, home: String,
-                                installedAt: Date?, log: String, runner: UpdateRunner) async -> [DoctorFinding] {
+                                installedAt: Date?, log: String, again: String,
+                                runner: UpdateRunner) async -> [DoctorFinding] {
         struct Asked {
             var shown: String
             var pane: String
@@ -375,7 +411,7 @@ public enum Doctor {
             for grant in grants {
                 guard let known = privacyGrants[grant] else {
                     order.append(.known(.off("the install record names a privacy grant ReleaseKit doesn't know,"
-                        + " \(grant); install the app again")))
+                        + " \(grant); \(again)")))
                     continue
                 }
                 let own = bundle.name.hasSuffix(".app") ? String(bundle.name.dropLast(4)) : bundle.name

@@ -94,14 +94,25 @@ fi
 # shellcheck source=SCRIPTDIR/key-source-load.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/key-source-load.sh"
 
+# Turns shell tracing (set -x) off for good in the shell that calls it, saying
+# so when it was on, before that shell first holds a password: a trace prints
+# each value. A bash started after it inherits no tracing through SHELLOPTS.
+rk_no_trace() {
+  [[ $- == *x* ]] || return 0
+  set +x
+  echo "Shell tracing is off from here: what follows holds a password." >&2
+}
+
 # 1Password at this machine alone: FETCH until it succeeds or RK_SIGNING_WAIT
 # (default 120 seconds) is up, or at once when op's CLI isn't signed in or
 # isn't installed, then ReleaseKit's last lines, which say in plain words what
 # went wrong, and no app's. RK_SIGNING_TRIES, a whole number above 0, also caps
 # the asks, and RK_SIGNING_PAUSE sets the seconds between them (default 3). The
-# retries give a prompt still on screen time to be approved.
+# retries give a prompt still on screen time to be approved. Tracing stays off
+# after it, since the caller then holds what FETCH read.
 # Usage: rk_signing_at_machine LABEL FETCH
 rk_signing_at_machine() {
+  rk_no_trace
   local RK_OP_TRIES="${RK_SIGNING_TRIES-}" RK_OP_PAUSE="${RK_SIGNING_PAUSE-}" RK_OP_WAIT="${RK_SIGNING_WAIT-120}"
   if rk_op_ask "$1" "$2"; then return 0; fi
   rk_op_say_ended "$1"
@@ -169,12 +180,14 @@ rk_wait_for_op() {
 # non-zero status ends the caller with that status. Each call is bare, so
 # set -e holds in the hooks, and its status is taken on the next line, so
 # without set -e (or below a caller's ||) it is still returned as it is.
+# Tracing stays off after it, since the caller then holds the password.
 # Usage: rk_signing_obtain SIGNING LABEL WHAT FETCH FILE
 rk_signing_obtain() {
   local rkso_status
   # shellcheck disable=SC2034 # read by sign.sh
   RK_KEY_VIA="" RK_KEY_PASSWORD=""
   rk_key_source_load || true
+  rk_no_trace
   if declare -F rk_key_source >/dev/null; then
     rk_key_source_say_way "$1" "$2"
     rk_key_source "$@"; rkso_status=$?

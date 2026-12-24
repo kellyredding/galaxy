@@ -137,6 +137,8 @@ rk_sign() (
   rks_kc="$rks_work/release-signing.keychain-db"
   # The list may name it by its physical path: TMPDIR is under /var, a link.
   rks_kc_physical="$(cd "$rks_work" && pwd -P)/release-signing.keychain-db"
+  # To the signing's end, the hooks it runs included; the caller's stays.
+  rk_no_trace
   rks_kcpass="$(/usr/bin/openssl rand -hex 24)"
 
   # The user keychain search list as it is now, one path a line, into rks_list.
