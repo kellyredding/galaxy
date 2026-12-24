@@ -9,6 +9,15 @@ public struct UpdateHelperError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+/// An install record whose `update` settings are damaged, so no update can
+/// start, in the words the update's refusal and the doctor's line share.
+struct UpdateSettingsDamage: Error, Equatable, CustomStringConvertible {
+    var what: String
+
+    var line: String { "\(what); \(UpdateHelper.installAgainForced)" }
+    var description: String { "Error: \(line)." }
+}
+
 /// ReleaseKit's update helper, `releasekit-update`: the `update` command of
 /// every app, whatever its program is written in, which only forwards to it.
 /// bin/package builds it from the vendored source when the app names it in
@@ -39,19 +48,46 @@ public enum UpdateHelper {
             .appendingPathComponent(recordName)
     }
 
-    /// The settings in an install record's `update` field.
+    /// What mends a record that gives the update no settings: only the app's
+    /// install.sh knows them without it.
+    static let installAgain = installAgain(with: "install.sh")
+    /// The same for a record damaged in its settings alone, which a plain
+    /// install.sh never looks at and calls up to date.
+    static let installAgainForced = installAgain(with: "install.sh --force")
+
+    private static func installAgain(with script: String) -> String {
+        "install the app again with its \(script), as its update needs that record"
+    }
+
+    /// Whether something other than a record that can be read is at `path`, a
+    /// link to nothing included.
+    static func unreadable(at path: String) -> Bool {
+        FileManager.default.contents(atPath: path) == nil
+            && (try? FileManager.default.attributesOfItem(atPath: path)) != nil
+    }
+
+    /// The settings in an install record's `update` field. Settings that are
+    /// damaged throw `UpdateSettingsDamage`; anything else that gives none
+    /// throws `UpdateHelperError`.
     public static func settings(fromRecord data: Data, at path: String) throws -> UpdateSettings {
         guard let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw UpdateHelperError("Error: the install record at \(path) isn't JSON.")
+            throw UpdateHelperError("Error: the install record at \(path) isn't JSON; \(installAgain).")
         }
-        guard let update = record["update"] as? [String: Any] else {
+        func unreadable(_ key: String, _ what: String) -> UpdateSettingsDamage {
+            UpdateSettingsDamage(what: "the install record at \(path) holds update settings \(name)"
+                + " can't read: its \(key) is not \(what)")
+        }
+        guard let field = record["update"] else {
+            // bin/package writes the settings whenever it ships the helper, so
+            // a record that names the helper has lost them.
+            guard !Doctor.binarySums(record).contains(where: { $0.0 == name }) else {
+                throw UpdateSettingsDamage(what: "the install record at \(path) holds no update settings,"
+                    + " though its release ships \(name)")
+            }
             throw UpdateHelperError("Error: the install record at \(path) holds no update settings;"
                 + " install a release that ships \(name).")
         }
-        func unreadable(_ key: String, _ what: String) -> UpdateHelperError {
-            UpdateHelperError("Error: the install record at \(path) holds update settings \(name)"
-                + " can't read: its \(key) is not \(what).")
-        }
+        guard let update = field as? [String: Any] else { throw unreadable("update", "an object") }
         func text(_ key: String) throws -> String {
             guard let value = update[key] as? String, !value.isEmpty else { throw unreadable(key, "text") }
             return value
@@ -99,8 +135,11 @@ public enum UpdateHelper {
         let settings: UpdateSettings
         do {
             guard let data = FileManager.default.contents(atPath: record.path) else {
+                if unreadable(at: record.path) {
+                    throw UpdateHelperError("Error: the install record at \(record.path) can't be read; \(installAgain).")
+                }
                 throw UpdateHelperError("Error: there is no install record at \(record.path), where \(name)"
-                    + " reads its settings: it runs from an app's installed bin folder.")
+                    + " reads its settings: it runs from an app's installed bin folder; \(installAgain).")
             }
             settings = try Self.settings(fromRecord: data, at: record.path)
         } catch {

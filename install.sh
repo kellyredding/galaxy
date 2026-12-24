@@ -470,10 +470,44 @@ fi
 rki_new_version="$(rki_manifest_field version "$rki_pkg/manifest.json")"
 rki_new_commit="$(rki_manifest_field commit "$rki_pkg/manifest.json")"
 rki_new_dirty="$(rki_manifest_field dirty "$rki_pkg/manifest.json")"
+# Whether FILE is an install record, as the doctor judges one (Doctor.swift):
+# JSON with a version and a commit, both text. plutil takes looser JSON and
+# property lists too, so nothing outside the strings may be what JSON hasn't.
+# Usage: rki_is_record FILE
+rki_is_record() {
+  local rki_f
+  for rki_f in version commit; do
+    plutil -extract "$rki_f" raw -expect string -o - -- "$1" </dev/null >/dev/null 2>&1 || return 1
+  done
+  [[ -z "$(LC_ALL=C sed -E 's/"([^"\[:cntrl:]]|\\["\/bfnrtu])*"//g; s/true|false|null//g' "$1" \
+             | LC_ALL=C tr -d '][{}:,0-9.eE+ \t\r\n-')" ]]
+}
+# Says how what is in the record's place isn't a record; nothing when it is one
+# or nothing is there. Judged only where the archive's own manifest, which an
+# install puts there, passes, so no repair is ever repeated.
+rki_record_damage() {
+  if [[ -L "$rki_record" && ! -e "$rki_record" ]]; then printf '%s (missing)' "$rki_record"
+  elif [[ ! -e "$rki_record" ]]; then return 0
+  elif [[ ! -f "$rki_record" ]]; then printf '%s (something else is there)' "$rki_record"
+  elif [[ ! -r "$rki_record" ]]; then printf "%s (can't be read)" "$rki_record"
+  elif rki_is_record "$rki_pkg/manifest.json" && ! rki_is_record "$rki_record"; then printf '%s (damaged)' "$rki_record"
+  fi
+}
+# A field of the record, however it is laid out, or as far as a damaged one
+# still shows it. Usage: rki_record_field NAME
+rki_record_field() {
+  local rki_v
+  rki_v="$(plutil -extract "$1" raw -o - -- "$rki_record" </dev/null 2>/dev/null)" \
+    || rki_v="$(LC_ALL=C rki_manifest_field "$1" "$rki_record" 2>/dev/null)" || rki_v=""
+  printf '%s' "$rki_v"
+}
+rki_damage="$(rki_record_damage)"
 if [[ -f "$rki_record" ]]; then
-  rki_cur_version="$(rki_manifest_field version "$rki_record")"
-  rki_cur_commit="$(rki_manifest_field commit "$rki_record")"
-  rki_cur_dirty="$(rki_manifest_field dirty "$rki_record")"
+  rki_cur_version="$(rki_record_field version)"
+  rki_cur_commit="$(rki_record_field commit)"
+  rki_cur_dirty="$(rki_record_field dirty)"
+elif [[ -n "$rki_damage" ]]; then
+  rki_cur_version=""; rki_cur_commit=""; rki_cur_dirty=""
 elif [[ -f "$RK_BIN_DIR/$rki_main" && -x "$RK_BIN_DIR/$rki_main" ]]; then
   rki_cur_version="unknown (installed from source)"; rki_cur_commit=""; rki_cur_dirty=""
 else
@@ -521,7 +555,7 @@ rki_needs_repair() {
   for rki_a in ${rki_bundles[@]+"${rki_bundles[@]}"}; do
     if rki_unusable "$RK_APPS_DIR/$rki_a" -d; then return 0; fi
     rki_f="$rki_a/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$rki_pkg/$rki_a/Contents/Info.plist" </dev/null 2>/dev/null || true)"
-    if [[ -x "$rki_pkg/$rki_f" ]] && rki_unusable "$RK_APPS_DIR/$rki_f"; then return 0; fi
+    if [[ -f "$rki_pkg/$rki_f" && -x "$rki_pkg/$rki_f" ]] && rki_unusable "$RK_APPS_DIR/$rki_f"; then return 0; fi
   done
   for rki_p in ${rki_paths[@]+"${rki_paths[@]}"}; do
     [[ -e "$rki_pkg/$rki_p" ]] || continue
@@ -537,11 +571,12 @@ rki_needs_repair() {
   done
 }
 
-# A release is up to date when it is the same commit with no local edits, and
-# all it installs is in place and can be run.
+# A release is up to date when the record is one, naming the same commit with
+# no local edits, and all it installs is in place and can be run.
 # --from always installs, because a local archive is installed on purpose.
 rki_repairs=""
-if [[ -z "$rki_from" ]] && ! $rki_force \
+if [[ -z "$rki_from" ]] && ! $rki_force; then rki_repairs="$rki_damage"; fi
+if [[ -z "$rki_from" && -z "$rki_repairs" ]] && ! $rki_force \
    && [[ "$rki_cur_commit" == "$rki_new_commit" && "$rki_cur_dirty" != "true" ]]; then
   rki_repairs="$(rki_needs_repair)"
   if [[ -z "$rki_repairs" ]] && ! $rki_preview; then
@@ -557,14 +592,19 @@ fi
 rki_refuse_folder() {
   rk_die "$1 is a folder where $2 belongs. It may be yours, so it was left as it is and nothing was installed: move it away, then run the install again."
 }
+# Empty, or holding only what an older installer left in it, it is the app's
+# own to replace; one find can't read isn't known to be.
+# Usage: rki_refuse_held PATH NAME LEFT OTHER-LEFT
+rki_refuse_held() {
+  local rki_held
+  if [[ ! -d "$1" || -L "$1" ]]; then return 0; fi
+  rki_held="$(find "$1" -mindepth 1 ! \( ! -type d \( -name "$3" -o -name "$4" \) \) 2>&1 || true)"
+  [[ -z "$rki_held" ]] || rki_refuse_folder "$1" "$2"
+}
 for rki_b in "${rki_binaries[@]}" ${rki_helpers[@]+"${rki_helpers[@]}"}; do
-  rki_dest="$RK_BIN_DIR/$rki_b"
-  if [[ ! -d "$rki_dest" || -L "$rki_dest" ]]; then continue; fi
-  # Empty, or holding only what an older installer's mv left in it, it is the
-  # app's own to replace; one find can't read isn't known to be.
-  rki_held="$(find "$rki_dest" -mindepth 1 ! \( ! -type d \( -name "$rki_b" -o -name ".$rki_b.new" \) \) 2>&1 || true)"
-  [[ -z "$rki_held" ]] || rki_refuse_folder "$rki_dest" "$rki_b"
+  rki_refuse_held "$RK_BIN_DIR/$rki_b" "$rki_b" "$rki_b" ".$rki_b.new"
 done
+rki_refuse_held "$rki_record" "the install record" manifest.json "${rki_record##*/}.new"
 for rki_b in "${rki_binaries[@]}"; do
   rki_dest="$RK_LOCAL_BIN/$rki_b"
   [[ ! -d "$rki_dest" || -L "$rki_dest" ]] || rki_refuse_folder "$rki_dest" "$rki_b"
@@ -572,7 +612,7 @@ done
 
 rk_say "${rki_bold}$([[ "$rki_cur_version" == "not installed" ]] && echo Installing || echo Updating) $RK_DISPLAY_NAME${rki_nc}"
 rk_step "From:      $rki_source"
-rk_step "Installed: $(rki_describe "$rki_cur_version" "$rki_cur_commit" "$rki_cur_dirty")"
+rk_step "Installed: $(rki_describe "${rki_cur_version:-unknown}" "$rki_cur_commit" "$rki_cur_dirty")"
 rk_step "New:       $(rki_describe "$rki_new_version" "$rki_new_commit" "$rki_new_dirty")"
 [[ -z "$rki_repairs" ]] || rk_step "Repairs:   $rki_repairs"
 # Several binaries in one line, as they differ only in their last word.
@@ -646,14 +686,14 @@ rki_extra_pids=()
 for rki_x in ${RK_EXTRA_LAUNCH_AGENTS[@]+"${RK_EXTRA_LAUNCH_AGENTS[@]}"}; do
   rki_extra_pids+=("$(rki_launchd_pids "${rki_x%%|*}")")
 done
-# Clears NAME's place in the bin folder of a folder, or of a link to one, which
-# mv would move the new file into; rmdir takes only an empty one.
-# Usage: rki_make_way NAME
+# Clears PATH of a folder, or of a link to one, which mv would move the new file
+# into; rmdir takes only one empty but for what an older installer left.
+# Usage: rki_make_way PATH LEFT OTHER-LEFT
 rki_make_way() {
-  local rki_to="${RK_BIN_DIR:?}/${1:?}"
+  local rki_to="${1:?}"
   if [[ ! -d "$rki_to" ]]; then return 0; fi
   if [[ -L "$rki_to" ]]; then rm -f "${rki_to:?}"; return 0; fi
-  rm -f "${rki_to:?}/${1:?}" "${rki_to:?}/.${1:?}.new"
+  rm -f "${rki_to:?}/${2:?}" "${rki_to:?}/${3:?}"
   rmdir "${rki_to:?}"
 }
 # A new file moved over the old one, rather than copied onto it, so a running
@@ -661,7 +701,7 @@ rki_make_way() {
 for rki_b in "${rki_binaries[@]}"; do
   rm -rf "${RK_BIN_DIR:?}/.${rki_b:?}.new"
   install -m 755 "$rki_pkg/bin/$rki_b" "$RK_BIN_DIR/.$rki_b.new"
-  rki_make_way "$rki_b"
+  rki_make_way "$RK_BIN_DIR/$rki_b" "$rki_b" ".$rki_b.new"
   mv -f "$RK_BIN_DIR/.$rki_b.new" "$RK_BIN_DIR/$rki_b"
   ln -sfn "$RK_BIN_DIR/$rki_b" "$RK_LOCAL_BIN/$rki_b"
   (( ${#rki_binaries[@]} > 1 )) || rk_step "Installed $rki_b"
@@ -672,7 +712,7 @@ done
 for rki_h in ${rki_helpers[@]+"${rki_helpers[@]}"}; do
   rm -rf "${RK_BIN_DIR:?}/.${rki_h:?}.new"
   install -m 755 "$rki_pkg/bin/$rki_h" "$RK_BIN_DIR/.$rki_h.new"
-  rki_make_way "$rki_h"
+  rki_make_way "$RK_BIN_DIR/$rki_h" "$rki_h" ".$rki_h.new"
   mv -f "$RK_BIN_DIR/.$rki_h.new" "$RK_BIN_DIR/$rki_h"
   if [[ -L "$RK_LOCAL_BIN/$rki_h" && "$(readlink "$RK_LOCAL_BIN/$rki_h")" == "$RK_BIN_DIR/$rki_h" ]]; then
     rm -f "${RK_LOCAL_BIN:?}/${rki_h:?}"
@@ -810,8 +850,12 @@ if [[ -f "$rki_record" ]]; then
   rki_before="$(date -r "$(stat -f %m "$rki_record")" +%Y%m%d%H%M%S 2>/dev/null)999" || rki_before=0
   [[ "$rki_before" =~ ^[0-9]{17}$ ]] || rki_before=0
 fi
-# Last, so the record never names a half-installed build.
-cp "$rki_pkg/manifest.json" "$rki_record"
+# Last, so the record never names a half-installed build, and by rename, so one
+# cut short is never left as the record.
+rm -rf "${rki_record:?}.new"
+cp "$rki_pkg/manifest.json" "$rki_record.new"
+rki_make_way "$rki_record" manifest.json "${rki_record##*/}.new"
+mv -f "$rki_record.new" "$rki_record"
 rki_installed=true
 
 # --- Next steps --------------------------------------------------------------

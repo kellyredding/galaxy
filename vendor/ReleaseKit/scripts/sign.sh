@@ -141,6 +141,34 @@ rk_sign() (
   rk_no_trace
   rks_kcpass="$(/usr/bin/openssl rand -hex 24)"
 
+  # A password reaches security on its standard input, never as an argument,
+  # which every program on the machine can read in the process list meanwhile.
+  # One command's words, into rks_line, quoted as `security -i` reads them; 1
+  # for what one line can't carry. MEASURED (macOS 26.6): a line holds 4094
+  # bytes, and what comes after them, or after a line break, is taken for
+  # another command: printed as unknown, or run, since a name may be shortened.
+  rks_quote() {
+    local LC_ALL=C word
+    rks_line=""
+    for word in "$@"; do
+      word="${word//\\/\\\\}"
+      rks_line+="\"${word//\"/\\\"}\" "
+    done
+    [[ "$rks_line" != *$'\n'* ]] && (( ${#rks_line} <= 4094 ))
+  }
+  # Runs one security command so, its output and status as they are with its
+  # words as arguments: the line `security -i` adds to a failure, "COMMAND:
+  # returned N", is left out. printf is bash's own, no process of its own name.
+  # Usage: rks_security_stdin COMMAND ARG...
+  rks_security_stdin() {
+    local status=0
+    rks_quote "$@" || { rks_line=""; echo "security's $1 can't be given what one line can't hold" >&2; return 1; }
+    { printf '%s\n' "$rks_line" | "$rks_security" -i 2>&1 >&3 \
+      | LC_ALL=C sed "/^$1: returned -\{0,1\}[0-9][0-9]*\$/d" >&2; } 3>&1 || status=$?
+    rks_line=""
+    return "$status"
+  }
+
   # The user keychain search list as it is now, one path a line, into rks_list.
   rks_read_list() {
     local out line
@@ -251,6 +279,9 @@ rk_sign() (
     rks_p12pass="$(op read --account "$rks_account" "$rks_item/password")" || return
   }
   rks_check_list
+  rks_quote create-keychain -p "$rks_kcpass" "$rks_kc" \
+    || rks_fail "the temporary folder's path can't be handed to security" \
+      "the path of the folder for temporary files, TMPDIR, holds a line break or is too long, so macOS's security command can't be given it."
   # Called bare, so set -e holds inside the key source hook, and a status it
   # returns ends the signing unchanged: an app's own codes reach whoever runs
   # bin/package or bin/release.
@@ -275,18 +306,22 @@ rk_sign() (
   [[ -f "$rks_work/signing.p12" && -n "$rks_p12pass" ]] \
     || rks_fail "no identity came back" "$rks_returned returned no identity file or no password."
   rks_identity="$RK_RELEASE_SHA1"
+  rks_import=(import "$rks_work/signing.p12" -k "$rks_kc" -P "$rks_p12pass" -T /usr/bin/codesign)
+  rks_quote "${rks_import[@]}" \
+    || rks_fail "the password can't be handed to security" \
+      "$rks_from password holds a line break or is too long, so macOS's security command can't be given it safely."
 
-  "$rks_security" create-keychain -p "$rks_kcpass" "$rks_kc"
+  rks_security_stdin create-keychain -p "$rks_kcpass" "$rks_kc"
   # No auto-lock and no lock on sleep: a keychain that locks mid-run raises a
   # password dialog for a password no one knows.
   "$rks_security" set-keychain-settings "$rks_kc"
-  "$rks_security" unlock-keychain -p "$rks_kcpass" "$rks_kc"
-  if ! "$rks_security" import "$rks_work/signing.p12" -k "$rks_kc" -P "$rks_p12pass" -T /usr/bin/codesign >/dev/null; then
+  rks_security_stdin unlock-keychain -p "$rks_kcpass" "$rks_kc"
+  if ! rks_security_stdin "${rks_import[@]}" >/dev/null; then
     [[ "$RK_KEY_VIA" == remote ]] || exit 1
     rks_fail "the password didn't open the identity" "the password from $rks_source didn't open its identity file."
   fi
-  rks_p12pass=""
-  "$rks_security" set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$rks_kcpass" "$rks_kc" >/dev/null
+  rks_p12pass="" rks_import=()
+  rks_security_stdin set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$rks_kcpass" "$rks_kc" >/dev/null
 
   # The identity in the file must be the pinned one, wherever it came from. Not
   # `find-identity -v`: MEASURED on macOS 26, it lists no self-signed identity.

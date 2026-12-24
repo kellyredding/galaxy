@@ -1,0 +1,640 @@
+#!/usr/bin/env bash
+# Finds each line of an app that starts a Swift or Xcode build with no
+# clean-env in front of it, since a build saves the environment it is given
+# (README.md, "What a build is given"). It reads text alone, building nothing:
+#
+#   build-lines [--list] APP
+#
+# What it reads: the files git tracks in APP that are a Makefile or *.mk, a
+# shell script by its name or first line, or a CI file, but nothing in a
+# folder named vendor, which is another repository's to fix.
+#
+# What a build is: xcodebuild, unless it only asks something or cleans, and
+# swift build, test or run, wherever a command holds them, so not in a comment,
+# a quoted string, a here-document or what an echo prints. A variable counts
+# as what it holds, where it is used. clean-env covers what follows it in the
+# same command. A line meant to go without says so and why, at its end or in a
+# comment right above:
+#
+#   # RK_NO_CLEAN_ENV: REASON
+#
+# Prints FILE:LINE and what to do for each, and exits 1. A mark with no reason,
+# or that leaves nothing out, is refused the same way. --list prints every
+# build line it sees instead. Exits 3 when git can't list APP's files.
+set -euo pipefail
+
+rkbl_list=false
+if [[ "${1:-}" == --list ]]; then rkbl_list=true; shift; fi
+[[ $# -eq 1 && -d "${1:-}" ]] || { echo "usage: build-lines [--list] APP" >&2; exit 2; }
+rkbl_files="$(mktemp "${TMPDIR:-/tmp}/releasekit-build-lines.XXXXXX")"
+trap 'rm -f "${rkbl_files:?}"' EXIT
+git -C "$1" ls-files -z >"$rkbl_files" 2>/dev/null || exit 3
+
+rkbl_status=0
+LC_ALL=C /usr/bin/perl - "$1" "$rkbl_files" "$rkbl_list" <<'PERL' || rkbl_status=$?
+use strict;
+use warnings;
+no warnings 'recursion';
+
+my ($app, $listed, $list) = @ARGV;
+my $MARK = 'RK_NO_CLEAN_ENV';
+my $HIDDEN = "\x02";    # a piece of a word the text doesn't show
+my $NAME = qr/[A-Za-z_]\w*/;
+
+# Asks something, or sets Xcode up. MEASURED (Xcode 27.3, Swift 6.4.4): those
+# that read a project, a clean alone and `swift build --show-bin-path` save no
+# environment; the rest open none.
+my $ASKS = qr/^-(?:version|showsdks|showComponent|list|downloadComponent|downloadPlatform|showBuildSettings
+  |showdestinations|resolvePackageDependencies|license|runFirstLaunch|checkFirstLaunchStatus|help|usage)$/x;
+my $ACTION = qr/^(?:build|build-for-testing|test|test-without-building|archive|analyze|install|installsrc|docbuild)$/;
+# An option's own word is no action: a build folder is often named build.
+my $TAKES_WORD = qr/^-(?:project|workspace|target|scheme|configuration|sdk|arch|destination|derivedDataPath
+  |archivePath|resultBundlePath|xcconfig|testPlan)$/x;
+# Commands whose words are text, targets or names to look for, never a command.
+my %TALKS = map { $_ => 1 } qw(echo printf : grep rg git make);
+my %LEADS = map { $_ => 1 } qw(if then elif else while until do ! { } time exec env nohup command xcrun);
+
+my (%file, @order, @problems, @built, @origins);
+
+# --- Reading shell ------------------------------------------------------------
+
+# TEXT's commands, each a list of words, those in $(...), `...` and (...) as
+# commands of their own. A word is t, its text less its quotes; l, its line; q,
+# quoted; r, the variable it is alone; a, every element of it; d, its default;
+# e, the words of an array it sets; v, r, a and d of the value it gives a
+# variable. NOTE is given each comment and its line.
+sub lex {
+  my ($text, $line, $note) = @_;
+  my @out;
+  pos($text) = 0;
+  commands(\$text, \$line, '', \@out, \@out, $note) while pos($text) < length $text;
+  return \@out;
+}
+
+sub newlines { my $n = ($_[0] =~ tr/\n//); return $n }
+
+# Usage: commands TEXT LINE END NESTED OWN NOTE, up to END, a ) that closes it.
+sub commands {
+  my ($p, $ln, $end, $nested, $own, $note) = @_;
+  my (@words, $word, @heres);
+  my ($depth, $piped, $drop) = (0, 0, 0);
+  my $end_word = sub {
+    return unless $word;
+    push @words, $word unless $drop;
+    ($word, $drop) = (undef, 0);
+  };
+  my $end_command = sub {
+    $end_word->();
+    push @$own, [@words] if @words;
+    @words = ();
+    $drop = 0;
+  };
+  my $add = sub {
+    my ($text, $quoted, %ref) = @_;
+    $word ||= { t => '', l => $$ln, n => 0 };
+    delete $word->{v};
+    $word->{v} = {%ref} if $word->{n} == 1 && $word->{t} =~ /^$NAME\+?=$/;
+    $word->{t} .= $text;
+    $word->{q} = 1 if $quoted;
+    if ($word->{n}++) { delete @$word{qw(r a d)} } else { @$word{ keys %ref } = values %ref }
+  };
+  while (pos($$p) < length $$p) {
+    if ($$p =~ /\G\\\n/gc) { $$ln++ }
+    elsif ($$p =~ /\G\\(.)/gcs) { $add->($1, 1) }
+    elsif ($$p =~ /\G\n/gc) {
+      $$ln++;
+      $end_command->();
+      $piped = 0;
+      here_document($p, $ln, $_) for splice @heres;
+    }
+    elsif ($$p =~ /\G\s+/gc) { $end_word->() }
+    elsif (!$word && $$p =~ /\G(#[^\n]*)/gc) { $note->($1, $$ln) if $note }
+    elsif ($$p =~ /\G'([^']*)'/gc) { my $s = $1; $add->($s, 1); $$ln += newlines($s) }
+    elsif (my @quoted = double_quoted($p, $ln, $nested, $note)) { $add->(shift @quoted, 1, @quoted) }
+    elsif ($$p =~ /\G(?=[\$`])/gc) { my ($s, @ref) = expansion($p, $ln, $nested, $note); $add->($s, 0, @ref) }
+    elsif (!$word && $$p =~ /\G\[\[(?=\s)(.*?\s\]\])/gcs) { my $s = $1; $add->('[[', 0); $$ln += newlines($s) }
+    elsif ($$p =~ /\G\(/gc) {
+      if ($word && $word->{t} =~ /^$NAME\+?=$/) {
+        my @elements;
+        commands($p, $ln, ')', $nested, \@elements, $note);
+        $word->{e} = [ map { @$_ } @elements ];
+      }
+      elsif (($word || @words) && $$p =~ /\G\s*\)/gc) { ($word, @words) = () }    # a function's name
+      elsif ($word) { $add->($HIDDEN, 1); commands($p, $ln, ')', [], [], undef) }
+      else { $end_command->(); $depth++; $piped = 0 }
+    }
+    elsif ($$p =~ /\G\)/gc) {
+      if ($depth) { $end_command->(); $depth-- }
+      elsif ($end) { $end_command->(); return }
+      else {    # a case's pattern, its other choices taken for a pipe's commands
+        ($word, @words) = ();
+        splice @$own, -$piped if $piped && $piped <= @$own;
+      }
+      $piped = 0;
+    }
+    elsif ($$p =~ /\G\|(?!\|)&?/gc) { $end_command->(); $piped++ }
+    elsif ($$p =~ /\G(?:;;?&?|&&|\|\||&(?!>))/gc) { $end_command->(); $piped = 0 }
+    elsif ($$p =~ /\G<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/gc) {
+      push @heres, [ $1, $2 // $3 // $4 ];
+      $end_word->();
+    }
+    elsif ($$p =~ /\G&?[<>]{1,3}[&|]?/gc) {
+      undef $word if $word && $word->{t} =~ /^\d+$/;
+      $end_word->();
+      $drop = 1;
+    }
+    elsif ($$p =~ /\G([^\s\\'"`\$#&|;()<>\[]+|.)/gcs) { $add->($1, 0) }
+  }
+  $end_command->();
+}
+
+# Passes over a here-document's body, or nothing when it never ends.
+sub here_document {
+  my ($p, $ln, $here) = @_;
+  my ($from, $line) = (pos $$p, $$ln);
+  while ($$p =~ /\G([^\n]*)(?:\n|\z)/gc) {
+    my $text = $1;
+    $$ln++;
+    $text =~ s/^\t+// if $here->[0];
+    return if $text eq $here->[1];
+    last if pos $$p >= length $$p;
+  }
+  (pos $$p, $$ln) = ($from, $line);
+}
+
+# A "..." string: its text, and the variable it is alone; nothing for none, or
+# for one that never ends, whose quote is then a character like any other.
+sub double_quoted {
+  my ($p, $ln, $nested, $note) = @_;
+  my ($from, $line, $had) = (pos $$p, $$ln, scalar @$nested);
+  return unless $$p =~ /\G"/gc;
+  my ($text, $pieces, @ref) = ('', 0);
+  while (pos $$p < length $$p) {
+    return ($text, $pieces == 1 ? @ref : ()) if $$p =~ /\G"/gc;
+    $pieces++;
+    if ($$p =~ /\G\\\n/gc) { $$ln++ }
+    elsif ($$p =~ /\G\\([\\"`\$])/gc) { $text .= $1 }
+    elsif ($$p =~ /\G(?=[\$`])/gc) { (my $s, @ref) = expansion($p, $ln, $nested, $note); $text .= $s }
+    elsif ($$p =~ /\G([^"\\`\$]+|\\)/gc) { my $s = $1; $text .= $s; $$ln += newlines($s); @ref = () }
+  }
+  (pos $$p, $$ln) = ($from, $line);
+  splice @$nested, $had;
+  return;
+}
+
+# What a $ or a ` starts: its text, or HIDDEN, and the variable it is.
+sub expansion {
+  my ($p, $ln, $nested, $note) = @_;
+  if ($$p =~ /\G`((?:[^`\\]|\\.)*)`/gcs) {
+    my $inner = $1;
+    push @$nested, @{ lex($inner, $$ln, $note) };
+    $$ln += newlines($inner);
+    return $HIDDEN;
+  }
+  if ($$p =~ /\G\$\(/gc) { commands($p, $ln, ')', $nested, $nested, $note); return $HIDDEN }
+  if ($$p =~ /\G\$'((?:[^'\\]|\\.)*)'/gcs) { my $s = $1; $$ln += newlines($s); return $s }
+  if ($$p =~ /\G\$($NAME)/gc) { return ("\$$1", r => $1) }
+  if ($$p =~ /\G\$(\{(?:[^{}\\'"]++|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|(?1))*+\})/gcs || $$p =~ /\G\$(\{[^}\n]*\})/gc) {
+    my $inner = substr $1, 1, -1;
+    $$ln += newlines($inner);
+    return ("\$$1", r => $1) if $inner =~ /^($NAME)$/;
+    return ("\$$1", r => $1, a => 1) if $inner =~ /^($NAME)\[[\@*]\]$/;
+    return ("\$$1", r => $1, d => $2) if $inner =~ /^($NAME):?[-=](.*)$/s;
+    return $HIDDEN;
+  }
+  return $HIDDEN if $$p =~ /\G\$[0-9\@*#?\$!-]/gc;
+  $$p =~ /\G(.)/gcs;
+  return $1;
+}
+
+# --- Variables ----------------------------------------------------------------
+
+# Every file whose variables FILE sees: those it includes or sources, and,
+# since a fragment sees what its includer does, those that include it and
+# theirs. A file is known by its name alone, as its path may hold a variable.
+sub sees {
+  my ($path) = @_;
+  return $file{$path}{sees} if $file{$path}{sees};
+  my $spread = sub {
+    my ($next, @queue) = @_;
+    my %seen = map { $_ => 1 } @queue;
+    while (defined(my $at = shift @queue)) { push @queue, grep { !$seen{$_}++ } $next->($at) }
+    return keys %seen;
+  };
+  my $up = sub { my $name = $file{ $_[0] }{name}; grep { $file{$_}{takes}{$name} } @order };
+  my $down = sub { my $takes = $file{ $_[0] }{takes}; grep { $takes->{ $file{$_}{name} } } @order };
+  return $file{$path}{sees} = [ sort { ($b eq $path) <=> ($a eq $path) || $a cmp $b } $spread->($down, $spread->($up, $path)) ];
+}
+
+# NAME's values as FILE sees it: its own, else those of a file it sees, else
+# those a Makefile exports.
+sub values_of {
+  my ($path, $name) = @_;
+  for my $at (@{ sees($path) }) { return @{ $file{$at}{sets}{$name} } if $file{$at}{sets}{$name} }
+  for my $at (@order) { return @{ $file{$at}{sets}{$name} } if $file{$at}{exports}{$name} && $file{$at}{sets}{$name} }
+  return;
+}
+
+# Which of a variable's values this pass takes, when it is set more than once:
+# every one is tried, the first of each together, then the second.
+my ($pass, $passes) = (0, 1);
+sub taken {
+  my @values = @_;
+  $passes = @values if @values > $passes;
+  return $values[ $pass < @values ? $pass : -1 ];
+}
+
+sub origin { push @origins, [@_]; return $#origins }
+
+# A Makefile's TEXT as the shell gets it. OPAQUE leaves out what $(shell ...)
+# runs, for a value that ran it where it was set.
+my %busy;
+my %unset;
+sub shell_text {
+  my ($path, $text, $opaque) = @_;
+  my $out = '';
+  pos($text) = 0;
+  while (pos $text < length $text) {
+    if ($text =~ /\G([^\$]+)/gc) { $out .= $1 }
+    elsif ($text =~ /\G\$\$/gc) { $out .= '$' }
+    elsif ($text =~ /\G\$(\((?:[^()]++|(?1))*+\)|\{(?:[^{}]++|(?1))*+\})/gc) {
+      my $inner = substr $1, 1, -1;
+      if ($inner =~ /^shell\s(.*)$/s) { $out .= $opaque ? $HIDDEN : '$(' . shell_text($path, $1) . ')' }
+      elsif ($inner =~ /^(?:call\s+)?([\w.-]+)\s*(?:,.*)?$/s) { $out .= make_value($path, $1) }
+      else { $out .= shell_text($path, $inner, 1) =~ m{(?:^|[\s,/])clean-env(?:[\s,]|$)} ? 'clean-env' : $HIDDEN }
+    }
+    else { $text =~ /\G\$.?/gcs; $out .= $HIDDEN }
+  }
+  return $out;
+}
+
+sub make_value {
+  my ($path, $name) = @_;
+  return 'make' if $name eq 'MAKE';
+  my @values = grep { defined $_->{text} } values_of($path, $name);
+  if (!@values) {
+    return 'clean-env' if $name eq 'RK_CLEAN_ENV' && grep { $file{$_}{takes}{'releasekit.mk'} } @{ sees($path) };
+    $unset{$name} = 1 if $name =~ /clean_?env/i;
+    return $HIDDEN;
+  }
+  my $value = taken(@values);
+  return $HIDDEN if $busy{$name};
+  local $busy{$name} = 1;
+  my $text = shell_text($value->{path}, $value->{text}, 1);
+  return $text unless $text =~ s/\b(swift|xcodebuild)\b(?!\x03)/"$1\x03" . origin($name, @$value{qw(path line)}) . "\x03"/ge;
+  return $value->{mark} ? "\x01$value->{path}\x01$value->{mark}\x01 $text" : $text;
+}
+
+# WORD as the words it stands for, when it is a variable the file shows.
+sub stands_for {
+  my ($path, $word) = @_;
+  my $name = $word->{r};
+  return $word unless defined $name;
+  my @values = $busy{"\$$name"} ? () : values_of($path, $name);
+  local $busy{"\$$name"} = 1;
+  my $clean = { t => 'clean-env', l => $word->{l} };
+  my @words;
+  if (!@values) {
+    return $clean if $name =~ /clean_?env/i;
+    return $word unless defined $word->{d};
+    @words = map { @$_ } @{ lex($word->{d}, $word->{l}) };
+    return map { stands_for($path, $_) } @words;
+  }
+  my $value = taken(@values);
+  if (defined $value->{text}) { @words = map { @$_ } @{ lex(shell_text($value->{path}, $value->{text}, 1), 1) } }
+  elsif ($value->{words}) { @words = @{ $value->{words} } }
+  else {
+    my $held = $value->{word};
+    # Quoted, a string stays one word, a command only to eval or a shell's -c.
+    if ($word->{q} && !$word->{a} && $held->{t} =~ /\s/) { return { %$held, l => $word->{l}, q => 1, r => undef } }
+    @words = defined $held->{r} ? $held : map { @$_ } @{ lex($held->{t}, 1) };
+  }
+  @words = map { stands_for($value->{path}, $_) } @words;
+  # Named for it and set to what the text doesn't show, it is taken at its word.
+  return $clean if $name =~ /clean_?env/i && @words == 1 && $words[0]{t} =~ /^(?:\$$NAME|$HIDDEN)$/;
+  my $origin = origin($name, @$value{qw(path line)});
+  @words = map { { %$_, l => $word->{l}, o => $_->{o} // $origin } } @words;
+  unshift @words, { t => "\x01$value->{path}\x01$value->{mark}\x01", l => $word->{l} } if $value->{mark};
+  return @words;
+}
+
+# --- Judging ------------------------------------------------------------------
+
+# Notes each build COMMAND starts, behind clean-env already or not.
+sub judge {
+  my ($path, $command, $covered) = @_;
+  my @words = @$command;
+  shift @words while @words && ($LEADS{ $words[0]{t} } || (!$words[0]{q} || $words[0]{t} =~ /^$NAME=/) && $words[0]{t} =~ /^$NAME\+?=/);
+  return if !@words || $words[0]{t} =~ /^(?:for|select)$/;
+  return if $words[0]{t} =~ /^-[vV]$/;    # command -v
+  @words = map { stands_for($path, $_) } @words;
+  my $mark;
+  my $first = 1;
+  for my $i (0 .. $#words) {
+    my $word = $words[$i];
+    if ($word->{t} =~ /^\x01(.*)\x01(\d+)\x01$/) { $mark = $file{$1}{marks}{$2}; next }
+    (my $tool = $word->{t}) =~ s{^.*/}{}s;
+    my $origin = $tool =~ s/\x03(\d+)\x03// ? $1 : $word->{o};
+    my @rest = @words[ $i + 1 .. $#words ];
+    if ($tool eq 'clean-env') { $covered = 1; next }
+    next if $word->{t} =~ /^$NAME=/ || $LEADS{$tool};
+    return if $first && $TALKS{$tool};
+    if ($tool eq 'eval') { judge($path, $_, $covered) for @{ lex(join(' ', map { $_->{t} } @rest), $word->{l}) }; return }
+    if ($tool =~ /^(?:ba|z|da|k)?sh$/) {
+      for my $j (0 .. $#rest - 1) {
+        next unless $rest[$j]{t} =~ /^-\w*c$/;
+        judge($path, $_, $covered) for @{ lex($rest[ $j + 1 ]{t}, $rest[ $j + 1 ]{l}) };
+        return;
+      }
+    }
+    my $build = $tool eq 'swift' ? swift_builds(@rest) : $tool eq 'xcodebuild' ? xcode_builds($first, @rest) : '';
+    $first = 0;
+    next unless $build;
+    push @built, { path => $path, line => $word->{l}, tool => $build, covered => $covered, mark => $mark,
+      origin => defined $origin ? $origins[$origin] : undef, unset => [ sort keys %unset ] };
+    return;
+  }
+}
+
+sub swift_builds {
+  my @rest = @_;
+  my $after_option = 0;
+  for my $i (0 .. $#rest) {
+    my $t = $rest[$i]{t};
+    if ($t =~ /^(?:build|test|run)$/) {
+      return '' if $t eq 'build' && grep { $_->{t} eq '--show-bin-path' } @rest;
+      return "swift $t";
+    }
+    if ($t =~ /^[-+]/) { $after_option = $t ne '--'; next }
+    return '' if !$after_option || $t eq 'package' || $t =~ /\.swift$/;
+    $after_option = 0;
+  }
+  return '';
+}
+
+# Named among another command's words, it is a command only with words of its
+# own to act on.
+sub xcode_builds {
+  my ($first, @rest) = @_;
+  my (@t, $own);
+  for my $t (map { $_->{t} } @rest) { push @t, $t unless $own; $own = !$own && $t =~ $TAKES_WORD }
+  return '' if grep { $_ =~ $ASKS } @t;
+  return '' if (grep { $_ eq 'clean' } @t) && !(grep { $_ =~ $ACTION } @t);
+  return '' if !$first && !(@t && !($rest[0]{q} && !$rest[0]{r}) && $t[0] =~ /^(?:[-\$$HIDDEN]|$NAME=|$ACTION)/);
+  return 'xcodebuild';
+}
+
+# Judges what READ gives, once for each value a variable of its may hold.
+sub judge_each {
+  my ($path, $read) = @_;
+  ($pass, $passes) = (0, 1);
+  while ($pass < $passes && $pass < 8) {
+    %unset = ();
+    my $commands = $read->();
+    judge($path, $_, 0) for @$commands;
+    $pass++;
+  }
+  $pass = 0;
+}
+
+# --- Reading files ------------------------------------------------------------
+
+sub noted {
+  my ($path) = @_;
+  return sub {
+    my ($comment, $line) = @_;
+    return unless $comment =~ /^#+\s*$MARK\b(?::\s*(\S.*))?/;
+    $file{$path}{marks}{$line} ||= { line => $line, reason => $1 };
+  };
+}
+
+# The line a command that LINE is part of starts on.
+sub starts {
+  my ($path, $line) = @_;
+  my $lines = $file{$path}{lines};
+  $line-- while $line > 1 && $lines->[ $line - 2 ] =~ /(?<!\\)(?:\\\\)*\\$/;
+  return $line;
+}
+
+# The mark on the command that starts at LINE: on it, or in the comment above.
+sub marked {
+  my ($path, $line) = @_;
+  my ($lines, $marks) = @{ $file{$path} }{qw(lines marks)};
+  my $start = starts($path, $line);
+  for (my $at = $start - 1; $at >= 1 && $lines->[ $at - 1 ] =~ /^\s*(?:[-\@+]\s*)?#/; $at--) { return $marks->{$at} if $marks->{$at} }
+  for (my $at = $start; $at <= @$lines && starts($path, $at) == $start; $at++) { return $marks->{$at} if $marks->{$at} }
+  return;
+}
+
+sub set {
+  my ($path, $name, $adds, $value) = @_;
+  my $sets = $file{$path}{sets}{$name} ||= [];
+  $value->{path} = $path;
+  if (!$adds || !@$sets) { push @$sets, $value; return }
+  for my $had (@$sets) {
+    if (defined $had->{text}) { $had->{text} .= " $value->{text}" }
+    elsif ($had->{words} && $value->{words}) { push @{ $had->{words} }, @{ $value->{words} } }
+  }
+}
+
+sub read_shell {
+  my ($path) = @_;
+  my $f = $file{$path};
+  my $commands = lex($f->{text}, 1, noted($path));
+  for my $command (@$commands) {
+    my @words = @$command;
+    shift @words while @words && $words[0]{t} =~ /^(?:local|declare|typeset|export|readonly|then|do|else|if|while|!|\{|-\w+)$/;
+    if (@words > 1 && $words[0]{t} =~ /^(?:\.|source)$/ && $words[1]{t} =~ m{([^/]+)$}) { $f->{takes}{$1} = 1 }
+    for my $word (@words) {
+      last unless $word->{t} =~ /^($NAME)(\+?)=(.*)$/s;
+      my ($name, $adds, $text) = ($1, $2, $3);
+      my %value = (line => $word->{l});
+      if ($word->{e}) { $value{words} = $word->{e} }
+      else {
+        $value{word} = { t => $text, l => $word->{l}, q => $word->{q}, %{ $word->{v} // {} } };
+      }
+      set($path, $name, $adds, \%value);
+    }
+  }
+  $f->{jobs} = [ sub { $commands } ];
+}
+
+sub read_make {
+  my ($path) = @_;
+  my $f = $file{$path};
+  my $lines = $f->{lines};
+  my $note = noted($path);
+  my $recipe = sub {
+    my ($text, $line) = @_;
+    push @{ $f->{jobs} }, sub { my $s = shell_text($path, $text); $s =~ s/^([\s\@+-]*)//; lex($s, $line + newlines($1), $note) };
+  };
+  my $defining = 0;
+  for (my $i = 0; $i < @$lines; $i++) {
+    my $line = $i + 1;
+    my $text = $lines->[$i];
+    $text .= "\n" . $lines->[ ++$i ] while $i < $#$lines && $text =~ /(?<!\\)(?:\\\\)*\\$/;
+    if ($defining) { if ($text =~ /^\s*endef\b/) { $defining = 0 } else { $recipe->($text, $line) } next }
+    if ($text =~ /^\t/) { $recipe->($text, $line); next }
+    if ($text =~ /^\s*(?:(?:override|export)\s+)*define\b/) { $defining = 1; next }
+    if ($text =~ s/(?<!\\)(#.*)$//s) { $note->($1, $line + newlines($text)) }
+    if ($text =~ /^\s*(?:-|s)?include\s+(.*)$/s) { m{([^/]+)$} and $f->{takes}{$1} = 1 for split ' ', $1; next }
+    if ($text =~ /^\s*((?:(?:export|override|private)\s+)*)(?:[^=:\n]*:\s*)?([\w.-]+)\s*(\+|\?|::?:?)?=\s*(.*)$/s) {
+      my ($how, $name, $adds, $value) = ($1, $2, ($3 // '') eq '+', $4);
+      $value =~ s/\\\n/ /g;
+      $f->{exports}{$name} = 1 if $how =~ /export/;
+      set($path, $name, $adds, { text => $value, line => $line });
+      $text = $value;
+    }
+    elsif ($text =~ /^\s*export\s+([\w\s.-]+)$/) { $f->{exports}{$_} = 1 for split ' ', $1 }
+    elsif ($text =~ /^[^=]*?:[^;]*;(.*)$/s) { $recipe->($1, $line); next }
+    # What make itself runs, wherever it stands outside a recipe.
+    next unless $text =~ /\$[({]shell\s/;
+    push @{ $f->{jobs} }, sub {
+      my @commands;
+      while ($text =~ /(\$(\((?:[^()]++|(?2))*+\)))/g) {
+        my $call = $1;
+        push @commands, @{ lex(shell_text($path, $call), $line) } if $call =~ /^\$\(shell\s/;
+      }
+      return \@commands;
+    };
+  }
+}
+
+# A CI file's commands: what its run and script keys hold, on their own line,
+# in a block or in a list.
+sub read_ci {
+  my ($path) = @_;
+  my $f = $file{$path};
+  my $lines = $f->{lines};
+  my $note = noted($path);
+  my $list = -1;
+  for (my $i = 0; $i < @$lines; $i++) {
+    my $line = $i + 1;
+    if ($lines->[$i] =~ /^\s*(#.*)/) { $note->($1, $line); next }
+    my ($indent, $value);
+    if ($lines->[$i] =~ /^(\s*(?:-\s+)?)([\w-]+):(?:\s+(.*))?$/) {
+      ($indent, my $key, $value) = (length $1, $2, $3 // '');
+      my $runs = $key =~ /^(?:run|command|script|before_script|after_script)$/;
+      $list = $runs && $value eq '' ? $indent : -1;
+      next unless $runs && $value ne '';
+    }
+    elsif ($list >= 0 && $lines->[$i] =~ /^(\s*)-\s+(.*)$/) { ($indent, $value) = (length $1, $2) }
+    else { next }
+    if ($value =~ /^[|>][-+\d]*\s*(?:#.*)?$/) {
+      my @block;
+      while ($i < $#$lines && ($lines->[ $i + 1 ] =~ /^\s*$/ || $lines->[ $i + 1 ] =~ /^\s{$indent}\s/)) { push @block, $lines->[ ++$i ] }
+      my ($margin) = map { /^(\s*)\S/ ? $1 : () } @block;
+      if (defined $margin) { s/^$margin// for @block }
+      ($value, $line) = (join("\n", @block), $line + 1);
+    }
+    else { $value =~ s/^(["'])(.*)\1$/$2/ }
+    push @{ $f->{jobs} }, sub { lex($value, $line, $note) };
+  }
+}
+
+# --- The run ------------------------------------------------------------------
+
+open my $names, '<:raw', $listed or die "build-lines: $listed: $!\n";
+{
+  local $/ = "\0";
+  while (my $path = <$names>) {
+    chomp $path;
+    next if $path =~ m{(?:^|/)vendor/} || -l "$app/$path" || !-f "$app/$path";
+    (my $name = $path) =~ s{.*/}{}s;
+    my $kind = $name =~ /^(?:GNUm|[Mm])akefile$|\.mk$/ ? \&read_make
+      : $path =~ m{^\.(?:github|circleci)/.*\.ya?ml$}s || $name eq '.gitlab-ci.yml' ? \&read_ci
+      : $name =~ /\.(?:sh|bash|zsh|command)$/ ? \&read_shell : undef;
+    open my $in, '<:raw', "$app/$path" or do { push @problems, [ $path, 1, "can't be read, so its build lines weren't looked at" ]; next };
+    local $/ = "\n";
+    my $text = <$in> // '';
+    $kind ||= \&read_shell if $text =~ m{^#!.*[/\s](?:ba|z|da|k)?sh(?:\s|$)};
+    next unless $kind;
+    { local $/; $text .= <$in> // '' }
+    $text =~ s/\r\n/\n/g;
+    $file{$path} = { name => $name, text => $text, lines => [ split /\n/, $text, -1 ], read => $kind,
+      takes => {}, sets => {}, exports => {}, marks => {}, jobs => [] };
+    push @order, $path;
+  }
+}
+$file{$_}{read}->($_) for @order;
+for my $path (@order) {
+  for my $value (map { @$_ } values %{ $file{$path}{sets} }) {
+    my $mark = marked($path, $value->{line});
+    $value->{mark} = $mark->{line} if $mark;
+  }
+}
+for my $path (@order) { judge_each($path, $_) for @{ $file{$path}{jobs} } }
+
+# A variable nothing uses is judged where it is set: what does use it may be
+# somewhere this can't see. A string of a script's may be only a message.
+my $all = join "\n", map { $_->{text} } values %file;
+for my $path (@order) {
+  my $sets = $file{$path}{sets};
+  for my $name (sort keys %$sets) {
+    next if $all =~ /\$[({]?(?:call\s+)?\Q$name\E(?!\w)/;
+    for my $value (@{ $sets->{$name} }) {
+      next if $value->{word};
+      judge_each($path, sub {
+        return [ $value->{words} ] if $value->{words};
+        return lex(shell_text($path, $value->{text}, 1), $value->{line});
+      });
+    }
+  }
+}
+
+my %lines;
+for my $build (@built) {
+  my $mark = $build->{covered} ? undef : $build->{mark} || marked($build->{path}, $build->{line});
+  $mark->{used} = 1 if $mark;
+  $build->{left} = $mark->{reason} // 'no reason given' if $mark;
+  my $at = "$build->{path}\0$build->{line}\0$build->{tool}";
+  my $bare = !$build->{covered} && !$mark;
+  $lines{$at} = $build if !$lines{$at} || $bare;
+  $build->{bare} = $bare;
+}
+for my $path (@order) {
+  for my $mark (values %{ $file{$path}{marks} }) {
+    if (!defined $mark->{reason}) {
+      push @problems, [ $path, $mark->{line}, "$MARK gives no reason: say after it why the line goes without clean-env, # $MARK: REASON" ];
+    }
+    elsif (!$mark->{used}) {
+      push @problems, [ $path, $mark->{line}, "$MARK leaves out no build line, on this one or right below: take it away" ];
+    }
+  }
+}
+
+my @said;
+my $bare = 0;
+for my $build (values %lines) {
+  my ($path, $line, $tool) = @$build{qw(path line tool)};
+  if ($list eq 'true') {
+    push @said, [ $path, $line, $build->{bare} ? "$tool, with no clean-env" : $build->{left} ? "$tool, left out: $build->{left}" : "$tool, behind clean-env" ];
+    next;
+  }
+  next unless $build->{bare};
+  $bare++;
+  my $make = $file{$path}{read} == \&read_make;
+  my $kit = $make ? '../' x ($path =~ tr{/}{}) . 'vendor/ReleaseKit' : 'vendor/ReleaseKit';
+  my $included = $make && grep { $file{$_}{takes}{'releasekit.mk'} || $file{$_}{sets}{RK_CLEAN_ENV} } @{ sees($path) };
+  my $put = $included ? '$(RK_CLEAN_ENV)' : "$kit/bin/clean-env";
+  my $where = 'it';
+  if (my $origin = $build->{origin}) {
+    my ($name, $file, $at) = @$origin;
+    $where .= ", or of what $name holds, set " . ($file eq $path ? "on line $at" : "in $file:$at");
+  }
+  if (my ($name) = @{ $build->{unset} }) {
+    push @said, [ $path, $line, "$tool starts with no clean-env in front, since nothing this Makefile holds or includes sets $name:"
+      . " set it to $kit/bin/clean-env, or include $kit/releasekit.mk for RK_CLEAN_ENV" ];
+    next;
+  }
+  push @said, [ $path, $line, "$tool starts with no clean-env in front, so its build folder keeps the environment it is given, credentials included: put $put right in front of $where" ];
+}
+push @said, @problems unless $list eq 'true';
+for (sort { $a->[0] cmp $b->[0] || $a->[1] <=> $b->[1] || $a->[2] cmp $b->[2] } @said) {
+  (my $path = $_->[0]) =~ s/[\x00-\x1f\x7f]/?/g;
+  print "$path:$_->[1]: $_->[2]\n";
+}
+print "a build line that must go without clean-env says why, at its end or in a comment right above: # $MARK: REASON\n" if $bare;
+exit(@said && $list ne 'true' ? 1 : 0);
+PERL
+exit "$rkbl_status"

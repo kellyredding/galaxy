@@ -116,13 +116,21 @@ rka_other_apps() {
 }
 
 # Each NAME trimmed, once, one a line. Usage: rka_name_lines [NAME]...
+# The names seen are kept in slots numbered from a name's first 20 characters,
+# read as base-64 digits, so each is looked for among a few, not in the whole
+# list. The digits are spelled out, as a range takes in accented letters in
+# some locales, and those end the arithmetic. One or two names share a slot:
+# only they (RK_DISPLAY_NAME, RK_TOOL) can hold a line break, and so each other.
 rka_name_lines() {
-  local name seen=$'\n'
+  local name key slot=0 seen=() digits=0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
   for name in "$@"; do
     name="${name#"${name%%[![:space:]]*}"}"
     name="${name%"${name##*[![:space:]]}"}"
-    [[ -n "${name//[[:space:]_-]/}" && "$seen" != *$'\n'"$name"$'\n'* ]] || continue
-    seen+="$name"$'\n'
+    [[ -n "${name//[[:space:]_-]/}" ]] || continue
+    key="${name//[!$digits]/_}"
+    (( $# < 3 )) || slot=$(( (64#0${key:0:10} + 64#0${key:10:10}) % 1021 ))
+    [[ "${seen[slot]-}" != *$'\n'"$name"$'\n'* ]] || continue
+    seen[slot]="${seen[slot]-$'\n'}$name"$'\n'
     printf '%s\n' "$name"
   done
 }

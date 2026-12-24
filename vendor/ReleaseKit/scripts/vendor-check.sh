@@ -6,7 +6,9 @@
 #                                    tag's (SHA256SUMS) and, for an assembled
 #                                    installer, install.sh is the assembly of
 #                                    install.app.sh and install-core.sh;
-#                                    names each file that isn't
+#                                    names each file that isn't, and each
+#                                    line of the app's own that starts a
+#                                    build without clean-env (build-lines)
 #   vendor/ReleaseKit/bin/assemble   writes install.sh again, after an edit to
 #                                    install.app.sh (an assembled installer
 #                                    only)
@@ -18,7 +20,9 @@
 # vendors: bin/vendor takes these, and check fails on a copy missing one, so a
 # copy written by another release's bin/vendor is caught by this one's check.
 #
-# Usage: vendor-check.sh check|assemble|settings APP
+# copy is check without the app's own lines: bin/vendor's look at what it wrote.
+#
+# Usage: vendor-check.sh check|copy|assemble|settings APP
 #        vendor-check.sh paths
 set -euo pipefail
 
@@ -28,7 +32,7 @@ rkv_paths() {
 }
 if [[ $# -eq 1 && "$1" == paths ]]; then rkv_paths; exit 0; fi
 
-rkv_usage() { echo "usage: vendor-check.sh check|assemble|settings APP, or paths" >&2; exit 2; }
+rkv_usage() { echo "usage: vendor-check.sh check|copy|assemble|settings APP, or paths" >&2; exit 2; }
 [[ $# -eq 2 ]] || rkv_usage
 rkv_mode="$1"
 rkv_app="$2"
@@ -97,7 +101,7 @@ case "$rkv_mode" in
     mv -f "$rkv_app/install.sh.new" "$rkv_app/install.sh"
     echo "vendor-check: wrote install.sh"
     ;;
-  check)
+  check|copy)
     rkv_failures=()
     rkv_sums="$rkv_vendor/SHA256SUMS"
     [[ -f "$rkv_sums" ]] || { echo "vendor-check: vendor/ReleaseKit/SHA256SUMS is missing; vendor again" >&2; exit 1; }
@@ -169,6 +173,16 @@ case "$rkv_mode" in
         fi
         rkv_failures+=("install.sh differs from its assembly of install.app.sh and install-core.sh: edit install.app.sh, then run vendor/ReleaseKit/bin/assemble")
       fi
+    fi
+    rkv_lines_status=0
+    if [[ "$rkv_mode" == check && -f "$rkv_vendor/scripts/build-lines" ]]; then
+      bash "$rkv_vendor/scripts/build-lines" "$rkv_app" >"$rkv_found" || rkv_lines_status=$?
+      while IFS= read -r rkv_line; do rkv_failures+=("$rkv_line"); done < "$rkv_found"
+      case "$rkv_lines_status" in
+        0|1) ;;
+        3) echo "vendor-check: git can't list this app's files, so its build lines weren't looked at" ;;
+        *) rkv_failures+=("the app's build lines couldn't be read") ;;
+      esac
     fi
     if (( ${#rkv_failures[@]} > 0 )); then
       printf 'vendor-check: %s\n' "${rkv_failures[@]}" >&2

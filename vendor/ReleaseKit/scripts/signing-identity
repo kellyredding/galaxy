@@ -117,22 +117,30 @@ case "$1" in
       -addext "basicConstraints=critical,CA:false" 2>/dev/null
     rk_no_trace
     rksi_p12pass="$(/usr/bin/openssl rand -hex 24)"
-    /usr/bin/openssl pkcs12 -export -inkey "$rksi_work/key.pem" -in "$rksi_work/cert.pem" \
-      -out "$rksi_work/signing.p12" -passout "pass:$rksi_p12pass" -name "$RK_IDENTITY"
+    # On openssl's standard input, and op's below, never as an argument, which
+    # every program on the machine can read in the process list meanwhile.
+    printf '%s\n' "$rksi_p12pass" | /usr/bin/openssl pkcs12 -export -inkey "$rksi_work/key.pem" -in "$rksi_work/cert.pem" \
+      -out "$rksi_work/signing.p12" -passout stdin -name "$RK_IDENTITY"
     rksi_sha1="$(/usr/bin/openssl x509 -in "$rksi_work/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
 
     # In op's assignment syntax a dot separates section from field, so
     # `signing.p12[file]` is field `p12` in section `signing`, read back as
     # ITEM/signing/p12 by sign.sh. With no --vault, op uses the account's
-    # built-in Personal or Private vault.
-    rksi_created="$(op item create --account "$rksi_account" ${rksi_in_vault[@]+"${rksi_in_vault[@]}"} --category Password \
-      --title "$rksi_title" --format json \
-      "password=$rksi_p12pass" \
+    # built-in Personal or Private vault. The password goes in 1Password's own
+    # Password template, reaching jq through its environment.
+    rksi_template="$(op item template get Password --account "$rksi_account")" || rksi_die "op couldn't get the Password template."
+    rksi_item="$(RKSI_PASSWORD="$rksi_p12pass" jq --arg title "$rksi_title" '
+      if any(.fields[]?; .purpose == "PASSWORD") then .title = $title
+        | .fields = [.fields[] | if .purpose == "PASSWORD" then .value = env.RKSI_PASSWORD else . end]
+      else error("no password field") end' <<<"$rksi_template" 2>/dev/null)" \
+      || rksi_die "1Password's Password template has no password field."
+    rksi_created="$(printf '%s' "$rksi_item" | op item create --account "$rksi_account" ${rksi_in_vault[@]+"${rksi_in_vault[@]}"} \
+      --format json - \
       "sha1[text]=$rksi_sha1" \
       "common name[text]=$RK_IDENTITY" \
       "notes[text]=Self-signed code-signing identity for ${RK_DISPLAY_NAME:-$RK_TOOL} releases (bin/release). Losing it means a new certificate, and every release after it treated by macOS as a new program." \
       "signing.p12[file]=$rksi_work/signing.p12")"
-    rksi_p12pass=""
+    rksi_p12pass="" rksi_item=""
     rksi_vault="$(jq -r '.vault.name // empty' <<<"$rksi_created")"
     rksi_vault_id="$(jq -r '.vault.id // empty' <<<"$rksi_created")"
     [[ -n "$rksi_vault" && -n "$rksi_vault_id" ]] || rksi_die "op created \"$rksi_title\" but did not say in which vault."

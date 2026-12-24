@@ -61,9 +61,11 @@ case "$*" in
 esac'
 # security: keychains are files in the temp folder, and the search list one
 # path a line in TSG_DIR/list, starting with the sandbox's real login keychain.
-# An import opens a stand-in p12 only with its own password; find-identity
-# prints what the real one prints for a self-signed identity.
+# Given -i, it reads its command from a line on standard input, where sign.sh
+# puts each password. An import opens a stand-in p12 only with its own password;
+# find-identity prints what the real one prints for a self-signed identity.
 tsg_command "$tmp/bin/security" '
+if [ "$1" = -i ]; then IFS= read -r line; eval "set -- $line"; fi
 case "$1" in
   list-keychains)
     case " $* " in

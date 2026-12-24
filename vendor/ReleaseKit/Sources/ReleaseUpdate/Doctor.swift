@@ -58,7 +58,8 @@ public struct DoctorFinding: Equatable, CustomStringConvertible {
 /// app, which an app's own doctor runs before its own checks, on demand only:
 /// no app runs it after an install, whose installer checks that moment. It reads the
 /// install record beside the helper's bin folder and reports, one line each:
-/// the record; each binary against the record's checksum; each binary's
+/// the record, and its update settings when they are damaged; each binary
+/// against the record's checksum; each binary's
 /// `--version` against the record's version for it; each bundle's stamp
 /// against the record's version and commit; each signature, and its signer
 /// against the record's pin (`--certificate-sha1` in its place); each
@@ -98,17 +99,31 @@ public enum Doctor {
         let recordURL = UpdateHelper.record(besideExecutable: executable)
         let bin = executable.resolvingSymlinksInPath().deletingLastPathComponent()
         guard let data = FileManager.default.contents(atPath: recordURL.path) else {
-            return [.off("the install record: there is none at \(recordURL.path); install the app again")]
+            let what = UpdateHelper.unreadable(at: recordURL.path)
+                ? "the install record at \(recordURL.path) can't be read" : "the install record: there is none at \(recordURL.path)"
+            return [.off("\(what); \(UpdateHelper.installAgain)")]
         }
         guard let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let version = record["version"] as? String, let commit = record["commit"] as? String else {
-            return [.off("the install record at \(recordURL.path) isn't one ReleaseKit wrote; install the app again")]
+            // One that still gives the update its settings, the update mends.
+            let settings = try? UpdateHelper.settings(fromRecord: data, at: recordURL.path)
+            return [.off("the install record at \(recordURL.path) isn't one ReleaseKit wrote;"
+                + " \(settings == nil ? UpdateHelper.installAgain : "install the app again")")]
         }
         let dirty = (record["dirty"] as? Bool) == true
         var findings: [DoctorFinding] = [
             .ok("the install record: \(recordURL.path), \(version) (\(commit)\(dirty ? ", uncommitted changes" : ""))"),
         ]
-        let again = installAgain(record)
+        // What a plain update puts back, and what it calls up to date; with
+        // the settings damaged no update starts, so neither may name one.
+        var putBack = "install the app again", again = installAgain(record)
+        do {
+            _ = try UpdateHelper.settings(fromRecord: data, at: recordURL.path)
+        } catch let damage as UpdateSettingsDamage {
+            findings.append(.off(damage.line))
+            putBack = UpdateHelper.installAgainForced
+            again = putBack
+        } catch {}
         // The pin each signer is held to: the option's, else the record's.
         // A record of a build signed with the release identity, written before
         // bin/package recorded the pin (ReleaseKit 0.4), holds none: its pin
@@ -128,7 +143,8 @@ public enum Doctor {
         }
         let sums = binarySums(record)
         for (name, sum) in sums {
-            findings.append(binaryFinding(name: name, sum: sum, at: bin.appendingPathComponent(name), again: again))
+            findings.append(binaryFinding(name: name, sum: sum, at: bin.appendingPathComponent(name),
+                                          putBack: putBack, again: again))
         }
         let versions = (record["binary_versions"] as? [String: String]) ?? [:]
         for name in versions.keys.sorted() {
@@ -142,7 +158,7 @@ public enum Doctor {
             guard let name = bundle["name"] as? String, let identifier = bundle["identifier"] as? String else { continue }
             let url = apps.appendingPathComponent(name)
             let finding = bundleFinding(name: name, identifier: identifier, at: url, version: version, commit: commit,
-                                        again: again)
+                                        putBack: putBack, again: again)
             findings.append(finding)
             if finding.ok { installedBundles.append((name, identifier, url)) }
         }
@@ -259,18 +275,18 @@ public enum Doctor {
         return type == .typeRegular
     }
 
-    static func binaryFinding(name: String, sum: String, at url: URL, again: String) -> DoctorFinding {
+    static func binaryFinding(name: String, sum: String, at url: URL, putBack: String, again: String) -> DoctorFinding {
         let there = FileManager.default.fileExists(atPath: url.path)
         if there {
             guard isFile(url) else {
-                return .off("bin/\(name): something else is at \(url.path), not the file installed there; install the app again")
+                return .off("bin/\(name): something else is at \(url.path), not the file installed there; \(putBack)")
             }
             guard FileManager.default.isExecutableFile(atPath: url.path) else {
-                return .off("bin/\(name): can't be run, as it has lost its execute permission; install the app again")
+                return .off("bin/\(name): can't be run, as it has lost its execute permission; \(putBack)")
             }
         }
         guard let have = sha256(of: url) else {
-            return .off("bin/\(name): not installed at \(url.path); \(there ? again : "install the app again")")
+            return .off("bin/\(name): not installed at \(url.path); \(there ? again : putBack)")
         }
         guard have == sum else {
             return .off("bin/\(name): changed since it was installed (its SHA-256 isn't the record's); \(again)")
@@ -295,13 +311,13 @@ public enum Doctor {
     }
 
     static func bundleFinding(name: String, identifier: String, at url: URL,
-                              version: String, commit: String, again: String) -> DoctorFinding {
+                              version: String, commit: String, putBack: String, again: String) -> DoctorFinding {
         let plistURL = url.appendingPathComponent("Contents/Info.plist")
         guard let data = FileManager.default.contents(atPath: plistURL.path),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             var folder: ObjCBool = false
             let there = FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) && folder.boolValue
-            return .off("\(name): not installed at \(url.path); \(there ? again : "install the app again")")
+            return .off("\(name): not installed at \(url.path); \(there ? again : putBack)")
         }
         let have = ["CFBundleShortVersionString", "CFBundleVersion", "RKBuildCommit"]
             .map { (plist[$0] as? String) ?? "none" }
