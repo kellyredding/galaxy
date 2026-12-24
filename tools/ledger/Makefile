@@ -5,7 +5,7 @@ BINDIR ?= $(PREFIX)/bin
 LOCAL_BINDIR ?= $(HOME)/.local/bin
 BUILDDIR ?= build
 # The largest suite, and mostly waiting on the processes its specs start.
-SPEC_SPLIT_N ?= 8
+SPEC_PROCESSES ?= 8
 
 include ../build.mk
 
@@ -17,10 +17,10 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 # Development
-test:
-	../spec-split $(SPEC_SPLIT_N)
+test: deps
+	../../vendor/ReleaseKit/bin/spec-split --processes $(SPEC_PROCESSES) --beside dev --tmpdir /tmp
 
-test-serial:
+test-serial: dev
 	crystal spec
 
 # End-to-end accrual checks against a throwaway database.
@@ -36,7 +36,7 @@ sandbox:
 e2e:
 	python3 script/e2e/turn-tracking.py $(if $(LEDGER),--ledger $(LEDGER)) $(if $(CWD),--cwd $(CWD))
 
-test-all:
+test-all: dev
 	crystal spec
 
 lint:
@@ -45,8 +45,7 @@ lint:
 format:
 	crystal tool format src spec
 
-# check builds dev binary first (integration specs need it)
-check: lint dev test
+check: lint test
 
 # Everything, including the sandbox scenarios.
 check-all: check sandbox

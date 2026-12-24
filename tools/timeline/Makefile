@@ -15,9 +15,8 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 # Development
-# Integration and race specs run build/galaxy-timeline, so build it first.
-test: dev
-	../spec-split $(SPEC_SPLIT_N)
+test: deps
+	../../vendor/ReleaseKit/bin/spec-split --processes $(SPEC_PROCESSES) --beside dev --tmpdir /tmp
 
 test-serial: dev
 	crystal spec
@@ -28,8 +27,7 @@ lint:
 format:
 	crystal tool format src spec
 
-# check builds dev binary first (integration specs need it)
-check: lint dev test
+check: lint test
 
 dev: deps
 	@mkdir -p $(BUILDDIR)

@@ -19,12 +19,14 @@ RK_INSTALL_GUARD := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../vendor/Relea
 INSTALL_GUARD = "$(RK_INSTALL_GUARD)" --live '~/.claude/galaxy' $(INSTALL_GUARD_FLAGS) \
   "$(notdir $(CURDIR))" "$(BINDIR)" "$(LOCAL_BINDIR)"
 
-# `make test` builds one spec binary and runs it as this many copies side by
-# side (../spec-split); `make test-serial` is the one-process run, for a single
-# file or a debugger. A tool sets its own before including this file.
-SPEC_SPLIT_N ?= 4
+# `make test` runs the specs as this many processes side by side (ReleaseKit's
+# bin/spec-split), building the dev binary they run beside them; `make
+# test-serial` is the one-process run, for a single file or a debugger. A tool
+# sets its own before including this file.
+SPEC_PROCESSES ?= 4
 
-# check's steps run in the order written: the specs need the dev binary.
+# One target at a time, in the order written: `check build` writes over the dev
+# binary the specs run, and ledger's `check-all` runs it once they're done.
 .NOTPARALLEL:
 
 # The linker takes each binary's minimum macOS from this. Unset, it is the

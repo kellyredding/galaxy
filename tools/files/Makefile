@@ -4,8 +4,8 @@ PREFIX ?= $(HOME)/.claude/galaxy
 BINDIR ?= $(PREFIX)/bin
 LOCAL_BINDIR ?= $(HOME)/.local/bin
 BUILDDIR ?= build
-# Its specs run in under a second: copies would only add start-up.
-SPEC_SPLIT_N ?= 1
+# Its specs run in under a second: more processes would only add start-up.
+SPEC_PROCESSES ?= 1
 
 include ../build.mk
 
@@ -18,10 +18,10 @@ lib/.shards-installed: shard.yml
 	@touch lib/.shards-installed
 
 # Development
-test:
-	../spec-split $(SPEC_SPLIT_N)
+test: deps
+	../../vendor/ReleaseKit/bin/spec-split --processes $(SPEC_PROCESSES) --beside dev --tmpdir /tmp
 
-test-serial:
+test-serial: dev
 	crystal spec
 
 lint:
@@ -30,8 +30,7 @@ lint:
 format:
 	crystal tool format src spec
 
-# check builds dev binary first (integration specs need it)
-check: lint dev test
+check: lint test
 
 dev: deps
 	@mkdir -p $(BUILDDIR)
