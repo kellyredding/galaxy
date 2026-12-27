@@ -15,12 +15,6 @@ module GalaxyLedger
       "other",
     ]
 
-    # --- Priority 1: Special ledger file types ---
-
-    GUIDELINE_PATHS = [
-      "/agent-guidelines/",
-    ]
-
     # --- Priority 2: Test directories ---
     # Covers: RSpec, minitest, Crystal spec, Go, pytest, Jest,
     # Cucumber, PHPUnit, JUnit, fixtures
@@ -207,9 +201,7 @@ module GalaxyLedger
       return "other" if file_path.empty?
 
       # Priority 1: Guideline files
-      GUIDELINE_PATHS.each do |pattern|
-        return "guideline" if file_path.includes?(pattern)
-      end
+      return "guideline" if guideline?(file_path)
 
       # Priority 2: Test files (by directory convention)
       TEST_PATHS.each do |pattern|
@@ -248,6 +240,14 @@ module GalaxyLedger
 
       # Default
       "other"
+    end
+
+    # Whether a path is inside a folder named in the guidelines.folders setting.
+    def guideline?(file_path : String) : Bool
+      Config.load.guidelines.folders.any? do |folder|
+        name = folder.strip.sub(/\A~(?=\/)/, Path.home.to_s).strip('/')
+        !name.empty? && file_path.includes?("/#{name}/")
+      end
     end
 
     # Check if a file sits directly in a project root directory.

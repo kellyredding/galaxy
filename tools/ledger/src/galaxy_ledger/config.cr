@@ -14,6 +14,8 @@ module GalaxyLedger
     property thresholds : Thresholds
     property warnings : Warnings
     property storage : Storage
+    # The default keeps a file without the key from failing to parse.
+    property guidelines : Guidelines = Guidelines.new
 
     class Thresholds
       include JSON::Serializable
@@ -65,12 +67,22 @@ module GalaxyLedger
       end
     end
 
+    class Guidelines
+      include JSON::Serializable
+
+      property folders : Array(String) = ["agent-guidelines"]
+
+      def initialize(@folders = ["agent-guidelines"])
+      end
+    end
+
     def initialize(
       @schema_version = VERSION,
       @version = VERSION,
       @thresholds = Thresholds.new,
       @warnings = Warnings.new,
       @storage = Storage.new,
+      @guidelines = Guidelines.new,
     )
     end
 
@@ -136,6 +148,8 @@ module GalaxyLedger
         set_warning(parts[1]?, value)
       when "storage"
         set_storage(parts[1]?, value)
+      when "guidelines"
+        set_guidelines(parts[1]?, value)
       else
         raise "Unknown setting: #{key}"
       end
@@ -153,6 +167,8 @@ module GalaxyLedger
         get_warning(parts[1]?)
       when "storage"
         get_storage(parts[1]?)
+      when "guidelines"
+        get_guidelines(parts[1]?)
       else
         raise "Unknown setting: #{key}"
       end
@@ -237,6 +253,27 @@ module GalaxyLedger
       when "openai_api_key_env_var" then storage.openai_api_key_env_var
       else
         raise "Unknown storage field: storage.#{field}"
+      end
+    end
+
+    private def set_guidelines(field : String?, value : String)
+      raise "Missing guidelines field (e.g., guidelines.folders)" unless field
+
+      case field
+      when "folders"
+        guidelines.folders = value.split(',').map(&.strip).reject(&.empty?)
+      else
+        raise "Unknown guidelines field: guidelines.#{field}"
+      end
+    end
+
+    private def get_guidelines(field : String?) : String
+      raise "Missing guidelines field (e.g., guidelines.folders)" unless field
+
+      case field
+      when "folders" then guidelines.folders.join(",")
+      else
+        raise "Unknown guidelines field: guidelines.#{field}"
       end
     end
 

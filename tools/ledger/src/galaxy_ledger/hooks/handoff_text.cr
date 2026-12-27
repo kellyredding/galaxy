@@ -164,7 +164,7 @@ module GalaxyLedger
       end
 
       private def guidelines : Array(String)
-        @files.select { |f| f.file_type == "guideline" }.map(&.file_path).uniq!.sort!
+        @files.select(&.required_reading?).map(&.file_path).uniq!.sort!
       end
     end
   end

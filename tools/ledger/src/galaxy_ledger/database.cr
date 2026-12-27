@@ -152,6 +152,7 @@ module GalaxyLedger
           access_count INTEGER DEFAULT 1,
           metadata TEXT,
           file_type TEXT NOT NULL DEFAULT 'other',
+          by_session INTEGER NOT NULL DEFAULT 1,
           UNIQUE(ledger_session_id, file_path, search_pattern),
           FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
         )
@@ -1254,6 +1255,7 @@ module GalaxyLedger
       search_pattern : String = "",
       metadata : String? = nil,
       file_type : String = "other",
+      by_session : Bool = true,
     ) : Bool
       return false if ledger_session_id <= 0 || file_path.empty?
 
@@ -1269,9 +1271,9 @@ module GalaxyLedger
               INSERT INTO ledger_session_files (
                 ledger_session_id, file_path, search_pattern,
                 is_read, is_edited, is_written, is_searched,
-                metadata, file_type
+                metadata, file_type, by_session
               )
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT (ledger_session_id, file_path, search_pattern) DO UPDATE SET
                 is_read = MAX(ledger_session_files.is_read, excluded.is_read),
                 is_edited = MAX(ledger_session_files.is_edited, excluded.is_edited),
@@ -1279,7 +1281,8 @@ module GalaxyLedger
                 is_searched = MAX(ledger_session_files.is_searched, excluded.is_searched),
                 last_seen_at = datetime('now'),
                 access_count = ledger_session_files.access_count + 1,
-                metadata = COALESCE(excluded.metadata, ledger_session_files.metadata)
+                metadata = COALESCE(excluded.metadata, ledger_session_files.metadata),
+                by_session = MAX(ledger_session_files.by_session, excluded.by_session)
             SQL
             ledger_session_id,
             file_path,
@@ -1290,6 +1293,7 @@ module GalaxyLedger
             is_searched,
             metadata,
             file_type,
+            by_session ? 1 : 0,
           )
           true
         end
@@ -1310,7 +1314,7 @@ module GalaxyLedger
               SELECT id, ledger_session_id, file_path, search_pattern,
                      is_read, is_edited, is_written, is_searched,
                      first_seen_at, last_seen_at, access_count, metadata,
-                     file_type
+                     file_type, by_session
               FROM ledger_session_files
               WHERE ledger_session_id = ?
               ORDER BY last_seen_at DESC
@@ -1656,13 +1660,19 @@ module GalaxyLedger
       getter access_count : Int64
       getter metadata : String?
       getter file_type : String
+      getter by_session : Bool
 
       def initialize(
         @id, @ledger_session_id, @file_path, @search_pattern,
         @is_read, @is_edited, @is_written, @is_searched,
         @first_seen_at, @last_seen_at, @access_count, @metadata,
-        @file_type = "other",
+        @file_type = "other", @by_session = true,
       )
+      end
+
+      # A guide the session has to reread after a reset: one it opened itself.
+      def required_reading? : Bool
+        file_type == "guideline" && by_session
       end
 
       def self.from_row(rs) : SessionFile
@@ -1680,6 +1690,7 @@ module GalaxyLedger
           access_count: rs.read(Int64),
           metadata: rs.read(String?),
           file_type: rs.read(String),
+          by_session: rs.read(Int64) == 1,
         )
       end
     end

@@ -111,6 +111,21 @@ describe GalaxyLedger::Hooks::Helpers do
       msg.should eq("Handoff │ 3 guidelines, 1 plan │ 5 session files")
     end
 
+    it "counts a guide only agents opened as a session file, not as a guideline" do
+      files = [
+        make_session_file("/path/agent-guidelines/ruby.md", file_type: "guideline"),
+        make_session_file(
+          "/path/agent-guidelines/rspec.md", file_type: "guideline", by_session: false),
+      ]
+
+      msg = GalaxyLedger::Hooks::Helpers.build_system_message(
+        prefix: "Handoff",
+        empty_message: "No previous context to hand off.",
+        files: files
+      )
+      msg.should eq("Handoff │ 1 guideline │ 2 session files")
+    end
+
     it "counts artifacts" do
       msg = GalaxyLedger::Hooks::Helpers.build_system_message(
         prefix: "Handoff",
@@ -294,6 +309,7 @@ end
 def make_session_file(
   path : String,
   file_type : String = "other",
+  by_session : Bool = true,
 ) : GalaxyLedger::Database::SessionFile
   GalaxyLedger::Database::SessionFile.new(
     id: Random.rand(10000).to_i64,
@@ -309,5 +325,6 @@ def make_session_file(
     access_count: 1_i64,
     metadata: nil,
     file_type: file_type,
+    by_session: by_session,
   )
 end

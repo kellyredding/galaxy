@@ -263,6 +263,47 @@ describe "OnClear additionalContext" do
     ctx.should contain("Re-read all guideline files")
   end
 
+  it "requires only the guide the session opened itself, not an agent's" do
+    {"own.md" => {} of String => String, "agents.md" => {"agent_id" => "a1b2c3"}}.each do |name, extra|
+      input = {
+        "session_id"      => test_session_id,
+        "tool_name"       => "Read",
+        "tool_input"      => {"file_path" => "/work/user/agent-guidelines/#{name}"},
+        "hook_event_name" => "PostToolUse",
+      }.merge(extra)
+      run_binary(["on-post-tool-use"], stdin: input.to_json)
+    end
+
+    hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
+    output = JSON.parse(run_binary(["on-clear"], stdin: hook_input)[:output])
+
+    ctx = output["hookSpecificOutput"]["additionalContext"].as_s
+    required = ctx.split("### Recent Conversation").first
+    required.should contain("- `/work/user/agent-guidelines/own.md`\n")
+    required.should_not contain("agents.md")
+    output["systemMessage"].as_s.should contain("1 guideline \u2502 2 session files")
+  end
+
+  it "requires a guide the session only searched, but not one only an agent searched" do
+    {"searched.md" => {} of String => String, "agents.md" => {"agent_id" => "a1b2c3"}}.each do |name, extra|
+      input = {
+        "session_id"      => test_session_id,
+        "tool_name"       => "Grep",
+        "tool_input"      => {"pattern" => "## Rules", "path" => "/work/user/agent-guidelines/#{name}"},
+        "hook_event_name" => "PostToolUse",
+      }.merge(extra)
+      run_binary(["on-post-tool-use"], stdin: input.to_json)
+    end
+
+    hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
+    output = JSON.parse(run_binary(["on-clear"], stdin: hook_input)[:output])
+
+    ctx = output["hookSpecificOutput"]["additionalContext"].as_s
+    required = ctx.split("### Recent Conversation").first
+    required.should contain("- `/work/user/agent-guidelines/searched.md`\n")
+    required.should_not contain("agents.md")
+  end
+
   it "has no notes section" do
     GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 

@@ -4,7 +4,7 @@ A context continuity system for Claude Code that tracks what a session says and 
 
 ## Features
 
-- **Context restoration** - After `/clear` or auto-compact, points the agent at what to reread and what was said
+- **Context restoration** - After `/clear` or auto-compact, points the agent at what to reread and what was said. After a clear it points at the guides the session itself opened, not those only its agents did
 - **File operation tracking** - Records reads, edits, and writes
 - **SQLite storage** - Sessions, their files and their usage
 

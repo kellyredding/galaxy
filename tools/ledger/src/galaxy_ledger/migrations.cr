@@ -216,6 +216,13 @@ module GalaxyLedger
           LedgerTime.today_str,
         )
       },
+      "0.11.0" => ->(db : DB::Connection) {
+        # Earlier records can't say who opened them, so they count as the
+        # session's own.
+        unless column?(db, "ledger_session_files", "by_session")
+          db.exec("ALTER TABLE ledger_session_files ADD COLUMN by_session INTEGER NOT NULL DEFAULT 1")
+        end
+      },
     } of String => Proc(DB::Connection, Nil)
 
     # Swappable so specs can run migrations of their own, and act between the

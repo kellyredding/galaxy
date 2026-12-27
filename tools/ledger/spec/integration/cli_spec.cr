@@ -85,9 +85,27 @@ describe "CLI Integration" do
         result[:output].should contain("warnings")
         result[:status].should eq(0)
       end
+
+      it "documents the guideline folders setting" do
+        output = run_binary(["config", "help"])[:output]
+        help = output.gsub(/\s+/, " ")
+
+        help.should contain("guidelines.folders")
+        help.should contain("Comma-separated list")
+        help.should contain("(default: agent-guidelines)")
+        help.should contain("files opened from then on")
+      end
     end
 
     describe "config set KEY VALUE" do
+      it "round-trips the guideline folders" do
+        result = run_binary(["config", "set", "guidelines.folders", "team-rules, agent-guidelines"])
+        result[:status].should eq(0)
+
+        result = run_binary(["config", "get", "guidelines.folders"])
+        result[:output].strip.should eq("team-rules,agent-guidelines")
+      end
+
       it "updates config" do
         result = run_binary(["config", "set", "thresholds.warning", "75"])
         result[:output].should contain("Set thresholds.warning")
@@ -679,6 +697,23 @@ describe "CLI Integration" do
 
       files = JSON.parse(result[:output])["files"].as_a
       files.size.should eq(60)
+    end
+
+    it "lists a file only an agent opened, with no field saying so" do
+      session_id = "json-files-agent-#{Random.rand(100000)}"
+      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
+
+      GalaxyLedger::Database.upsert_session_file(
+        ledger_session_id, "/work/user/src/app.cr", :read, by_session: false)
+
+      result = run_binary(["list-files", "--json", "--session", session_id])
+
+      files = JSON.parse(result[:output])["files"].as_a
+      files.size.should eq(1)
+      files[0].as_h.keys.should eq(%w[
+        id file_path search_pattern is_read is_edited is_written is_searched
+        first_seen_at last_seen_at access_count file_type
+      ])
     end
 
     it "includes search_pattern for searched files" do

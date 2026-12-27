@@ -10,6 +10,7 @@ module GalaxyLedger
       @stdin_session_identifier : String?
       @tool_name : String?
       @tool_input : JSON::Any?
+      @by_session : Bool = true
 
       def run
         # Skip if GALAXY_SKIP_HOOKS is set (prevents recursion from claude -p one-shots)
@@ -62,6 +63,9 @@ module GalaxyLedger
           @stdin_session_identifier = json["session_id"]?.try(&.as_s?)
           @tool_name = json["tool_name"]?.try(&.as_s?)
           @tool_input = json["tool_input"]?
+          # Only a call made inside an agent carries agent_id. agent_type also
+          # comes on the own calls of a session started with --agent.
+          @by_session = json["agent_id"]?.try(&.as_s?).presence.nil?
         rescue
           # Silently ignore parse errors
         end
@@ -78,6 +82,7 @@ module GalaxyLedger
         Database.upsert_session_file(
           ledger_session_id, file_path, :read,
           file_type: file_type,
+          by_session: @by_session,
         )
       end
 
@@ -92,6 +97,7 @@ module GalaxyLedger
         Database.upsert_session_file(
           ledger_session_id, file_path, :edit,
           file_type: file_type,
+          by_session: @by_session,
         )
       end
 
@@ -106,6 +112,7 @@ module GalaxyLedger
         Database.upsert_session_file(
           ledger_session_id, file_path, :write,
           file_type: file_type,
+          by_session: @by_session,
         )
 
         detect_and_store_artifact(ledger_session_id, file_path) unless Helpers.driven?
@@ -126,6 +133,7 @@ module GalaxyLedger
           ledger_session_id, search_path, :search,
           search_pattern: pattern,
           file_type: file_type,
+          by_session: @by_session,
         )
       end
 

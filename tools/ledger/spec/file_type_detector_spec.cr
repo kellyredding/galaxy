@@ -1,7 +1,48 @@
 require "./spec_helper"
 require "file_utils"
 
+private def set_guideline_folders(value : String)
+  config = GalaxyLedger::Config.default
+  config.set("guidelines.folders", value)
+  config.save
+end
+
+private def detected_type(file_path : String) : String
+  GalaxyLedger::FileTypeDetector.detect(file_path)
+end
+
 describe GalaxyLedger::FileTypeDetector do
+  describe "the guidelines.folders setting" do
+    it "takes another folder's files as guidelines, and the old name's no longer" do
+      set_guideline_folders("team-rules")
+
+      detected_type("/work/user/team-rules/ruby.md").should eq("guideline")
+      detected_type("/work/user/agent-guidelines/ruby.md").should eq("doc")
+    end
+
+    it "finds no guidelines when the list is empty" do
+      set_guideline_folders("")
+
+      detected_type("/work/user/agent-guidelines/ruby.md").should eq("doc")
+    end
+
+    it "matches a folder given from the home folder, as a full path or with a trailing slash" do
+      {
+        "~/team-rules"          => "#{Path.home}/team-rules/ruby.md",
+        "/work/user/team-rules" => "/work/user/team-rules/ruby.md",
+        "team-rules/"           => "/work/user/team-rules/ruby.md",
+      }.each do |folder, file_path|
+        set_guideline_folders(folder)
+
+        detected_type(file_path).should eq("guideline")
+      end
+    end
+
+    it "matches whole folder names only" do
+      detected_type("/work/user/my-agent-guidelines/ruby.md").should eq("doc")
+    end
+  end
+
   describe ".detect" do
     # Priority 1: Guidelines
     it "detects guideline files" do

@@ -286,6 +286,11 @@ module GalaxyLedger
           storage.embeddings_enabled      Generate embeddings (default: false)
           storage.openai_api_key_env_var  Env var for OpenAI key (default: GALAXY_OPENAI_API_KEY)
 
+        guidelines.*                 Guideline files, to reread after a clear
+          guidelines.folders         Comma-separated list of folder names or
+                                     paths (default: agent-guidelines). Applies
+                                     to files opened from then on.
+
       EXAMPLES:
         galaxy-ledger config set thresholds.warning 75
         galaxy-ledger config set storage.postgres_enabled true
@@ -1139,8 +1144,11 @@ module GalaxyLedger
           "hook_event_name": "PostToolUse",
           "tool_name": "Read|Edit|Write|Grep|Glob",
           "tool_input": {"file_path": "/path/to/file.rb"},
-          "tool_result": "File contents or operation result"
+          "tool_result": "File contents or operation result",
+          "agent_id": "a1b2c3"
         }
+        Optional: "agent_id" is sent for a call made inside an agent. A guide
+        only agents opened isn't reread after a clear.
 
       OUTPUT (stdout):
         No output (async hook, non-blocking).

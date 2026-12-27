@@ -73,7 +73,6 @@ module GalaxyLedger
       %r{/vendor/},
       %r{/node_modules/},
       %r{/.git/},
-      %r{/agent-guidelines/},
     ]
 
     # Filenames that are never artifacts (even with medium-confidence extensions)
@@ -129,7 +128,7 @@ module GalaxyLedger
       end
 
       # Medium confidence — apply heuristics
-      return nil if source_code_path?(file_path)
+      return nil if source_code_path?(file_path) || FileTypeDetector.guideline?(file_path)
       if artifact_path?(file_path) || artifact_filename?(basename)
         return Classification.new(ext_info.artifact_type, ext_info.mime_type)
       end

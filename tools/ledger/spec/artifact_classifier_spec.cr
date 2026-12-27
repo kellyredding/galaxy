@@ -177,6 +177,17 @@ describe GalaxyLedger::ArtifactClassifier do
       GalaxyLedger::ArtifactClassifier.classify("/proj/agent-guidelines/rules.markdown").should be_nil
     end
 
+    it "rejects .md in a folder the guidelines.folders setting names" do
+      path = "/tmp/team-rules/rules.md"
+      GalaxyLedger::ArtifactClassifier.classify(path).should_not be_nil
+
+      config = GalaxyLedger::Config.default
+      config.set("guidelines.folders", "team-rules")
+      config.save
+
+      GalaxyLedger::ArtifactClassifier.classify(path).should be_nil
+    end
+
     # Non-artifact filenames — rejected regardless of path
     it "rejects README.md anywhere" do
       GalaxyLedger::ArtifactClassifier.classify("/tmp/README.md").should be_nil

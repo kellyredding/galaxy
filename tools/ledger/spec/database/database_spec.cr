@@ -1,5 +1,25 @@
 require "../spec_helper"
 
+private FILES_TABLE_WITHOUT_BY_SESSION = <<-SQL
+  CREATE TABLE ledger_session_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ledger_session_id INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    search_pattern TEXT NOT NULL DEFAULT '',
+    is_read INTEGER DEFAULT 0,
+    is_edited INTEGER DEFAULT 0,
+    is_written INTEGER DEFAULT 0,
+    is_searched INTEGER DEFAULT 0,
+    first_seen_at TEXT DEFAULT (datetime('now')),
+    last_seen_at TEXT DEFAULT (datetime('now')),
+    access_count INTEGER DEFAULT 1,
+    metadata TEXT,
+    file_type TEXT NOT NULL DEFAULT 'other',
+    UNIQUE(ledger_session_id, file_path, search_pattern),
+    FOREIGN KEY (ledger_session_id) REFERENCES ledger_sessions(id) ON DELETE CASCADE
+  )
+SQL
+
 describe GalaxyLedger::Database do
   # Clean database before each test
   before_each do
@@ -674,6 +694,29 @@ describe GalaxyLedger::Database do
       files.size.should eq(1)
       files[0].is_read.should be_true
       files[0].is_edited.should be_true
+    end
+
+    it "keeps whether the session itself ever opened the file" do
+      ledger_session_id = GalaxyLedger::Database.create_session("sess-file-by-session")
+      {
+        "/path/to/agents.cr"             => [false, false],
+        "/path/to/agent-then-session.cr" => [false, true],
+        "/path/to/session-then-agent.cr" => [true, false],
+      }.each do |path, openers|
+        openers.each do |by_session|
+          GalaxyLedger::Database.upsert_session_file(
+            ledger_session_id, path, :read, by_session: by_session)
+        end
+      end
+      GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/path/to/unsaid.cr", :read)
+
+      files = GalaxyLedger::Database.session_files(ledger_session_id)
+      files.to_h { |f| {f.file_path, f.by_session} }.should eq({
+        "/path/to/agents.cr"             => false,
+        "/path/to/agent-then-session.cr" => true,
+        "/path/to/session-then-agent.cr" => true,
+        "/path/to/unsaid.cr"             => true,
+      })
     end
 
     it "returns false for empty session_identifier" do
@@ -1807,6 +1850,7 @@ describe GalaxyLedger::Database do
           "INSERT INTO ledger_session_daily_usages (ledger_session_id, date, process_key, baseline_cost_usd, current_cost_usd, cumulative_cost_usd, baseline_tokens, current_tokens, cumulative_tokens, oneshot_cost_usd, oneshot_tokens) " \
           "VALUES (1, '2026-12-14', 'conv-a', 30.0, 35.2, 35.2, 250000, 253524, 253524, 0.5, 1200)"
         )
+        db.exec(FILES_TABLE_WITHOUT_BY_SESSION)
       end
 
       read_row = ->(db : DB::Database) {
@@ -1830,6 +1874,56 @@ describe GalaxyLedger::Database do
         read_row.call(db).should eq({30.0, 35.2, 35.2, 250000_i64, 253524_i64, 253524_i64, 0.5, 1200_i64, 0_i64, 0_i64, 0_i64, 0_i64})
         db.scalar("SELECT COUNT(*) FROM schema_info WHERE key = 'transcripts_since'").as(Int64).should eq(1)
       end
+    end
+  end
+
+  # ============================================================
+  # Migration: 0.11.0
+  # ============================================================
+
+  describe "0.11.0 migration" do
+    after_each do
+      db_path = GalaxyLedger::Database.database_path
+      File.delete(db_path) if File.exists?(db_path)
+    end
+
+    it "counts the files already recorded as the session's own, and changes nothing when run again" do
+      db_path = GalaxyLedger::Database.database_path
+      guide = "/work/user/agent-guidelines/ruby.md"
+
+      DB.open("sqlite3://#{db_path}") do |db|
+        db.exec("PRAGMA journal_mode=WAL")
+        db.exec("CREATE TABLE schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.exec("INSERT INTO schema_info (key, value) VALUES ('version', '0.10.0')")
+        db.exec("CREATE TABLE ledger_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, current_session_identifier TEXT, context TEXT NOT NULL DEFAULT '{}')")
+        db.exec(FILES_TABLE_WITHOUT_BY_SESSION)
+        db.exec("INSERT INTO ledger_sessions (current_session_identifier) VALUES ('migration-0-11-0')")
+        db.exec(
+          "INSERT INTO ledger_session_files (ledger_session_id, file_path, is_read, first_seen_at, last_seen_at, access_count, file_type) " \
+          "VALUES (1, ?, 1, '2026-12-14 09:00:00', '2026-12-15 10:30:00', 3, 'guideline')",
+          guide,
+        )
+      end
+
+      read_record = -> {
+        files = GalaxyLedger::Database.session_files(1_i64)
+        files.size.should eq(1)
+        file = files.first
+        {file.file_path, file.is_read, file.first_seen_at, file.last_seen_at, file.access_count, file.file_type, file.by_session}
+      }
+
+      GalaxyLedger::Database.open do |db|
+        GalaxyLedger::Migrations.get_database_version(db).should eq(GalaxyLedger::VERSION)
+      end
+      read_record.call.should eq({guide, true, "2026-12-14 09:00:00", "2026-12-15 10:30:00", 3_i64, "guideline", true})
+
+      GalaxyLedger::Database.open do |db|
+        db.exec("UPDATE ledger_session_files SET by_session = 0")
+        GalaxyLedger::Database.write_transaction(db) do |cnn|
+          GalaxyLedger::Migrations.migrations["0.11.0"].call(cnn)
+        end
+      end
+      read_record.call.should eq({guide, true, "2026-12-14 09:00:00", "2026-12-15 10:30:00", 3_i64, "guideline", false})
     end
   end
 end

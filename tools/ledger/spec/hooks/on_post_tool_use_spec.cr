@@ -33,6 +33,39 @@ private def read_artifacts_log(log_path : Path) : Array(String)
   File.read_lines(log_path).reject(&.empty?)
 end
 
+# The one record a call leaves in a session of its own. The session is deleted
+# so that the next call doesn't resolve to it by PID.
+private def recorded_call(
+  tool_name : String,
+  tool_input : Hash(String, String),
+  extra = {} of String => String,
+) : GalaxyLedger::Database::SessionFile
+  session_id = "post-tool-test-#{rand(1_000_000)}"
+  ledger_session_id = GalaxyLedger::Database.create_session(session_id)
+
+  input = {
+    "session_id"      => session_id,
+    "tool_name"       => tool_name,
+    "tool_input"      => tool_input,
+    "hook_event_name" => "PostToolUse",
+  }.merge(extra)
+
+  run_binary(["on-post-tool-use"], stdin: input.to_json)[:status].should eq(0)
+
+  files = GalaxyLedger::Database.session_files(ledger_session_id)
+  GalaxyLedger::Database.delete_session(session_id)
+  files.size.should eq(1)
+  files.first
+end
+
+# Everything recorded about a call, apart from who made it and when.
+private def recorded_facts(file : GalaxyLedger::Database::SessionFile)
+  {
+    file.file_path, file.search_pattern, file.file_type, file.access_count,
+    file.is_read, file.is_edited, file.is_written, file.is_searched,
+  }
+end
+
 describe "OnPostToolUse GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
     ENV["GALAXY_SKIP_HOOKS"] = "1"
@@ -518,6 +551,70 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
       end
     end
 
+    describe "who opened the file" do
+      {
+        "Read"  => {"file_path" => "/work/user/agent-guidelines/ruby.md"},
+        "Edit"  => {"file_path" => "/work/user/projects/myapp/src/app.cr"},
+        "Write" => {"file_path" => "/work/user/projects/myapp/spec/app_spec.cr"},
+        "Grep"  => {"pattern" => "def run", "path" => "/work/user/projects/myapp/lib"},
+      }.each do |tool_name, tool_input|
+        it "records a #{tool_name} inside an agent as usual, but not as the session's" do
+          own = recorded_call(tool_name, tool_input)
+          agents = recorded_call(tool_name, tool_input, {"agent_id" => "a1b2c3"})
+
+          recorded_facts(agents).should eq(recorded_facts(own))
+          own.by_session.should be_true
+          agents.by_session.should be_false
+        end
+      end
+
+      it "records a Grep of a guidelines folder by the path as given, whoever ran it" do
+        {
+          "/work/user/agent-guidelines"  => "other",
+          "/work/user/agent-guidelines/" => "guideline",
+        }.each do |path, file_type|
+          [{} of String => String, {"agent_id" => "a1b2c3"}].each do |extra|
+            file = recorded_call("Grep", {"pattern" => "def run", "path" => path}, extra)
+
+            recorded_facts(file).should eq(
+              {path, "def run", file_type, 1, false, false, false, true})
+          end
+        end
+      end
+
+      it "records nothing for a Grep with no path, whoever ran it" do
+        session_id = "post-tool-test-#{rand(1_000_000)}"
+        ledger_session_id = GalaxyLedger::Database.create_session(session_id)
+
+        [{} of String => String, {"agent_id" => "a1b2c3"}].each do |extra|
+          input = {
+            "session_id" => session_id,
+            "tool_name"  => "Grep",
+            "tool_input" => {"pattern" => "def run"},
+          }.merge(extra)
+          run_binary(["on-post-tool-use"], stdin: input.to_json)[:status].should eq(0)
+        end
+
+        GalaxyLedger::Database.session_files(ledger_session_id).should be_empty
+      end
+
+      it "counts agent_type without agent_id as the session's" do
+        file = recorded_call(
+          "Read", {"file_path" => "/work/user/app.cr"}, {"agent_type" => "reviewer"})
+
+        file.by_session.should be_true
+      end
+
+      it "counts a blank agent_id as the session's" do
+        ["", "  "].each do |agent_id|
+          file = recorded_call(
+            "Read", {"file_path" => "/work/user/app.cr"}, {"agent_id" => agent_id})
+
+          file.by_session.should be_true
+        end
+      end
+    end
+
     describe "with missing or invalid input" do
       it "handles empty input gracefully" do
         result = run_binary(["on-post-tool-use"], stdin: "")
@@ -572,6 +669,13 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
       result[:output].should contain("PostToolUse")
       result[:output].should contain("USAGE")
       result[:output].should contain("tool_name")
+    end
+
+    it "names agent_id as an optional input" do
+      result = run_binary(["on-post-tool-use", "--help"])
+
+      result[:output].should contain("\"agent_id\"")
+      result[:output].should contain("Optional")
     end
 
     it "shows help with --help flag" do

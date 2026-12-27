@@ -23,9 +23,20 @@ private def handoff(session : Int64, artifacts = [] of JSON::Any, driven = false
   ).to_s
 end
 
+private def prose(*path : String) : String
+  File.read(Path[__DIR__].parent.parent.join(*path)).gsub(/\s+/, " ")
+end
+
 private def guideline(session : Int64, name : String)
   GalaxyLedger::Database.upsert_session_file(
     session, "/work/user/agent-guidelines/#{name}.md", :read, file_type: "guideline")
+end
+
+private def agents_guideline(session : Int64, name : String)
+  GalaxyLedger::Database.upsert_session_file(
+    session, "/work/user/agent-guidelines/#{name}.md", :read,
+    file_type: "guideline", by_session: false,
+  )
 end
 
 describe GalaxyLedger::Hooks::HandoffText do
@@ -108,6 +119,57 @@ describe GalaxyLedger::Hooks::HandoffText do
     text.should contain("galaxy-timeline conversation --pid 99")
     text.should contain("### Session Artifacts (1300 saved)")
     text.should contain("(300 edited or written, ")
+  end
+
+  it "keeps a guide only agents opened out of Required Reading, not out of the manifest" do
+    session = handoff_session
+    guideline(session, "own")
+    agents_guideline(session, "theirs")
+
+    text = handoff(session)
+    required, rest = text.split("### Recent Conversation")
+
+    required.should contain("- `/work/user/agent-guidelines/own.md`\n")
+    required.should_not contain("theirs.md")
+    rest.should contain("### Session File Manifest (0 edited or written, 2 read)")
+    rest.should contain("- `/work/user/agent-guidelines/theirs.md`\n")
+  end
+
+  it "requires a guide both an agent and the session opened" do
+    session = handoff_session
+    agents_guideline(session, "shared")
+    guideline(session, "shared")
+
+    required = handoff(session).split("### Recent Conversation").first
+
+    required.should contain("### Required Reading")
+    required.should contain("- `/work/user/agent-guidelines/shared.md`\n")
+  end
+
+  it "asks for no rereading when only agents opened guides" do
+    session = handoff_session
+    agents_guideline(session, "theirs")
+
+    text = handoff(session)
+
+    text.should_not contain("### Required Reading")
+    text.should_not contain("Re-read all guideline files")
+    text.should contain("### Before Your Next Response\n\n1. **Read the recent conversation**")
+    text.should contain("\n2. **Check recent code changes**")
+  end
+
+  it "is described by the README as rereading the guides the session opened itself" do
+    prose("README.md").should contain(
+      "points at the guides the session itself opened")
+  end
+
+  it "is described for drivers as rereading the session's own guides from the set folders" do
+    doc = prose("..", "..", "docs", "driven-sessions.md")
+
+    doc.should contain("guideline files the session opened itself")
+    doc.should contain("never those only its agents opened")
+    doc.should contain("`guidelines.folders`")
+    doc.should_not contain("paths containing `/agent-guidelines/`")
   end
 
   it "keeps every guideline even when they alone are too long" do

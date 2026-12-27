@@ -66,7 +66,7 @@ module GalaxyLedger
         parts = [] of String
 
         counts = [] of String
-        gl = files ? files.count { |f| f.file_type == "guideline" } : 0
+        gl = files ? files.count(&.required_reading?) : 0
         ip = files ? files.count { |f| f.file_type == "implementation_plan" } : 0
         counts << "#{gl} guideline#{gl == 1 ? "" : "s"}" if gl > 0
         counts << "#{ip} plan#{ip == 1 ? "" : "s"}" if ip > 0

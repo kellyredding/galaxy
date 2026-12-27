@@ -144,10 +144,12 @@ A clear, whether Galaxy's auto-clear, the menu or the driver's `clear`:
 
 Every one reaches `galaxy session watch` subscribers.
 
-**The handoff re-reads only guideline files.** Its required reading lists only
-paths containing `/agent-guidelines/` (the ledger's `file_type_detector.cr`). A
-skill loaded with the Skill tool, or a `SKILL.md` read directly, isn't re-read,
-so a driver that needs a skill after a clear must ask for it again.
+**The handoff re-reads only guideline files.** Its required reading lists
+guideline files the session opened itself, never those only its agents opened,
+from the folders in `guidelines.folders` (`galaxy-ledger config`, default
+`agent-guidelines`). A skill loaded with the Skill tool, or a `SKILL.md` read
+directly, isn't re-read, so a driver that needs a skill after a clear must ask
+for it again.
 
 ## Diagnosing
 

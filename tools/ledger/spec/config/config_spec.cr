@@ -15,9 +15,39 @@ describe GalaxyLedger::Config do
       config.storage.embeddings_enabled.should eq(false)
       config.storage.openai_api_key_env_var.should eq("GALAXY_OPENAI_API_KEY")
     end
+
+    it "looks for guides in agent-guidelines" do
+      GalaxyLedger::Config.default.guidelines.folders.should eq(["agent-guidelines"])
+    end
   end
 
   describe ".load" do
+    it "gives a file without the guidelines key the default, keeping its other settings" do
+      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
+      json.delete("guidelines")
+      json["_schema_version"] = JSON::Any.new("0.10.0")
+      json["thresholds"] = JSON.parse(%({"warning":60,"critical":90}))
+      File.write(GalaxyLedger::CONFIG_FILE, json.to_json)
+
+      config = GalaxyLedger::Config.load
+      config.thresholds.warning.should eq(60)
+      config.guidelines.folders.should eq(["agent-guidelines"])
+
+      saved = JSON.parse(File.read(GalaxyLedger::CONFIG_FILE))
+      saved["guidelines"]["folders"].as_a.map(&.as_s).should eq(["agent-guidelines"])
+    end
+
+    it "gives all defaults when the folders are a string, not a list" do
+      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
+      json["thresholds"] = JSON.parse(%({"warning":60,"critical":90}))
+      json["guidelines"] = JSON.parse(%({"folders":"team-rules"}))
+      File.write(GalaxyLedger::CONFIG_FILE, json.to_json)
+
+      config = GalaxyLedger::Config.load
+      config.thresholds.warning.should eq(70)
+      config.guidelines.folders.should eq(["agent-guidelines"])
+    end
+
     it "creates default config when file doesn't exist" do
       # Clean up any existing config
       FileUtils.rm_rf(GalaxyLedger::CONFIG_DIR.to_s)
@@ -85,6 +115,22 @@ describe GalaxyLedger::Config do
       config.get("storage.openai_api_key_env_var").should eq("MY_KEY")
     end
 
+    it "sets and gets the guideline folders as a comma-separated list" do
+      config = GalaxyLedger::Config.default
+      config.set("guidelines.folders", " team-rules , agent-guidelines,, ")
+
+      config.guidelines.folders.should eq(["team-rules", "agent-guidelines"])
+      config.get("guidelines.folders").should eq("team-rules,agent-guidelines")
+    end
+
+    it "sets an empty list of guideline folders from a blank value" do
+      config = GalaxyLedger::Config.default
+      config.set("guidelines.folders", "")
+
+      config.guidelines.folders.should be_empty
+      config.get("guidelines.folders").should eq("")
+    end
+
     it "no longer knows the notes settings" do
       config = GalaxyLedger::Config.default
       expect_raises(Exception, /Unknown setting/) do
@@ -116,6 +162,28 @@ describe GalaxyLedger::Config do
       config = GalaxyLedger::Config.default
       expect_raises(Exception, /Unknown setting/) do
         config.set("nonexistent", "value")
+      end
+    end
+  end
+
+  describe "#save" do
+    it "writes through a symlinked settings file, leaving the link in place" do
+      target = GalaxyLedger::CONFIG_DIR / "linked-config.json"
+      link = GalaxyLedger::CONFIG_FILE.to_s
+      File.write(target, GalaxyLedger::Config.default.to_pretty_json)
+      File.delete(link) if File.exists?(link)
+      File.symlink(target.to_s, link)
+
+      begin
+        config = GalaxyLedger::Config.default
+        config.set("thresholds.warning", "60")
+        config.save
+
+        File.symlink?(link).should be_true
+        JSON.parse(File.read(target))["thresholds"]["warning"].as_i.should eq(60)
+      ensure
+        File.delete(link)
+        File.delete(target)
       end
     end
   end
