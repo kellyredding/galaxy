@@ -284,6 +284,44 @@ describe "OnClear additionalContext" do
     output["systemMessage"].as_s.should contain("1 guideline \u2502 2 session files")
   end
 
+  it "lists a guide once whichever path it was read by, and one that is gone" do
+    root = File.tempname("galaxy-guides", "")
+    Dir.mkdir_p(File.join(root, "kept", "agent-guidelines"))
+    File.symlink(File.join(root, "kept", "agent-guidelines"), File.join(root, "agent-guidelines"))
+    linked = File.join(root, "agent-guidelines", "style.md")
+    real = File.join(root, "kept", "agent-guidelines", "style.md")
+    gone = File.join(root, "kept", "agent-guidelines", "gone.md")
+    File.write(real, "")
+
+    begin
+      {linked, real, gone}.each do |path|
+        input = {
+          "session_id"      => test_session_id,
+          "tool_name"       => "Read",
+          "tool_input"      => {"file_path" => path},
+          "hook_event_name" => "PostToolUse",
+        }
+        run_binary(["on-post-tool-use"], stdin: input.to_json)
+      end
+      GalaxyLedger::Database.open do |db|
+        db.exec("UPDATE ledger_session_files SET last_seen_at = '2026-01-01 00:00:00' WHERE file_path = ?", real)
+      end
+
+      hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
+      result = run_binary(["on-clear"], stdin: hook_input)
+      result[:status].should eq(0)
+      output = JSON.parse(result[:output])
+
+      ctx = output["hookSpecificOutput"]["additionalContext"].as_s
+      required = ctx.split("### Recent Conversation").first
+      required.scan(/- `([^`]+)`/).map(&.[1]).should eq([linked, gone])
+      # The one-line message counts the records, not the list.
+      output["systemMessage"].as_s.should contain("3 guidelines \u2502 3 session files")
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "requires a guide the session only searched, but not one only an agent searched" do
     {"searched.md" => {} of String => String, "agents.md" => {"agent_id" => "a1b2c3"}}.each do |name, extra|
       input = {

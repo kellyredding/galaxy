@@ -39,7 +39,127 @@ private def agents_guideline(session : Int64, name : String)
   )
 end
 
+# Yields a folder holding kept/agent-guidelines, and agent-guidelines linked
+# to it.
+private def with_guide_folders(&)
+  root = File.tempname("galaxy-guides", "")
+  Dir.mkdir_p(File.join(root, "kept", "agent-guidelines"))
+  File.symlink(File.join(root, "kept", "agent-guidelines"), File.join(root, "agent-guidelines"))
+  begin
+    yield root
+  ensure
+    FileUtils.rm_rf(root)
+  end
+end
+
+private def open_guide(session : Int64, path : String, second = 0)
+  GalaxyLedger::Database.upsert_session_file(session, path, :read, file_type: "guideline")
+  GalaxyLedger::Database.open do |db|
+    db.exec(
+      "UPDATE ledger_session_files SET last_seen_at = ? " \
+      "WHERE ledger_session_id = ? AND file_path = ?",
+      "2026-01-01 00:00:0#{second}", session, path)
+  end
+end
+
+private def required_guides(session : Int64) : Array(String)
+  required = handoff(session).split("### Recent Conversation").first
+  required.scan(/- `([^`]+)`/).map(&.[1])
+end
+
 describe GalaxyLedger::Hooks::HandoffText do
+  it "lists once a guide opened through a linked folder and by its real path, by the path used last" do
+    with_guide_folders do |root|
+      linked = File.join(root, "agent-guidelines", "style.md")
+      real = File.join(root, "kept", "agent-guidelines", "style.md")
+      File.write(real, "")
+
+      [{linked, real}, {real, linked}].each do |earlier, later|
+        session = handoff_session
+        open_guide(session, earlier, second: 1)
+        open_guide(session, later, second: 2)
+
+        required_guides(session).should eq([later])
+      end
+    end
+  end
+
+  it "lists both of two different guides with the same file name, sorted by path" do
+    with_guide_folders do |root|
+      Dir.mkdir_p(File.join(root, "other", "agent-guidelines"))
+      first = File.join(root, "kept", "agent-guidelines", "style.md")
+      second = File.join(root, "other", "agent-guidelines", "style.md")
+      File.write(first, "")
+      File.write(second, "")
+      session = handoff_session
+      open_guide(session, first, second: 1)
+      open_guide(session, second, second: 2)
+
+      required_guides(session).should eq([first, second])
+    end
+  end
+
+  it "still lists a guide that no longer exists, by each path it was opened by" do
+    with_guide_folders do |root|
+      linked = File.join(root, "agent-guidelines", "style.md")
+      real = File.join(root, "kept", "agent-guidelines", "style.md")
+      File.write(real, "")
+      session = handoff_session
+      open_guide(session, linked)
+      open_guide(session, real)
+      File.delete(real)
+
+      required_guides(session).should eq([linked, real])
+    end
+  end
+
+  it "still lists a guide that is a broken link" do
+    with_guide_folders do |root|
+      broken = File.join(root, "agent-guidelines", "style.md")
+      File.symlink(File.join(root, "gone.md"), broken)
+      session = handoff_session
+      open_guide(session, broken)
+
+      required_guides(session).should eq([broken])
+    end
+  end
+
+  it "still lists a guide in a folder it has no permission to look into" do
+    with_guide_folders do |root|
+      folder = File.join(root, "kept", "agent-guidelines")
+      linked = File.join(root, "agent-guidelines", "style.md")
+      real = File.join(folder, "style.md")
+      File.write(real, "")
+      session = handoff_session
+      open_guide(session, linked)
+      open_guide(session, real)
+
+      File.chmod(folder, 0o000)
+      begin
+        required_guides(session).should eq([linked, real])
+      ensure
+        File.chmod(folder, 0o755)
+      end
+    end
+  end
+
+  it "leaves the ledger and the manifest with both paths to a guide it lists once" do
+    with_guide_folders do |root|
+      linked = File.join(root, "agent-guidelines", "style.md")
+      real = File.join(root, "kept", "agent-guidelines", "style.md")
+      File.write(real, "")
+      session = handoff_session
+      open_guide(session, linked, second: 1)
+      open_guide(session, real, second: 2)
+
+      text = handoff(session)
+
+      text.should contain("### Session File Manifest (0 edited or written, 2 read)")
+      text.should contain("**Read:**\n- `#{real}`\n- `#{linked}`\n")
+      GalaxyLedger::Database.session_files(session).map(&.file_path).should eq([real, linked])
+    end
+  end
+
   it "puts Required Reading, then the conversation command, ahead of everything else" do
     session = handoff_session
     guideline(session, "style")

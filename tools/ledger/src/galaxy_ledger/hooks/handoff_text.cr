@@ -165,8 +165,17 @@ module GalaxyLedger
           TEXT
       end
 
+      # One path for each file: @files is newest first, so the one that stays is
+      # the one used last.
       private def guidelines : Array(String)
-        @files.select(&.required_reading?).map(&.file_path).uniq!.sort!
+        paths = @files.select(&.required_reading?).map(&.file_path)
+        paths.uniq! { |path| real_path(path) }.sort!
+      end
+
+      private def real_path(path : String) : String
+        File.realpath(path)
+      rescue File::Error
+        path
       end
     end
   end
