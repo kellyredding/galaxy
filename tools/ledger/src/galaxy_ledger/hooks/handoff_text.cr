@@ -98,7 +98,8 @@ module GalaxyLedger
         return if plans.empty?
         io << "### Implementation Plans (" << plans.size << ")\n\n"
         paths(io, plans, cap)
-        more(io, plans.size, cap, "galaxy-ledger list-files --pid #{@claude_pid}")
+        more(io, plans.size, cap, "galaxy-ledger list-files --pid #{@claude_pid}",
+          note: " (`--limit N` past #{CLI::LIST_FILES_LIMIT})")
         io << '\n'
       end
 
@@ -126,16 +127,17 @@ module GalaxyLedger
           io << "**" << title << ":**\n"
           paths(io, files, shown)
         end
-        io << "All of them: `galaxy-ledger list-files --pid " << @claude_pid << "`\n\n"
+        io << "The " << CLI::LIST_FILES_LIMIT << " touched most recently: "
+        io << "`galaxy-ledger list-files --pid " << @claude_pid << "` (`--limit N` shows more)\n\n"
       end
 
       private def paths(io : IO, paths : Array(String), cap : Int32)
         paths.first(cap).each { |path| io << "- `" << Helpers.shorten_home_path(path) << "`\n" }
       end
 
-      private def more(io : IO, total : Int32, shown : Int32, command : String)
+      private def more(io : IO, total : Int32, shown : Int32, command : String, note = "")
         return if total <= shown
-        io << total - shown << (shown > 0 ? " more: `" : ": `") << command << "`\n"
+        io << total - shown << (shown > 0 ? " more: `" : ": `") << command << '`' << note << '\n'
       end
 
       private def directives(io : IO)

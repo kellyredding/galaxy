@@ -100,7 +100,85 @@ describe GalaxyLedger::Hooks::HandoffText do
     text.should_not contain("#15 Report 15")
     text.should contain("15 more: `galaxy-artifacts list --pid 99`")
     text.should contain("### Implementation Plans (25)")
-    text.should contain("15 more: `galaxy-ledger list-files --pid 99`")
+    text.should contain("15 more: `galaxy-ledger list-files --pid 99` (`--limit N` past 50)\n")
+  end
+
+  it "says the manifest's command shows only the files touched most recently" do
+    session = handoff_session
+    GalaxyLedger::Database.upsert_session_file(session, "/work/user/app.cr", :edit)
+
+    text = handoff(session)
+
+    text.should contain("\nThe 50 touched most recently: `galaxy-ledger list-files --pid 99` (`--limit N` shows more)\n")
+    text.should_not contain("All of them")
+  end
+
+  it "reads as written, from the first line to the last" do
+    session = handoff_session
+    guideline(session, "style")
+    GalaxyLedger::Database.upsert_session_file(
+      session, "/work/user/plans/next.md", :edit, file_type: "implementation_plan")
+
+    handoff(session, artifacts(2)).should eq(<<-'TEXT')
+      ## Session Context Handoff
+
+      **Ledger PID**: `99`
+      **Working directory**: `~/projects/my-app`
+      **Git branch**: `main`
+
+      Your context was just reset. The user will carry on as if it never
+      happened, and expects you to have full awareness of what was said,
+      decided and done in this session.
+
+      ### Required Reading
+
+      You MUST re-read every file below using the Read tool before
+      responding. Summaries and memory are not substitutes for reading
+      the source files — they contain rules, conventions, and constraints
+      you are expected to follow exactly.
+
+      - `/work/user/agent-guidelines/style.md`
+
+      ### Recent Conversation
+
+      You MUST run this before responding. It prints the latest messages
+      to this session, word for word, and your last replies in full:
+
+          galaxy-timeline conversation --pid 99
+
+      ### Implementation Plans (1)
+
+      - `/work/user/plans/next.md`
+
+      ### Session Artifacts (2 saved)
+
+      - #2 Report 2 (markdown)
+      - #1 Report 1 (markdown)
+      Read one: `galaxy-artifacts view --pid 99 NUMBER`
+
+      ### Session File Manifest (1 edited or written, 1 read)
+
+      **Edited/Written:**
+      - `/work/user/plans/next.md`
+      **Read:**
+      - `/work/user/agent-guidelines/style.md`
+      The 50 touched most recently: `galaxy-ledger list-files --pid 99` (`--limit N` shows more)
+
+      ### Before Your Next Response
+
+      1. **Re-read all guideline files** in Required Reading above — this is not optional
+      2. **Read the recent conversation** with the command above
+      3. **Check recent code changes**: `git diff` and `git log --oneline -20`
+
+      For anything else from this session, invoke the `galaxy:recall` skill.
+
+      ### Artifact Capture
+
+      Files the Write tool makes are captured automatically. A document made
+      with Bash needs saving. Do this silently:
+
+          galaxy-artifacts save --pid 99 --title "Title" --source-path /path/to/file --description "Brief context"
+      TEXT
   end
 
   it "stays within what Claude Code shows, whatever the session held" do

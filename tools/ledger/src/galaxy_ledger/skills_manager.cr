@@ -250,7 +250,7 @@ module GalaxyLedger
       they explicitly asked for one
     SKILL
 
-    RECALL_SKILL = <<-'SKILL'
+    RECALL_SKILL = <<-'SKILL'.sub("LIST_FILES_LIMIT", CLI::LIST_FILES_LIMIT)
     ---
     name: galaxy:recall
     description: >-
@@ -329,7 +329,7 @@ module GalaxyLedger
     ## Tier 3 — Files
 
     ```bash
-    # Every file read/edited/written/searched this session
+    # The LIST_FILES_LIMIT files touched most recently; --limit N shows more
     galaxy-ledger list-files --pid PID
     ```
     SKILL

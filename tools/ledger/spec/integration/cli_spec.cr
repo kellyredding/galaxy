@@ -519,11 +519,46 @@ describe "CLI Integration" do
       GalaxyLedger::Database.delete_session(session_id)
     end
 
+    it "shows the 50 touched most recently by default, as many as the handoff says" do
+      session_id = "list-files-default-#{Random.rand(100000)}"
+      ledger_session_id = GalaxyLedger::Database.create_session(session_id)
+      55.times do |i|
+        GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/file-#{100 + i}.rb", :read)
+      end
+      # One second apart, the higher number the later
+      GalaxyLedger::Database.open do |db|
+        db.exec("UPDATE ledger_session_files SET last_seen_at = '2026-01-01 00:00:' || substr(file_path, -5, 2)")
+      end
+
+      result = run_binary(["list-files", "--session", session_id])
+      result[:status].should eq(0)
+      result[:output].should start_with(
+        "Session files for session ##{ledger_session_id} (showing 50 of 55):\n\n" \
+        "  [read]  /work/user/file-154.rb\n" \
+        "              (1 access, last: 2026-01-01 00:00:54)\n")
+      result[:output].should contain("file-105.rb")
+      result[:output].should_not contain("file-104.rb")
+
+      handoff = GalaxyLedger::Hooks::HandoffText.new(
+        claude_pid: 99_i64, cwd: nil, git_branch: nil,
+        files: GalaxyLedger::Database.session_files(ledger_session_id),
+        artifacts: [] of JSON::Any, driven: false,
+      ).to_s
+      said = handoff.match!(/The (\d+) touched most recently/)[1]
+      result[:output].should contain("(showing #{said} of 55)")
+
+      result = run_binary(["list-files", "--json", "--session", session_id])
+      JSON.parse(result[:output])["files"].as_a.size.should eq(55)
+
+      GalaxyLedger::Database.delete_session(session_id)
+    end
+
     it "shows help with --help flag" do
       result = run_binary(["list-files", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("USAGE")
       result[:output].should contain("--session SESSION_ID")
+      result[:output].should contain("Maximum files to show (default: 50, all with --json)")
     end
 
     it "shows help with -h flag" do

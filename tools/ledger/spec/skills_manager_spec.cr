@@ -227,6 +227,13 @@ describe GalaxyLedger::SkillsManager do
       content.should_not contain("galaxy-ledger search")
     end
 
+    it "says list-files shows only the files touched most recently" do
+      content = GalaxyLedger::SkillsManager::RECALL_SKILL
+      content.should contain(
+        "# The 50 files touched most recently; --limit N shows more\ngalaxy-ledger list-files --pid PID\n")
+      content.should_not contain("Every file")
+    end
+
     it "keeps its description short, with both trigger phrases" do
       content = GalaxyLedger::SkillsManager::RECALL_SKILL
       description = content.match(/^description: >-\n(.*?)\n---/m).not_nil![1].gsub(/\s*\n\s*/, " ")

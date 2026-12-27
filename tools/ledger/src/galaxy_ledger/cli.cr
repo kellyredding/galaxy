@@ -2,6 +2,10 @@ require "option_parser"
 
 module GalaxyLedger
   class CLI
+    # What `list-files` shows without --limit. The handoff and the recall
+    # skill say this number.
+    LIST_FILES_LIMIT = 50
+
     def self.run(args : Array(String))
       show_help_flag = false
       show_version_flag = false
@@ -460,7 +464,7 @@ module GalaxyLedger
       session_id : String? = nil
       pid_str : String? = nil
       ledger_session_id_str : String? = nil
-      limit = 50
+      limit = LIST_FILES_LIMIT
       json_output = false
 
       i = 0
@@ -479,7 +483,7 @@ module GalaxyLedger
           json_output = true
           i += 1
         elsif arg == "--limit" && i + 1 < args.size
-          limit = args[i + 1].to_i? || 50
+          limit = args[i + 1].to_i? || LIST_FILES_LIMIT
           i += 2
         else
           STDERR.puts "Error: Unknown option '#{arg}'"
@@ -587,7 +591,7 @@ module GalaxyLedger
         --ledger-session-id N   Session by internal ledger session ID
 
       OPTIONS:
-        --limit N               Maximum files to show (default: 50, all with --json)
+        --limit N               Maximum files to show (default: #{LIST_FILES_LIMIT}, all with --json)
         --json                  Output as JSON
         -h, --help              Show this help
 
