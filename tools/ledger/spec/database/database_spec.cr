@@ -92,6 +92,18 @@ describe GalaxyLedger::Database do
       end
     end
 
+    it "counts a file saved without saying who opened it as the session's own" do
+      ledger_session_id = GalaxyLedger::Database.create_session("sess-by-session-default")
+      GalaxyLedger::Database.open do |db|
+        db.exec(
+          "INSERT INTO ledger_session_files (ledger_session_id, file_path) VALUES (?, '/work/user/app.cr')",
+          ledger_session_id,
+        )
+      end
+
+      GalaxyLedger::Database.session_files(ledger_session_id).map(&.by_session).should eq([true])
+    end
+
     it "creates required indexes" do
       GalaxyLedger::Database.create_schema
 

@@ -37,6 +37,18 @@ describe GalaxyLedger::Config do
       saved["guidelines"]["folders"].as_a.map(&.as_s).should eq(["agent-guidelines"])
     end
 
+    it "gives an empty guidelines section the default folder, keeping its other settings" do
+      json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
+      json["thresholds"] = JSON.parse(%({"warning":60,"critical":90}))
+      json["guidelines"] = JSON.parse("{}")
+      File.write(GalaxyLedger::CONFIG_FILE, json.to_json)
+
+      config = GalaxyLedger::Config.load
+      config.guidelines.folders.should eq(["agent-guidelines"])
+      config.thresholds.warning.should eq(60)
+      config.thresholds.critical.should eq(90)
+    end
+
     it "gives all defaults when the folders are a string, not a list" do
       json = JSON.parse(GalaxyLedger::Config.default.to_json).as_h
       json["thresholds"] = JSON.parse(%({"warning":60,"critical":90}))

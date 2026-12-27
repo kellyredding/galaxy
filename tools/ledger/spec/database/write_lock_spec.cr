@@ -60,6 +60,35 @@ private def race_broken_database
   end
 end
 
+# Take off the columns 0.10.0 and 0.11.0 add, leaving the tables an earlier
+# version made, with a row in each.
+private def wind_back_tables
+  DB.open(GalaxyLedger::Database.connection_uri) do |db|
+    db.exec("ALTER TABLE ledger_session_files DROP COLUMN by_session")
+    %w(input_tokens output_tokens cache_write_tokens cache_read_tokens).each do |name|
+      db.exec("ALTER TABLE ledger_session_daily_usages DROP COLUMN #{name}")
+    end
+    db.exec(
+      "INSERT INTO ledger_session_files (ledger_session_id, file_path, is_read, access_count, file_type) " \
+      "VALUES (1, '/work/user/kept.md', 1, 3, 'guideline')"
+    )
+    db.exec(
+      "INSERT INTO ledger_session_daily_usages (ledger_session_id, date, process_key, cumulative_cost_usd) " \
+      "VALUES (1, '2026-11-02', 'conv-a', 4.25)"
+    )
+  end
+end
+
+private def columns_by_table(db) : Hash(String, Array(String))
+  names_in(db, "table").to_h do |table|
+    columns = [] of String
+    db.query("SELECT name FROM pragma_table_info(?) ORDER BY name", table) do |rs|
+      rs.each { columns << rs.read(String) }
+    end
+    {table, columns}
+  end
+end
+
 private def with_migrations(
   migrations : Hash(String, Proc(DB::Connection, Nil)),
   before_lock : Proc(Nil) = -> { },
@@ -183,6 +212,24 @@ describe "the write lock" do
 
       GalaxyLedger::Database.resolve_session_identifier("kept").should eq(1_i64)
       GalaxyLedger::Database.create_session("after-repair").should be > 1_i64
+    end
+
+    it "brings the older tables it finds up to date, keeping their rows" do
+      race_broken_database
+      wind_back_tables
+
+      GalaxyLedger::Database.session_files(1_i64)
+        .map { |f| {f.file_path, f.access_count, f.file_type, f.by_session} }
+        .should eq([{"/work/user/kept.md", 3_i64, "guideline", true}])
+
+      GalaxyLedger::Database.upsert_session_file(1_i64, "/work/user/new.cr", :read, by_session: false).should be_true
+      GalaxyLedger::Database.session_files(1_i64).to_h { |f| {f.file_path, f.by_session} }
+        .should eq({"/work/user/kept.md" => true, "/work/user/new.cr" => false})
+      GalaxyLedger::Database.spend_daily("2026-11-02", "2026-11-02").map(&.cost).should eq([4.25])
+
+      repaired = GalaxyLedger::Database.open { |db| columns_by_table(db) }
+      remove_database
+      repaired.should eq(GalaxyLedger::Database.open { |db| columns_by_table(db) })
     end
   end
 

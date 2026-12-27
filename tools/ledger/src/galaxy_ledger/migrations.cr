@@ -54,7 +54,8 @@
 #
 # ## Important Notes
 #
-# - Migrations must be idempotent where possible (use IF NOT EXISTS, etc.)
+# - Database migrations must be idempotent (use IF NOT EXISTS, column?, etc.):
+#   repairing a half-made database runs them all, over tables already current
 # - Database migrations receive the DB::Connection that holds the write lock,
 #   inside one transaction with the version stamp. Run every statement on it
 #   and open no transaction of your own: another pooled connection would wait
@@ -345,7 +346,9 @@ module GalaxyLedger
 
       if stored == "0.0.1" && broken_by_open_race?(cnn)
         complete_schema(cnn)
-        return
+        # Tables already there keep the shape of the version that made them, and
+        # nothing says which, so every migration runs.
+        stored = FLOOR
       end
 
       refuse_below_floor("ledger database", Database.database_path, stored)
