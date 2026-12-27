@@ -7,6 +7,62 @@ def create_session_with_pid(pid : Int64) : Int64
   GalaxyLedger::Database.create_session(session_id, claude_pid: pid)
 end
 
+private HOOK_COMMANDS = %w(
+  on-startup
+  on-resume
+  on-fork
+  on-clear
+  on-compact
+  on-stop
+  on-stop-failure
+  on-idle
+  on-session-end
+  on-post-tool-use
+  on-user-prompt-submit
+  on-message-display
+  on-subagent-start
+  on-subagent-stop
+  on-permission-request
+)
+
+# Yields the path of a ledger an earlier version left, holding one session.
+private def with_older_ledger(&)
+  dir = SPEC_CLAUDE_CONFIG_DIR / "older-ledger-#{Random.rand(1_000_000)}"
+  Dir.mkdir_p(dir)
+  path = (dir / "ledger.db").to_s
+
+  DB.open("sqlite3://#{path}?journal_mode=wal") do |db|
+    GalaxyLedger::Database.write_transaction(db) do |cnn|
+      GalaxyLedger::Database.create_schema(cnn)
+    end
+    db.exec("INSERT INTO ledger_sessions (current_session_identifier) VALUES ('kept')")
+    GalaxyLedger::Migrations.set_database_version(db, "0.5.1")
+  end
+
+  begin
+    yield path
+  ensure
+    FileUtils.rm_rf(dir.to_s)
+  end
+end
+
+private def ledger_version(path : String) : String?
+  DB.open("sqlite3://#{path}") do |db|
+    GalaxyLedger::Migrations.stored_version(db)
+  end
+end
+
+private def run_on_ledger(
+  args : Array(String),
+  path : String,
+  skip_hooks : String = "",
+)
+  run_binary(args, extra_env: {
+    "GALAXY_LEDGER_DATABASE_PATH" => path,
+    "GALAXY_SKIP_HOOKS"           => skip_hooks,
+  })
+end
+
 describe "CLI Integration" do
   describe "version subcommand" do
     it "outputs version" do
@@ -295,6 +351,73 @@ describe "CLI Integration" do
         result[:output].should contain("INPUT")
         result[:output].should contain("OUTPUT")
         result[:output].should contain("HOOK CONFIGURATION")
+      end
+    end
+  end
+
+  describe "help on the hook commands" do
+    HOOK_COMMANDS.each do |command|
+      it "prints #{command}'s help and leaves an older ledger as it was" do
+        ["-h", "--help"].each do |flag|
+          with_older_ledger do |path|
+            before = File.read(path)
+
+            result = run_on_ledger([command, flag], path)
+
+            result[:status].should eq(0)
+            result[:output].should start_with("galaxy-ledger #{command} - ")
+            ledger_version(path).should eq("0.5.1")
+            (File.read(path) == before).should be_true
+          end
+        end
+      end
+
+      it "creates no ledger to print #{command}'s help" do
+        dir = SPEC_CLAUDE_CONFIG_DIR / "no-ledger-#{Random.rand(1_000_000)}"
+
+        ["-h", "--help"].each do |flag|
+          result = run_on_ledger([command, flag], (dir / "ledger.db").to_s)
+
+          result[:status].should eq(0)
+          result[:output].should start_with("galaxy-ledger #{command} - ")
+          Dir.exists?(dir).should be_false
+        end
+      end
+    end
+
+    it "prints it with GALAXY_SKIP_HOOKS set too" do
+      with_older_ledger do |path|
+        HOOK_COMMANDS.each do |command|
+          result = run_on_ledger([command, "--help"], path, skip_hooks: "1")
+
+          result[:output].should start_with("galaxy-ledger #{command} - ")
+        end
+        ledger_version(path).should eq("0.5.1")
+      end
+    end
+
+    it "still skips a hook under GALAXY_SKIP_HOOKS without opening the ledger" do
+      with_older_ledger do |path|
+        before = File.read(path)
+
+        HOOK_COMMANDS.each do |command|
+          result = run_on_ledger([command], path, skip_hooks: "1")
+
+          result[:status].should eq(0)
+          result[:output].should be_empty
+        end
+        (File.read(path) == before).should be_true
+      end
+    end
+
+    it "still takes any other arguments as a hook run, which opens the ledger" do
+      [[] of String, ["help"], ["extra", "--help"]].each do |args|
+        with_older_ledger do |path|
+          result = run_on_ledger(["on-post-tool-use"] + args, path)
+
+          result[:output].should_not contain("USAGE:")
+          ledger_version(path).should eq(GalaxyLedger::VERSION)
+        end
       end
     end
   end

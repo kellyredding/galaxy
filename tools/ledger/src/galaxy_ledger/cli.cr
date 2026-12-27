@@ -57,12 +57,16 @@ module GalaxyLedger
       command = positional_args.first
       rest = positional_args[1..]? || [] of String
 
+      # What each on-* handler takes as help. Kept from the nested check below,
+      # which opens the ledger and so upgrades an older one.
+      asks_for_help = {"-h", "--help"}.includes?(rest.first?)
+
       # Skip hooks early when GALAXY_SKIP_HOOKS is set (prevents recursion
       # from claude -p one-shots), or when the `claude` firing them runs
       # inside a tracked session and so is not a session of its own.  Drain
       # stdin first so the parent process's copy fiber can complete without
       # a Broken pipe error.
-      if command.starts_with?("on-") &&
+      if command.starts_with?("on-") && !asks_for_help &&
          (ENV["GALAXY_SKIP_HOOKS"]? == "1" || Hooks::NestedSession.nested?)
         STDIN.gets_to_end rescue nil
         return
