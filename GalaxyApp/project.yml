@@ -272,6 +272,9 @@ targets:
       - GalaxyApp/Models/Stall/StallPolicy.swift
       - GalaxyApp/Models/Stall/StallWatchdog.swift
       - GalaxyApp/Models/Stall/BusyActivity.swift
+      - GalaxyApp/Models/Stall/BusySessions.swift
+      # Which of a session's agents are working, which the busy count reads.
+      - GalaxyApp/Models/Driven/WaitingAgents.swift
       - StallSmoke
     settings:
       base:

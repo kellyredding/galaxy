@@ -772,7 +772,7 @@ check("priority: the head gives both priorities, or says what couldn't be read")
 }
 
 let cadenced = watch(for: 1.7, appState: { "app active=no, window visible=no" },
-                     busyState: { "busy activity held, 2 busy sessions" }, priorityEvery: 0.5)
+                     busyState: { "busy activity held, 2 in a turn, 1 with only agents running" }, priorityEvery: 0.5)
 let priorityLines = cadenced.lines.filter { $0.hasPrefix("priority: ") }
 
 check("priority: the watchdog logs one line per interval") {
@@ -782,7 +782,8 @@ check("priority: the watchdog logs one line per interval") {
 check("priority: the line gives both priorities, app state, the busy activity and load") {
     guard let line = priorityLines.first else { return false }
     return plausiblePriorities(line)
-        && line.contains("; app active=no, window visible=no; busy activity held, 2 busy sessions; load ")
+        && line.contains(
+            "; app active=no, window visible=no; busy activity held, 2 in a turn, 1 with only agents running; load ")
 }
 
 // MARK: - Busy activity
@@ -807,6 +808,7 @@ final class FakeActivities {
     var lines: [String] = []
     var now: TimeInterval = 0
     var pending: [PendingRelease] = []
+    var waiting: [PendingRelease] { pending.filter { !$0.cancelled } }
 
     func make() -> BusyActivity {
         BusyActivity(
@@ -826,7 +828,8 @@ final class FakeActivities {
                 let item = PendingRelease(at: now + delay, work: work)
                 pending.append(item)
                 return { item.cancelled = true }
-            })
+            },
+            now: { [self] in now })
     }
 
     func advance(_ seconds: TimeInterval) {
@@ -834,6 +837,27 @@ final class FakeActivities {
         let due = pending.filter { !$0.cancelled && $0.at <= now }
         pending.removeAll { $0.cancelled || $0.at <= now }
         for item in due { item.work() }
+    }
+}
+
+let sessionIDs = (0..<4).map { _ in UUID() }
+
+/// Session `n`, the same one from call to call. `live` counts its agents, the
+/// `waiting` ones included, as the agents database does.
+func session(
+    _ n: Int, inTurn: Bool = false, live: Int = 0, waiting: Int = 0, exited: Bool = false
+) -> BusySessions.State {
+    BusySessions.State(
+        id: sessionIDs[n], inTurn: inTurn,
+        agents: LiveAgents(live: live, waiting: waiting, tasks: []), exited: exited)
+}
+
+extension BusyActivity {
+    func update(_ states: BusySessions.State...) { update(sessions: states) }
+
+    /// `count` sessions in a turn and nothing else.
+    func update(turns count: Int) {
+        update(sessions: (0..<count).map { session($0, inTurn: true) })
     }
 }
 
@@ -848,55 +872,60 @@ check("busy: the process activity is user-initiated and lets the Mac sleep and t
 check("busy: no session busy takes nothing") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 0)
+    busy.update(turns: 0)
     fake.advance(60)
-    return fake.begun == 0 && fake.lines.isEmpty && busy.status == "busy activity not held, 0 busy sessions"
+    return fake.begun == 0 && fake.lines.isEmpty
+        && busy.status == "busy activity not held, 0 in a turn, 0 with only agents running"
 }
 
 check("busy: one session busy begins the activity once") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 1)
+    busy.update(turns: 1)
+    busy.update(turns: 1)
     return fake.begun == 1 && fake.live.count == 1
-        && fake.lines == ["busy activity began, 1 busy session"]
-        && busy.status == "busy activity held, 1 busy session"
+        && fake.lines == ["busy activity began, 1 in a turn, 0 with only agents running"]
+        && busy.status == "busy activity held, 1 in a turn, 0 with only agents running"
 }
 
 check("busy: two busy then one idle still holds it") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 2)
-    busy.update(busySessions: 1)
+    busy.update(turns: 1)
+    busy.update(turns: 2)
+    busy.update(turns: 1)
     fake.advance(60)
     return fake.begun == 1 && fake.ended == 0 && fake.lines.count == 1
-        && busy.status == "busy activity held, 1 busy session"
+        && busy.status == "busy activity held, 1 in a turn, 0 with only agents running"
 }
 
 check("busy: all idle ends it after the debounce, not before") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 0)
+    busy.update(turns: 1)
+    busy.update(turns: 0)
     fake.advance(BusyActivity.releaseAfter - 0.1)
-    let heldThrough = fake.ended == 0 && busy.status == "busy activity held, 0 busy sessions"
+    let heldThrough = fake.ended == 0
+        && busy.status == "busy activity held, 0 in a turn, 0 with only agents running"
     fake.advance(0.2)
     return heldThrough && fake.ended == 1 && fake.live.isEmpty
-        && fake.lines == ["busy activity began, 1 busy session", "busy activity ended, no session busy for 5s"]
-        && busy.status == "busy activity not held, 0 busy sessions"
+        && fake.lines == [
+            "busy activity began, 1 in a turn, 0 with only agents running",
+            "busy activity ended, no session busy for 5s",
+        ]
+        && busy.status == "busy activity not held, 0 in a turn, 0 with only agents running"
 }
 
 check("busy: busy again within the debounce keeps it, with no end or begin") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 0)
+    busy.update(turns: 1)
+    busy.update(turns: 0)
     fake.advance(3)
-    busy.update(busySessions: 1)
+    busy.update(turns: 1)
     fake.advance(30)
     let kept = fake.begun == 1 && fake.ended == 0 && fake.lines.count == 1
-    busy.update(busySessions: 0)
+    busy.update(turns: 0)
     fake.advance(BusyActivity.releaseAfter - 0.1)
     let stillHeld = fake.ended == 0
     fake.advance(0.2)
@@ -906,10 +935,10 @@ check("busy: busy again within the debounce keeps it, with no end or begin") {
 check("busy: idle repeated during the debounce doesn't restart it") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 0)
+    busy.update(turns: 1)
+    busy.update(turns: 0)
     fake.advance(3)
-    busy.update(busySessions: 0)
+    busy.update(turns: 0)
     fake.advance(2.1)
     return fake.ended == 1 && fake.pending.isEmpty
 }
@@ -917,30 +946,31 @@ check("busy: idle repeated during the debounce doesn't restart it") {
 check("busy: quitting ends it at once and takes no more") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 2)
+    busy.update(turns: 2)
     busy.terminate()
-    busy.update(busySessions: 1)
+    busy.update(turns: 1)
     busy.terminate()
     return fake.begun == 1 && fake.ended == 1 && fake.live.isEmpty
-        && fake.lines.last == "busy activity ended at quit, 2 busy sessions"
-        && busy.status == "busy activity not held, 2 busy sessions"
+        && fake.lines.last == "busy activity ended at quit, 2 in a turn, 0 with only agents running"
+        && busy.status == "busy activity not held, 2 in a turn, 0 with only agents running"
 }
 
 check("busy: quitting during the debounce ends it once, and the release never fires") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 0)
+    busy.update(turns: 1)
+    busy.update(turns: 0)
     fake.advance(1)
     busy.terminate()
     fake.advance(10)
-    return fake.ended == 1 && fake.lines.last == "busy activity ended at quit, 0 busy sessions"
+    return fake.ended == 1
+        && fake.lines.last == "busy activity ended at quit, 0 in a turn, 0 with only agents running"
 }
 
 check("busy: quitting with nothing held logs nothing") {
     let fake = FakeActivities()
     let busy = fake.make()
-    busy.update(busySessions: 0)
+    busy.update(turns: 0)
     busy.terminate()
     return fake.ended == 0 && fake.lines.isEmpty
 }
@@ -954,15 +984,318 @@ check("busy: a driver's message begins it off main while main is blocked, and ma
         begun.signal()
     }
     let atOnce = begun.wait(timeout: .now() + 2) == .success
-        && fake.begun == 1 && busy.status == "busy activity held, 0 busy sessions"
-    busy.update(busySessions: 1)
-    busy.update(busySessions: 0)
+        && fake.begun == 1
+        && busy.status == "busy activity held, 0 in a turn, 0 with only agents running"
+    busy.update(turns: 1)
+    busy.update(turns: 0)
     fake.advance(BusyActivity.releaseAfter + 0.1)
     return atOnce && fake.begun == 1 && fake.ended == 1 && fake.live.isEmpty
         && fake.lines == [
             "busy activity began early, a driver's message arrived",
             "busy activity ended, no session busy for 5s",
         ]
+}
+
+check("busy: agents working and no turn hold it") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 14))
+    fake.advance(60)
+    return fake.begun == 1 && fake.ended == 0
+        && fake.lines == ["busy activity began, 0 in a turn, 1 with only agents running"]
+        && busy.status == "busy activity held, 0 in a turn, 1 with only agents running"
+}
+
+check("busy: it ends 5s after the last agent finishes, a turn already over") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, inTurn: true, live: 2))
+    busy.update(session(0, live: 2))
+    fake.advance(60)
+    busy.update(session(0, live: 1))
+    fake.advance(60)
+    let heldForAgents = fake.ended == 0
+    busy.update(session(0))
+    fake.advance(BusyActivity.releaseAfter - 0.1)
+    let heldThrough = fake.ended == 0
+    fake.advance(0.2)
+    return heldForAgents && heldThrough && fake.begun == 1 && fake.ended == 1 && fake.waiting.isEmpty
+        && fake.lines.last == "busy activity ended, no session busy for 5s"
+}
+
+check("busy: agents only waiting on background work don't hold it, a working one among them does") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 2, waiting: 2))
+    let onlyWaiting = fake.begun == 0 && fake.waiting.isEmpty
+    busy.update(session(0, live: 2, waiting: 1))
+    let oneWorking = fake.begun == 1
+    busy.update(session(0, live: 2, waiting: 2))
+    fake.advance(BusyActivity.releaseAfter + 0.1)
+    return onlyWaiting && oneWorking && fake.ended == 1
+}
+
+check("busy: agents that never change stop counting after an hour, and a change takes it again") {
+    let limit = BusySessions.unchangedAgentsLimit
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 3))
+    fake.advance(limit - 1)
+    // The minute's reconcile reporting the same count is not a change.
+    busy.update(session(0, live: 3))
+    let heldToTheHour = fake.ended == 0
+        && busy.status == "busy activity held, 0 in a turn, 1 with only agents running"
+    fake.advance(1)
+    let stoppedCounting = busy.status == "busy activity held, 0 in a turn, 0 with only agents running, "
+        + "1 not counted, agents unchanged for 60m"
+    fake.advance(BusyActivity.releaseAfter)
+    let letGo = fake.ended == 1 && fake.live.isEmpty && fake.waiting.isEmpty
+    busy.update(session(0, live: 3))
+    let stayedGone = fake.begun == 1
+    busy.update(session(0, live: 2))
+    return limit == 3600 && heldToTheHour && stoppedCounting && letGo && stayedGone
+        && fake.begun == 2 && busy.status == "busy activity held, 0 in a turn, 1 with only agents running"
+}
+
+check("busy: only a change in the number of working agents starts the hour over") {
+    let limit = BusySessions.unchangedAgentsLimit
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 2))
+    fake.advance(1000)
+    // One of the two starts waiting, which leaves one working.
+    busy.update(session(0, live: 2, waiting: 1))
+    // Past the first hour, which the change replaced.
+    fake.advance(limit - 1000)
+    fake.advance(BusyActivity.releaseAfter)
+    let restarted = fake.ended == 0
+        && busy.status == "busy activity held, 0 in a turn, 1 with only agents running"
+    // Neither a turn nor other totals with as many working starts it again.
+    busy.update(session(0, inTurn: true, live: 2, waiting: 1))
+    busy.update(session(0, live: 3, waiting: 2))
+    fake.advance(1000 - BusyActivity.releaseAfter - 1)
+    let held = fake.ended == 0
+    fake.advance(1)
+    fake.advance(BusyActivity.releaseAfter)
+    return restarted && held && fake.begun == 1 && fake.ended == 1
+}
+
+check("busy: short turns don't bring back an agent that hasn't changed for an hour") {
+    let turnEvery: TimeInterval = 50 * 60
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 1))
+    // The first turn falls inside the hour.
+    fake.advance(turnEvery)
+    busy.update(session(0, inTurn: true, live: 1))
+    fake.advance(60)
+    busy.update(session(0, live: 1))
+    fake.advance(BusySessions.unchangedAgentsLimit - fake.now)
+    fake.advance(BusyActivity.releaseAfter)
+    var onlyForTurns = fake.live.isEmpty
+    for turn in 2...28 {
+        fake.advance(TimeInterval(turn) * turnEvery - fake.now)
+        let before = fake.live.isEmpty
+        busy.update(session(0, inTurn: true, live: 1))
+        fake.advance(60)
+        let during = fake.live.count == 1
+        busy.update(session(0, live: 1))
+        fake.advance(BusyActivity.releaseAfter - 0.1)
+        let justAfter = fake.live.count == 1
+        fake.advance(0.2)
+        onlyForTurns = onlyForTurns && before && during && justAfter && fake.live.isEmpty
+    }
+    return onlyForTurns
+        && fake.lines.filter { $0.contains("stopped counting") }
+            == ["busy activity stopped counting 1 session, agents unchanged for 60m"]
+}
+
+check("busy: giving up on agents is logged once, and shown in status only when there are any") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 1), session(1, live: 2))
+    let quiet = busy.status == "busy activity held, 0 in a turn, 2 with only agents running"
+    fake.advance(BusySessions.unchangedAgentsLimit)
+    let shown = busy.status == "busy activity held, 0 in a turn, 0 with only agents running, "
+        + "2 not counted, agents unchanged for 60m"
+    fake.advance(BusyActivity.releaseAfter)
+    busy.update(session(0, inTurn: true, live: 1), session(1, live: 2))
+    let besideATurn = busy.status == "busy activity held, 1 in a turn, 0 with only agents running, "
+        + "1 not counted, agents unchanged for 60m"
+    busy.update(session(0, live: 1), session(1, live: 2))
+    // Agents that finish are not given up on.
+    busy.update(session(0), session(1))
+    let gone = busy.status == "busy activity held, 0 in a turn, 0 with only agents running"
+    return quiet && shown && besideATurn && gone && fake.lines == [
+        "busy activity began, 0 in a turn, 2 with only agents running",
+        "busy activity stopped counting 2 sessions, agents unchanged for 60m",
+        "busy activity ended, no session busy for 5s",
+        "busy activity began, 1 in a turn, 0 with only agents running",
+    ]
+}
+
+check("busy: an hour that runs out during a turn is logged when the turn ends") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, inTurn: true, live: 1))
+    fake.advance(BusySessions.unchangedAgentsLimit)
+    let quiet = fake.lines.count == 1
+        && busy.status == "busy activity held, 1 in a turn, 0 with only agents running"
+    busy.update(session(0, live: 1))
+    fake.advance(BusyActivity.releaseAfter)
+    return quiet && fake.lines == [
+        "busy activity began, 1 in a turn, 0 with only agents running",
+        "busy activity stopped counting 1 session, agents unchanged for 60m",
+        "busy activity ended, no session busy for 5s",
+    ]
+}
+
+check("busy: a session gone from the list is forgotten, and comes back with a fresh hour") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 1))
+    fake.advance(BusySessions.unchangedAgentsLimit)
+    fake.advance(BusyActivity.releaseAfter)
+    busy.update(sessions: [])
+    let gone = fake.waiting.isEmpty
+        && busy.status == "busy activity not held, 0 in a turn, 0 with only agents running"
+    busy.update(session(0, live: 1))
+    return gone && fake.begun == 2
+        && busy.status == "busy activity held, 0 in a turn, 1 with only agents running"
+}
+
+/// Held by a timer's work, so a weak reference shows whether the work is.
+final class Captured {
+    let one = 1
+}
+
+// These two are on the real main queue, not the fake's clock.
+check("busy: cancelling the main queue's timer lets go of what its work held at once") {
+    weak var captured: Captured?
+    var runs = 0
+    do {
+        let held = Captured()
+        captured = held
+        let cancelLong = BusyActivity.mainQueue(3600) { runs += held.one }
+        let cancelShort = BusyActivity.mainQueue(0.05) { runs += held.one }
+        cancelLong()
+        cancelShort()
+    }
+    pumpMain(for: 0.3)
+    return captured == nil && runs == 0
+}
+
+check("busy: the main queue's timer runs work left alone once, and lets go of it after") {
+    weak var captured: Captured?
+    var runs = 0
+    do {
+        let held = Captured()
+        captured = held
+        // The cancel is dropped: the timer must outlast it.
+        _ = BusyActivity.mainQueue(0.05) { runs += held.one }
+    }
+    pumpMain(for: 0.5)
+    return runs == 1 && captured == nil
+}
+
+check("busy: a session whose process exited never counts, and lets go with agents running") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 4, exited: true), session(1, inTurn: true, exited: true))
+    let neverTaken = fake.begun == 0 && fake.waiting.isEmpty
+    busy.update(session(0, live: 4))
+    busy.update(session(0, live: 4, exited: true))
+    fake.advance(BusyActivity.releaseAfter - 0.1)
+    let heldThrough = fake.ended == 0
+    fake.advance(0.2)
+    return neverTaken && heldThrough && fake.begun == 1 && fake.ended == 1 && fake.waiting.isEmpty
+}
+
+check("busy: a turn holds it however long it runs") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, inTurn: true))
+    fake.advance(BusySessions.unchangedAgentsLimit * 24)
+    busy.update(session(0, inTurn: true))
+    fake.advance(60)
+    return fake.ended == 0
+        && busy.status == "busy activity held, 1 in a turn, 0 with only agents running"
+}
+
+check("busy: a session gone stale beside one still working holds it") {
+    let half = BusySessions.unchangedAgentsLimit / 2
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 1), session(1, live: 2))
+    fake.advance(half)
+    busy.update(session(0, live: 1), session(1, live: 1))
+    fake.advance(half)
+    let oneCounts = fake.ended == 0
+        && busy.status == "busy activity held, 0 in a turn, 1 with only agents running, "
+            + "1 not counted, agents unchanged for 60m"
+    busy.update(session(0, live: 1), session(1))
+    fake.advance(BusyActivity.releaseAfter)
+    return oneCounts && fake.begun == 1 && fake.ended == 1
+}
+
+check("busy: the lines say how many are in a turn and how many have only agents running") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, inTurn: true, live: 2), session(1, live: 1), session(2, live: 3))
+    let held = busy.status == "busy activity held, 1 in a turn, 2 with only agents running"
+    busy.terminate()
+    return held && fake.lines == [
+        "busy activity began, 1 in a turn, 2 with only agents running",
+        "busy activity ended at quit, 1 in a turn, 2 with only agents running",
+    ]
+}
+
+check("busy: nothing is scheduled to wake it unless a session counts through its agents") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0), session(1, inTurn: true, live: 2))
+    let noneForATurn = fake.waiting.isEmpty
+    busy.update(session(1, live: 2))
+    busy.update(session(1, live: 2))
+    let oneForAgents = fake.waiting.count == 1
+    busy.update(session(1))
+    let onlyTheRelease = fake.waiting.map(\.at) == [BusyActivity.releaseAfter]
+    fake.advance(BusyActivity.releaseAfter)
+    return noneForATurn && oneForAgents && onlyTheRelease && fake.waiting.isEmpty
+}
+
+check("busy: quitting cancels the wake for agents") {
+    let fake = FakeActivities()
+    let busy = fake.make()
+    busy.update(session(0, live: 1))
+    busy.terminate()
+    return fake.waiting.isEmpty && fake.ended == 1
+}
+
+// The app's side of it needs a running app, so these parts of it are looked for
+// in its source.
+check("busy: GalaxyApp's source watches turns, exits and agent counts, and counts each once stored") {
+    let source = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("GalaxyApp/GalaxyApp.swift")
+    let text = try String(contentsOf: source, encoding: .utf8)
+    guard let start = text.range(of: "func watchBusySessions("),
+          let end = text.range(of: "// MARK: - File Access", range: start.upperBound..<text.endIndex)
+    else { return false }
+    let watch = text[start.lowerBound..<end.lowerBound]
+        .split(separator: "\n")
+        .filter { !$0.drop(while: \.isWhitespace).hasPrefix("//") }
+        .joined(separator: "\n")
+    // @Published sends before the value is stored, so the count has to wait.
+    guard let stored = watch.range(of: ".receive(on: DispatchQueue.main)"),
+          let counted = watch.range(of: ".sink"), stored.upperBound <= counted.lowerBound
+    else { return false }
+    return [
+        "session.$isInTurn", "session.$hasExited",
+        "session.$runningAgentCount", "session.$waitingAgentCount",
+        "id: session.id, inTurn: session.isInTurn,",
+        "agents: session.liveAgents, exited: session.hasExited)",
+    ].allSatisfy { watch.contains($0) }
 }
 
 // MARK: - Result
