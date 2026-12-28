@@ -1379,6 +1379,64 @@ describe "CLI agent commands", tags: "integration" do
       parsed = JSON.parse(result[:output])
       parsed["agents"].as_a.size.should eq(0)
     end
+
+    it "lists no agents when there is no database yet" do
+      remove_database
+
+      result = run_binary([
+        "list",
+        "--ledger-session-id", "1",
+        "--json",
+      ])
+
+      result[:status].should eq(0)
+      JSON.parse(result[:output])["agents"].as_a.should be_empty
+    end
+
+    it "reports a database it can't read, and lists nothing" do
+      with_unreadable_database do
+        base = ["list", "--ledger-session-id", "1"]
+        [base, base + ["--json"]].each do |args|
+          result = run_binary(args)
+
+          result[:status].should eq(1)
+          result[:output].should be_empty
+          result[:error].should contain("Error: could not read agents")
+        end
+      end
+    end
+  end
+
+  # Only `list` and `reconcile` report a failed read: the app takes its
+  # counts from them.
+  describe "other commands on a database that can't be read" do
+    it "answer as they would with no agents" do
+      with_unreadable_database do
+        id = ["--ledger-session-id", "1"]
+        agent = id + ["--agent-id", "u1"]
+
+        running = run_binary(["running"] + id)
+        running[:status].should eq(0)
+        JSON.parse(running[:output])["count"].as_i.should eq(0)
+
+        stats = run_binary(["stats"] + id)
+        stats[:status].should eq(0)
+        JSON.parse(stats[:output])["total"].as_i.should eq(0)
+
+        start = run_binary(["start"] + agent + ["--agent-type", "Explore"])
+        start[:status].should eq(0)
+
+        abandon = run_binary(["abandon"] + id)
+        abandon[:status].should eq(0)
+        abandon[:output].should contain("Abandoned 0 agents")
+
+        ["stop", "show"].each do |command|
+          result = run_binary([command] + agent)
+          result[:status].should eq(1)
+          result[:error].should contain("not found")
+        end
+      end
+    end
   end
 
   describe "show" do

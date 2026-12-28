@@ -642,7 +642,11 @@ module GalaxyAgents
 
       # Read after the sweep, so a caller can never render a
       # pre-sweep number and sit wrong until the next tick.
-      counts = Database.live_counts_by_session
+      counts = begin
+        Database.live_counts_by_session
+      rescue ex
+        abort_unreadable(ex)
+      end
       now = Time.utc
 
       puts(
@@ -953,9 +957,11 @@ module GalaxyAgents
         "list",
       )
 
-      agents = Database.list_agents(
-        ledger_session_id, limit,
-      )
+      agents = begin
+        Database.list_agents(ledger_session_id, limit)
+      rescue ex
+        abort_unreadable(ex)
+      end
 
       if json_mode
         JSON.build(STDOUT) do |json|
@@ -1417,6 +1423,13 @@ module GalaxyAgents
     # that lands in the agent's own transcript wakes it within seconds, and
     # finishing it first would publish a stop the wake then contradicts.
     WAITING_GRACE = 30.seconds
+
+    # For the reads the app counts agents from: on a non-zero exit it keeps
+    # the count it has, where an empty answer would mean no agents.
+    private def self.abort_unreadable(ex : Exception) : NoReturn
+      STDERR.puts "Error: could not read agents: #{ex.message}"
+      exit(1)
+    end
 
     private def self.driven? : Bool
       ENV["GALAXY_DRIVEN"]? == "1"

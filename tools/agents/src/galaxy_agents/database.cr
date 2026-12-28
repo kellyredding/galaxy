@@ -714,34 +714,31 @@ module GalaxyAgents
     #
     # Sessions with no live agents are absent rather than
     # zero — the caller knows which sessions it cares about and
-    # reads a missing key as zero.
+    # reads a missing key as zero. Raises when the database
+    # can't be read, so that never passes for an empty map.
     def self.live_counts_by_session : Hash(Int64, LiveCounts)
       counts = {} of Int64 => LiveCounts
-      begin
-        open do |db|
-          db.query(<<-SQL) do |rs|
-            SELECT ledger_session_id, status, COUNT(*)
-            FROM agents
-            WHERE status IN #{LIVE_SQL}
-            GROUP BY ledger_session_id, status
-          SQL
-            rs.each do
-              session_id = rs.read(Int64)
-              status = rs.read(String)
-              count = rs.read(Int64)
-              current = counts.fetch(session_id, LiveCounts.new)
-              counts[session_id] = status == "waiting" ? current.copy_with(waiting: count) : current.copy_with(running: count)
-            end
+      open do |db|
+        db.query(<<-SQL) do |rs|
+          SELECT ledger_session_id, status, COUNT(*)
+          FROM agents
+          WHERE status IN #{LIVE_SQL}
+          GROUP BY ledger_session_id, status
+        SQL
+          rs.each do
+            session_id = rs.read(Int64)
+            status = rs.read(String)
+            count = rs.read(Int64)
+            current = counts.fetch(session_id, LiveCounts.new)
+            counts[session_id] = status == "waiting" ? current.copy_with(waiting: count) : current.copy_with(running: count)
           end
         end
-      rescue
-        # An empty map is indistinguishable from "no agents
-        # running", which is the conservative reading.
       end
       counts
     end
 
     # List agents for a session ordered by started_at.
+    # Raises when the database can't be read.
     def self.list_agents(
       ledger_session_id : Int64,
       limit : Int32? = nil,
@@ -749,31 +746,27 @@ module GalaxyAgents
       agents = [] of Agent
       return agents if ledger_session_id <= 0
 
-      begin
-        open do |db|
-          sql = <<-SQL
-            SELECT id, ledger_session_id, agent_id,
-                   agent_type, status, description,
-                   started_at, completed_at,
-                   duration_ms, prompt, last_message,
-                   transcript_path, created_at,
-                   updated_at
-            FROM agents
-            WHERE ledger_session_id = ?
-            ORDER BY started_at ASC
-          SQL
-          sql += " LIMIT #{limit}" if limit
-          db.query(
-            sql,
-            ledger_session_id,
-          ) do |rs|
-            rs.each do
-              agents << Agent.from_row(rs)
-            end
+      open do |db|
+        sql = <<-SQL
+          SELECT id, ledger_session_id, agent_id,
+                 agent_type, status, description,
+                 started_at, completed_at,
+                 duration_ms, prompt, last_message,
+                 transcript_path, created_at,
+                 updated_at
+          FROM agents
+          WHERE ledger_session_id = ?
+          ORDER BY started_at ASC
+        SQL
+        sql += " LIMIT #{limit}" if limit
+        db.query(
+          sql,
+          ledger_session_id,
+        ) do |rs|
+          rs.each do
+            agents << Agent.from_row(rs)
           end
         end
-      rescue
-        # Return empty on error
       end
       agents
     end

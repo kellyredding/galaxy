@@ -197,6 +197,15 @@ describe "reconcile" do
       GalaxyAgents::Database
         .running_with_owner_pids.should be_empty
     end
+
+    it "has nothing to sweep when the database can't be read" do
+      build_ledger_db([{1_i64, 4242_i64}])
+
+      with_unreadable_database do
+        GalaxyAgents::Database
+          .running_with_owner_pids.should be_empty
+      end
+    end
   end
 
   describe ".live_counts_by_session" do

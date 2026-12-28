@@ -187,6 +187,38 @@ describe "CLI reconcile command", tags: "integration" do
     parsed["swept"].as_a.should be_empty
   end
 
+  it "reports a database it can't read, and prints no counts" do
+    build_ledger_db([{1_i64, 4242_i64}])
+
+    with_unreadable_database do
+      [["reconcile"], ["reconcile", "--dry-run"]].each do |args|
+        result = run_binary(args)
+
+        result[:status].should eq(1)
+        result[:output].should be_empty
+        result[:error].should contain("Error: could not read agents")
+      end
+    end
+  end
+
+  it "counts no agents in a database that has none" do
+    GalaxyAgents::Database.open { }
+
+    result = run_binary(["reconcile"])
+
+    result[:status].should eq(0)
+    JSON.parse(result[:output])["running"].as_h.should be_empty
+  end
+
+  it "counts no agents when there is no database yet" do
+    remove_database
+
+    result = run_binary(["reconcile"])
+
+    result[:status].should eq(0)
+    JSON.parse(result[:output])["running"].as_h.should be_empty
+  end
+
   it "documents itself in its own help" do
     result = run_binary(["reconcile", "--help"])
     result[:status].should eq(0)

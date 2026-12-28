@@ -419,6 +419,21 @@ def clean_record(timestamp : String = "2026-08-13T20:07:02.838Z") : String
   }.to_json
 end
 
+def remove_database
+  {"", "-wal", "-shm"}.each do |suffix|
+    File.delete?("#{SPEC_DATABASE_PATH}#{suffix}")
+  end
+end
+
+# Removed again afterwards, or every later example would inherit it.
+def with_unreadable_database(&)
+  remove_database
+  File.write(SPEC_DATABASE_PATH, "not a database\n" * 100)
+  yield
+ensure
+  remove_database
+end
+
 # Flush WAL to main DB so subprocess connections
 # see recently committed data.
 def flush_wal
