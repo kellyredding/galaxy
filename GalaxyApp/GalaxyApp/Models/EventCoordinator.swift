@@ -1104,8 +1104,9 @@ final class EventCoordinator {
 
     // MARK: - Agent Count Reconciliation
 
-    /// Sweep agents whose owning process is gone, then apply
-    /// the counts the sweep reported.
+    /// Sweep agents whose owning process is gone, then apply what the
+    /// sweep reported: each session's counts, the work its waiting agents
+    /// wait on, and when a working one last wrote.
     ///
     /// One subprocess for every session, not one per session:
     /// reconcile resolves ownership itself and answers for the
@@ -1150,6 +1151,7 @@ final class EventCoordinator {
                             count: result.waitingCount(for: lsid),
                             on: result.waitingTasks(for: lsid)
                         )
+                        session.setLastAgentWrite(result.lastWrite(for: lsid))
 
                         let fresh = result.count(for: lsid)
                         guard fresh

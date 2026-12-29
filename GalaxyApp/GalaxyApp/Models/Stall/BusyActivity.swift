@@ -77,7 +77,7 @@ final class BusyActivity: @unchecked Sendable {
 
     var status: String {
         lock.lock(); defer { lock.unlock() }
-        let givenUp = busy.givenUp > 0 ? ", \(busy.givenUp) not counted, \(Self.unchanged)" : ""
+        let givenUp = busy.givenUp > 0 ? ", \(busy.givenUp) not counted, \(Self.quiet)" : ""
         return "busy activity \(token != nil ? "held" : "not held"), \(Self.describe(busy))\(givenUp)"
     }
 
@@ -101,7 +101,7 @@ final class BusyActivity: @unchecked Sendable {
         guard !terminated else { return lock.unlock() }
         let at = now()
         busy = sessions.count(states, at: at)
-        // Nothing announces that unchanged agents have stopped counting, so a
+        // Nothing announces that quiet agents have stopped counting, so a
         // recount is scheduled, and only while some session counts that way.
         cancelExpiry?()
         cancelExpiry = busy.expiresAt.map { expiresAt in
@@ -122,7 +122,7 @@ final class BusyActivity: @unchecked Sendable {
         lock.unlock()
         if count.newlyGivenUp > 0 {
             let sessions = count.newlyGivenUp == 1 ? "1 session" : "\(count.newlyGivenUp) sessions"
-            log("busy activity stopped counting \(sessions), \(Self.unchanged)")
+            log("busy activity stopped counting \(sessions), \(Self.quiet)")
         }
         if began { log("busy activity began, \(Self.describe(count))") }
     }
@@ -166,8 +166,8 @@ final class BusyActivity: @unchecked Sendable {
         if ended != nil { log("busy activity ended, no session busy for \(Int(releaseAfter))s") }
     }
 
-    private static let unchanged =
-        "agents unchanged for \(Int(BusySessions.unchangedAgentsLimit / 60))m"
+    private static let quiet =
+        "agents quiet for \(Int(BusySessions.quietAgentsLimit / 60))m"
 
     private static func describe(_ count: BusySessions.Count) -> String {
         "\(count.inTurn) in a turn, \(count.agentsOnly) with only agents running"

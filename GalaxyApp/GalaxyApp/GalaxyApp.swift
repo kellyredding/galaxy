@@ -521,8 +521,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Busy Activity
 
     /// Recounts the busy sessions whenever a turn starts or ends, a session's
-    /// process exits or restarts, its agent counts change, or the sidebar's
-    /// sessions do.
+    /// process exits or restarts, its agent counts change or its agents write,
+    /// or the sidebar's sessions change.
     private func watchBusySessions(_ busy: BusyActivity) {
         let manager = SessionManager.shared
         manager.$sidebarItems
@@ -531,7 +531,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     Publishers.CombineLatest4(
                         session.$isInTurn, session.$hasExited,
                         session.$runningAgentCount, session.$waitingAgentCount
-                    ).map { _ in () }
+                    )
+                    .combineLatest(session.lastAgentWrite)
+                    .map { _ in () }
                 })
                 .prepend(())
             }
@@ -543,7 +545,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 busy.update(sessions: manager.sessions.map { session in
                     BusySessions.State(
                         id: session.id, inTurn: session.isInTurn,
-                        agents: session.liveAgents, exited: session.hasExited)
+                        agents: session.liveAgents,
+                        lastAgentWrite: session.lastAgentWrite.value,
+                        exited: session.hasExited)
                 })
             }
             .store(in: &cancellables)

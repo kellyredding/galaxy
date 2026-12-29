@@ -260,6 +260,14 @@ class Session: Identifiable, ObservableObject {
             on: WaitingAgentsReport.kept(waitingOn, waiting: agentIds))
     }
 
+    /// When a working agent last wrote to its transcript, in epoch milliseconds.
+    /// Not `@Published`: it moves every minute and nothing on screen shows it.
+    let lastAgentWrite = CurrentValueSubject<Int?, Never>(nil)
+
+    func setLastAgentWrite(_ written: Int?) {
+        if written != lastAgentWrite.value { lastAgentWrite.send(written) }
+    }
+
     /// What the green count shows: live agents that are not waiting.
     var workingAgentCount: Int { liveAgents.working }
 
@@ -2249,6 +2257,7 @@ class Session: Identifiable, ObservableObject {
             // exited should not still be advertising work.
             self.runningAgentCount = 0
             self.setWaitingAgents(count: 0, on: [])
+            self.setLastAgentWrite(nil)
 
             // A dead process can't have an active scrollback —
             // the TerminalHostView is being torn down by SwiftUI

@@ -114,10 +114,13 @@ class AgentsQueryService {
         let running: [String: Int]
         let waiting: [String: Int]
         let waitingOn: [String: [WaitingTask]]
+        /// Newest transcript write among working agents, in epoch milliseconds.
+        let lastWrite: [String: Int]
 
         private enum CodingKeys: String, CodingKey {
             case skipped, running, waiting
             case waitingOn = "waiting_on"
+            case lastWrite = "last_write"
         }
 
         init(from decoder: Decoder) throws {
@@ -128,6 +131,7 @@ class AgentsQueryService {
             waiting = try container.decodeIfPresent([String: Int].self, forKey: .waiting) ?? [:]
             waitingOn = try container.decodeIfPresent(
                 [String: [WaitingTask]].self, forKey: .waitingOn) ?? [:]
+            lastWrite = try container.decodeIfPresent([String: Int].self, forKey: .lastWrite) ?? [:]
         }
 
         /// Count for a session, absent meaning none running.
@@ -141,6 +145,10 @@ class AgentsQueryService {
 
         func waitingTasks(for ledgerSessionId: Int64) -> [WaitingTask] {
             waitingOn[String(ledgerSessionId)] ?? []
+        }
+
+        func lastWrite(for ledgerSessionId: Int64) -> Int? {
+            lastWrite[String(ledgerSessionId)]
         }
     }
 
