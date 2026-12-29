@@ -217,6 +217,18 @@ describe GalaxyLedger::SkillsManager do
       content.should contain("Step 4")
       content.should contain("Present the Summary")
     end
+
+    it "goes on to Step 3 with no Required Reading, and skips a gone file" do
+      content = GalaxyLedger::SkillsManager::HANDOFF_SKILL
+      content.should contain(
+        "conventions, and constraints you are expected to follow. With\n" \
+        "no such section, go on to Step 3.\n\n" \
+        "If a listed file is gone when you open it, skip it. Don't look\n" \
+        "for it or bring it back.\n\n")
+      content.should contain(
+        "- Guideline files restored (count + file paths, not full\n" \
+        "  rules), and any that were gone\n")
+    end
   end
 
   describe "galaxy:recall skill content" do

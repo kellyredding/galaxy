@@ -27,14 +27,37 @@ private def prose(*path : String) : String
   File.read(Path[__DIR__].parent.parent.join(*path)).gsub(/\s+/, " ")
 end
 
+private GUIDE_ROOT = File.tempname("galaxy-handoff-guides", "")
+private GUIDES     = File.join(GUIDE_ROOT, "agent-guidelines")
+
+private ONE_GONE = "1 guideline file this session had open no longer exists, so it isn't listed. Don't look for it or bring it back."
+
+private def several_gone(count : Int32) : String
+  "#{count} guideline files this session had open no longer exist, so they aren't listed. Don't look for them or bring them back."
+end
+
+private def guide_path(name : String) : String
+  File.join(GUIDES, "#{name}.md")
+end
+
+private def write_guide(name : String) : String
+  Dir.mkdir_p(GUIDES)
+  guide_path(name).tap { |path| File.write(path, "") }
+end
+
 private def guideline(session : Int64, name : String)
   GalaxyLedger::Database.upsert_session_file(
-    session, "/work/user/agent-guidelines/#{name}.md", :read, file_type: "guideline")
+    session, write_guide(name), :read, file_type: "guideline")
+end
+
+private def gone_guideline(session : Int64, name : String)
+  guideline(session, name)
+  File.delete(guide_path(name))
 end
 
 private def agents_guideline(session : Int64, name : String)
   GalaxyLedger::Database.upsert_session_file(
-    session, "/work/user/agent-guidelines/#{name}.md", :read,
+    session, write_guide(name), :read,
     file_type: "guideline", by_session: false,
   )
 end
@@ -68,6 +91,8 @@ private def required_guides(session : Int64) : Array(String)
 end
 
 describe GalaxyLedger::Hooks::HandoffText do
+  after_each { FileUtils.rm_rf(GUIDE_ROOT) }
+
   it "lists once a guide opened through a linked folder and by its real path, by the path used last" do
     with_guide_folders do |root|
       linked = File.join(root, "agent-guidelines", "style.md")
@@ -99,28 +124,196 @@ describe GalaxyLedger::Hooks::HandoffText do
     end
   end
 
-  it "still lists a guide that no longer exists, by each path it was opened by" do
-    with_guide_folders do |root|
-      linked = File.join(root, "agent-guidelines", "style.md")
-      real = File.join(root, "kept", "agent-guidelines", "style.md")
-      File.write(real, "")
-      session = handoff_session
-      open_guide(session, linked)
-      open_guide(session, real)
-      File.delete(real)
+  it "leaves out a gone guide, with one line right after the list" do
+    session = handoff_session
+    guideline(session, "kept")
+    gone_guideline(session, "gone")
 
-      required_guides(session).should eq([linked, real])
-    end
+    text = handoff(session)
+
+    text.should contain(
+      "expected to follow exactly.\n\n- `#{guide_path("kept")}`\n#{ONE_GONE}\n\n### Recent Conversation")
+    text.should contain("1. **Re-read all guideline files**")
   end
 
-  it "still lists a guide that is a broken link" do
+  it "leaves out several gone guides, counting them in one line" do
+    session = handoff_session
+    guideline(session, "kept")
+    {"one", "two", "three"}.each { |name| gone_guideline(session, name) }
+
+    text = handoff(session)
+
+    text.should contain("- `#{guide_path("kept")}`\n#{several_gone(3)}\n\n### Recent Conversation")
+    required_guides(session).should eq([guide_path("kept")])
+  end
+
+  it "drops Required Reading and its step when every guide is gone" do
+    session = handoff_session
+    {"one", "two"}.each { |name| gone_guideline(session, name) }
+
+    text = handoff(session)
+
+    text.should contain("decided and done in this session.\n\n#{several_gone(2)}\n\n### Recent Conversation")
+    text.should_not contain("Required Reading")
+    text.should_not contain("MUST re-read")
+    text.should_not contain("Re-read all guideline files")
+    text.should contain(
+      "### Before Your Next Response\n\n" \
+      "1. **Read the recent conversation** with the command above\n" \
+      "2. **Check recent code changes**")
+  end
+
+  it "leaves out a guide that is a link leading nowhere" do
     with_guide_folders do |root|
       broken = File.join(root, "agent-guidelines", "style.md")
       File.symlink(File.join(root, "gone.md"), broken)
       session = handoff_session
       open_guide(session, broken)
 
-      required_guides(session).should eq([broken])
+      required_guides(session).should be_empty
+      handoff(session).should contain(ONE_GONE)
+    end
+  end
+
+  it "still lists a guide it has no permission to read" do
+    session = handoff_session
+    guideline(session, "locked")
+    File.chmod(guide_path("locked"), 0o000)
+
+    required_guides(session).should eq([guide_path("locked")])
+  end
+
+  it "lists a guide again once it comes back" do
+    session = handoff_session
+    gone_guideline(session, "style")
+    required_guides(session).should be_empty
+
+    write_guide("style")
+
+    required_guides(session).should eq([guide_path("style")])
+    handoff(session).should_not contain("no longer exist")
+  end
+
+  it "counts once a gone guide opened through a linked folder and by its real path" do
+    with_guide_folders do |root|
+      linked = File.join(root, "agent-guidelines", "style.md")
+      real = File.join(root, "kept", "agent-guidelines", "style.md")
+      session = handoff_session
+      open_guide(session, linked)
+      open_guide(session, real)
+
+      handoff(session).should contain(ONE_GONE)
+    end
+  end
+
+  it "counts two gone guides of the same name in different folders" do
+    with_guide_folders do |root|
+      Dir.mkdir_p(File.join(root, "other", "agent-guidelines"))
+      session = handoff_session
+      open_guide(session, File.join(root, "kept", "agent-guidelines", "style.md"))
+      open_guide(session, File.join(root, "other", "agent-guidelines", "style.md"))
+
+      handoff(session).should contain(several_gone(2))
+    end
+  end
+
+  it "counts a gone guide by each path as written when its folder is gone too" do
+    with_guide_folders do |root|
+      session = handoff_session
+      open_guide(session, File.join(root, "agent-guidelines", "style.md"))
+      open_guide(session, File.join(root, "kept", "agent-guidelines", "style.md"))
+      FileUtils.rm_rf(File.join(root, "kept", "agent-guidelines"))
+
+      handoff(session).should contain(several_gone(2))
+    end
+  end
+
+  it "still lists a guide recorded by a relative or ~ path that isn't found" do
+    session = handoff_session
+    paths = ["agent-guidelines/no-such-guide.md", "~/agent-guidelines/no-such-guide.md"]
+    paths.each { |path| open_guide(session, path) }
+
+    required_guides(session).should eq(paths)
+  end
+
+  it "lists once a guide opened by a relative path that resolves and by its absolute path, by the path used last" do
+    with_guide_folders do |root|
+      relative = "agent-guidelines/style.md"
+      absolute = File.join(root, "kept", "agent-guidelines", "style.md")
+      File.write(absolute, "")
+
+      Dir.cd(root) do
+        [{relative, absolute}, {absolute, relative}].each do |earlier, later|
+          session = handoff_session
+          open_guide(session, earlier, second: 1)
+          open_guide(session, later, second: 2)
+
+          required_guides(session).should eq([later])
+        end
+      end
+    end
+  end
+
+  it "looks its guides up once, so every part of a text agrees" do
+    session = handoff_session
+    guideline(session, "style")
+    text = HandoffText.new(
+      claude_pid: 99_i64, cwd: nil, git_branch: nil,
+      files: GalaxyLedger::Database.session_files(session),
+      artifacts: [] of JSON::Any, driven: false,
+    )
+    first = text.to_s
+
+    File.delete(guide_path("style"))
+
+    text.to_s.should eq(first)
+  end
+
+  it "keeps a gone guide in the ledger's records and the manifest" do
+    session = handoff_session
+    gone_guideline(session, "style")
+    records = -> do
+      GalaxyLedger::Database.session_files(session).map { |f| {f.file_path, f.file_type, f.by_session} }
+    end
+    before = records.call
+
+    text = handoff(session)
+
+    text.should contain("### Session File Manifest (0 edited or written, 1 read)")
+    text.should contain("**Read:**\n- `#{guide_path("style")}`\n")
+    records.call.should eq(before)
+  end
+
+  it "keeps notes.md in the list of files, whatever became of the guides" do
+    with_guide_folders do |root|
+      folder = File.join(root, "kept", "agent-guidelines")
+      notes = File.join(root, "notes.md")
+      File.write(notes, "")
+      session = handoff_session
+      GalaxyLedger::Database.upsert_session_file(session, notes, :edit)
+      first, second = {"first.md", "second.md"}.map { |name| File.join(folder, name) }
+      {first, second}.each do |path|
+        File.write(path, "")
+        open_guide(session, path)
+      end
+      listed = "**Edited/Written:**\n- `#{notes}`\n"
+
+      handoff(session).should contain(listed) # every guide there
+      File.delete(first)
+      handoff(session).should contain(listed) # one gone
+      File.delete(second)
+      handoff(session).should contain(listed) # all gone
+      File.symlink(File.join(root, "nowhere.md"), first)
+      handoff(session).should contain(listed) # a link leading nowhere
+      File.delete(first)
+      File.write(first, "")
+      handoff(session).should contain(listed) # one come back
+      File.chmod(folder, 0o000)
+      begin
+        handoff(session).should contain(listed) # none can be looked at
+      ensure
+        File.chmod(folder, 0o755)
+      end
     end
   end
 
@@ -137,6 +330,7 @@ describe GalaxyLedger::Hooks::HandoffText do
       File.chmod(folder, 0o000)
       begin
         required_guides(session).should eq([linked, real])
+        handoff(session).should_not contain("no longer exist")
       ensure
         File.chmod(folder, 0o755)
       end
@@ -239,7 +433,7 @@ describe GalaxyLedger::Hooks::HandoffText do
     GalaxyLedger::Database.upsert_session_file(
       session, "/work/user/plans/next.md", :edit, file_type: "implementation_plan")
 
-    handoff(session, artifacts(2)).should eq(<<-'TEXT')
+    handoff(session, artifacts(2)).should eq(<<-'TEXT'.gsub("/work/user/agent-guidelines", GUIDES))
       ## Session Context Handoff
 
       **Ledger PID**: `99`
@@ -313,7 +507,7 @@ describe GalaxyLedger::Hooks::HandoffText do
     text = handoff(session, artifacts(1300, "A title that goes on " + "😀" * 200))
 
     text.to_utf16.size.should be <= 10_000
-    names.each { |name| text.includes?("- `/work/user/agent-guidelines/#{name}.md`\n").should be_true }
+    names.each { |name| text.includes?("- `#{guide_path(name)}`\n").should be_true }
     text.should contain("galaxy-timeline conversation --pid 99")
     text.should contain("### Session Artifacts (1300 saved)")
     text.should contain("(300 edited or written, ")
@@ -327,10 +521,10 @@ describe GalaxyLedger::Hooks::HandoffText do
     text = handoff(session)
     required, rest = text.split("### Recent Conversation")
 
-    required.should contain("- `/work/user/agent-guidelines/own.md`\n")
+    required.should contain("- `#{guide_path("own")}`\n")
     required.should_not contain("theirs.md")
     rest.should contain("### Session File Manifest (0 edited or written, 2 read)")
-    rest.should contain("- `/work/user/agent-guidelines/theirs.md`\n")
+    rest.should contain("- `#{guide_path("theirs")}`\n")
   end
 
   it "requires a guide both an agent and the session opened" do
@@ -341,7 +535,7 @@ describe GalaxyLedger::Hooks::HandoffText do
     required = handoff(session).split("### Recent Conversation").first
 
     required.should contain("### Required Reading")
-    required.should contain("- `/work/user/agent-guidelines/shared.md`\n")
+    required.should contain("- `#{guide_path("shared")}`\n")
   end
 
   it "asks for no rereading when only agents opened guides" do
@@ -366,6 +560,7 @@ describe GalaxyLedger::Hooks::HandoffText do
 
     doc.should contain("guideline files the session opened itself")
     doc.should contain("never those only its agents opened")
+    doc.should contain("leaving out any that no longer exist")
     doc.should contain("`guidelines.folders`")
     doc.should_not contain("paths containing `/agent-guidelines/`")
   end

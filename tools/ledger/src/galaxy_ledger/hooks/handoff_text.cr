@@ -65,19 +65,33 @@ module GalaxyLedger
       end
 
       private def required_reading(io : IO)
-        return if guidelines.empty?
-        io << <<-TEXT
-          ### Required Reading
+        return if guides[:found].empty? && guides[:gone] == 0
+        unless guides[:found].empty?
+          io << <<-TEXT
+            ### Required Reading
 
-          You MUST re-read every file below using the Read tool before
-          responding. Summaries and memory are not substitutes for reading
-          the source files — they contain rules, conventions, and constraints
-          you are expected to follow exactly.
+            You MUST re-read every file below using the Read tool before
+            responding. Summaries and memory are not substitutes for reading
+            the source files — they contain rules, conventions, and constraints
+            you are expected to follow exactly.
 
 
-          TEXT
-        guidelines.each { |path| io << "- `" << Helpers.shorten_home_path(path) << "`\n" }
+            TEXT
+          guides[:found].each { |path| io << "- `" << Helpers.shorten_home_path(path) << "`\n" }
+        end
+        gone_guides(io, guides[:gone])
         io << '\n'
+      end
+
+      private def gone_guides(io : IO, count : Int32)
+        case count
+        when 0
+          return
+        when 1
+          io << "1 guideline file this session had open no longer exists, so it isn't listed. Don't look for it or bring it back.\n"
+        else
+          io << count << " guideline files this session had open no longer exist, so they aren't listed. Don't look for them or bring them back.\n"
+        end
       end
 
       private def conversation(io : IO)
@@ -143,7 +157,7 @@ module GalaxyLedger
       private def directives(io : IO)
         step = 1
         io << "### Before Your Next Response\n\n"
-        unless guidelines.empty?
+        unless guides[:found].empty?
           io << "1. **Re-read all guideline files** in Required Reading above — this is not optional\n"
           step = 2
         end
@@ -165,17 +179,32 @@ module GalaxyLedger
           TEXT
       end
 
-      # One path for each file: @files is newest first, so the one that stays is
-      # the one used last.
-      private def guidelines : Array(String)
-        paths = @files.select(&.required_reading?).map(&.file_path)
-        paths.uniq! { |path| real_path(path) }.sort!
+      # What to reread, one path for each file, and how many guides are gone.
+      # @files is newest first, so the path that stays is the one used last.
+      private getter guides : {found: Array(String), gone: Int32} do
+        paths = @files.select(&.required_reading?).map(&.file_path).uniq!
+        real = paths.to_h { |path| {path, real_path(path)} }
+        gone, found = paths.partition { |path| real[path].nil? }
+        {
+          found: found.uniq! { |path| real[path] }.sort!,
+          gone:  gone.uniq! { |path| place_of(path) }.size,
+        }
       end
 
-      private def real_path(path : String) : String
+      # Nil only when nothing is at an absolute path. A relative or ~ path that
+      # isn't found stays as written.
+      private def real_path(path : String) : String?
         File.realpath(path)
+      rescue File::NotFoundError
+        path unless Path[path].absolute?
       rescue File::Error
         path
+      end
+
+      # Where a gone guide was, so two paths to one folder count once.
+      private def place_of(path : String) : String
+        folder = File.dirname(path)
+        File.join(real_path(folder) || folder, File.basename(path))
       end
     end
   end

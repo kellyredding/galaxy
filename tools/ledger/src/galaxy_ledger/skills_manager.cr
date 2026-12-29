@@ -33,7 +33,11 @@ module GalaxyLedger
     you MUST use the Read tool to re-read every file listed there
     before responding to the user. These are the guideline files
     that were active during the session — they contain rules,
-    conventions, and constraints you are expected to follow.
+    conventions, and constraints you are expected to follow. With
+    no such section, go on to Step 3.
+
+    If a listed file is gone when you open it, skip it. Don't look
+    for it or bring it back.
 
     Do not summarize from memory. Do not skip files because they
     seem familiar. The original files are the source of truth —
@@ -73,7 +77,7 @@ module GalaxyLedger
 
     Then briefly note:
     - Guideline files restored (count + file paths, not full
-      rules)
+      rules), and any that were gone
     - Any decisions or directions that still stand
     - Session file counts (how many edited/written vs read)
 

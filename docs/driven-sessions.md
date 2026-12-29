@@ -159,9 +159,9 @@ held until it is stopped and resumed.
 **The handoff re-reads only guideline files.** Its required reading lists
 guideline files the session opened itself, never those only its agents opened,
 from the folders in `guidelines.folders` (`galaxy-ledger config`, default
-`agent-guidelines`). A skill loaded with the Skill tool, or a `SKILL.md` read
-directly, isn't re-read, so a driver that needs a skill after a clear must ask
-for it again.
+`agent-guidelines`), leaving out any that no longer exist. A skill loaded with
+the Skill tool, or a `SKILL.md` read directly, isn't re-read, so a driver that
+needs a skill after a clear must ask for it again.
 
 ## Diagnosing
 

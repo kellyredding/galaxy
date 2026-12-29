@@ -151,15 +151,18 @@ end
 describe "OnClear additionalContext" do
   test_session_id = "clear-ctx-#{Random.rand(10000)}"
   ledger_session_id = 0_i64
+  guides = File.join(File.tempname("galaxy-on-clear-guides", ""), "agent-guidelines")
 
   before_each do
     GalaxyLedger::Database.delete_session(test_session_id)
     ledger_session_id = GalaxyLedger::Database.create_session(
       test_session_id, claude_pid: Process.pid.to_i64)
+    Dir.mkdir_p(guides)
   end
 
   after_each do
     GalaxyLedger::Database.delete_session(test_session_id)
+    FileUtils.rm_rf(File.dirname(guides))
   end
 
   it "includes header and Ledger PID" do
@@ -238,14 +241,12 @@ describe "OnClear additionalContext" do
 
   it "includes guideline re-read directives with file paths" do
     # Guideline files are now tracked via file_type on session files
-    GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/work/user/agent-guidelines/ruby-style.md", :read,
-      file_type: "guideline",
-    )
-    GalaxyLedger::Database.upsert_session_file(
-      ledger_session_id, "/work/user/agent-guidelines/rspec-style.md", :read,
-      file_type: "guideline",
-    )
+    {"ruby-style.md", "rspec-style.md"}.each do |name|
+      path = File.join(guides, name)
+      File.write(path, "")
+      GalaxyLedger::Database.upsert_session_file(
+        ledger_session_id, path, :read, file_type: "guideline")
+    end
 
     hook_input = {
       "session_id" => test_session_id,
@@ -265,10 +266,11 @@ describe "OnClear additionalContext" do
 
   it "requires only the guide the session opened itself, not an agent's" do
     {"own.md" => {} of String => String, "agents.md" => {"agent_id" => "a1b2c3"}}.each do |name, extra|
+      File.write(File.join(guides, name), "")
       input = {
         "session_id"      => test_session_id,
         "tool_name"       => "Read",
-        "tool_input"      => {"file_path" => "/work/user/agent-guidelines/#{name}"},
+        "tool_input"      => {"file_path" => File.join(guides, name)},
         "hook_event_name" => "PostToolUse",
       }.merge(extra)
       run_binary(["on-post-tool-use"], stdin: input.to_json)
@@ -279,12 +281,12 @@ describe "OnClear additionalContext" do
 
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     required = ctx.split("### Recent Conversation").first
-    required.should contain("- `/work/user/agent-guidelines/own.md`\n")
+    required.should contain("- `#{File.join(guides, "own.md")}`\n")
     required.should_not contain("agents.md")
     output["systemMessage"].as_s.should contain("1 guideline \u2502 2 session files")
   end
 
-  it "lists a guide once whichever path it was read by, and one that is gone" do
+  it "lists a guide once whichever path it was read by, and leaves out one that is gone" do
     root = File.tempname("galaxy-guides", "")
     Dir.mkdir_p(File.join(root, "kept", "agent-guidelines"))
     File.symlink(File.join(root, "kept", "agent-guidelines"), File.join(root, "agent-guidelines"))
@@ -314,9 +316,11 @@ describe "OnClear additionalContext" do
 
       ctx = output["hookSpecificOutput"]["additionalContext"].as_s
       required = ctx.split("### Recent Conversation").first
-      required.scan(/- `([^`]+)`/).map(&.[1]).should eq([linked, gone])
+      required.scan(/- `([^`]+)`/).map(&.[1]).should eq([linked])
+      required.should contain("1 guideline file this session had open no longer exists")
       # The one-line message counts the records, not the list.
       output["systemMessage"].as_s.should contain("3 guidelines \u2502 3 session files")
+      run_binary(["list-files", "--session", test_session_id])[:output].should contain(gone)
     ensure
       FileUtils.rm_rf(root)
     end
@@ -324,10 +328,11 @@ describe "OnClear additionalContext" do
 
   it "requires a guide the session only searched, but not one only an agent searched" do
     {"searched.md" => {} of String => String, "agents.md" => {"agent_id" => "a1b2c3"}}.each do |name, extra|
+      File.write(File.join(guides, name), "")
       input = {
         "session_id"      => test_session_id,
         "tool_name"       => "Grep",
-        "tool_input"      => {"pattern" => "## Rules", "path" => "/work/user/agent-guidelines/#{name}"},
+        "tool_input"      => {"pattern" => "## Rules", "path" => File.join(guides, name)},
         "hook_event_name" => "PostToolUse",
       }.merge(extra)
       run_binary(["on-post-tool-use"], stdin: input.to_json)
@@ -338,7 +343,7 @@ describe "OnClear additionalContext" do
 
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     required = ctx.split("### Recent Conversation").first
-    required.should contain("- `/work/user/agent-guidelines/searched.md`\n")
+    required.should contain("- `#{File.join(guides, "searched.md")}`\n")
     required.should_not contain("agents.md")
   end
 
