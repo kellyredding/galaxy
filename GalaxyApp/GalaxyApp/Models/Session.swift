@@ -194,6 +194,8 @@ class Session: Identifiable, ObservableObject {
     /// a lost readiness signal from a slow one.
     private(set) var resetSentAt: Date?
 
+    private var clearWatch = ClearWatch()
+
     /// This session's terminal panes, as a unit — the focus memory, the
     /// cross-pane scrollback flag, and the unsaved-work checks.
     ///
@@ -1286,10 +1288,11 @@ class Session: Identifiable, ObservableObject {
         // queued review-message send). Clear both before this
         // cycle's actions register so the new lifecycle's events
         // fire only this cycle's actions.
+        let sentAt = Date()
         if bypassesAcceptance {
             startTurn(source: "sendCommand:\(command)")
             isReady = false
-            resetSentAt = Date()
+            resetSentAt = sentAt
             pendingReadyActions.removeAll()
             oneShotTurnEndActions.removeAll()
 
@@ -1381,7 +1384,13 @@ class Session: Identifiable, ObservableObject {
             // the ones that never wrote — a gesture abandoned before its write
             // would otherwise hold everything behind it for the life of the
             // session.
-            then: { [weak self] in self?.finishCommand() },
+            then: { [weak self] in
+                guard let self else { return }
+                if bypassesAcceptance && ClearWatch.watches(command) {
+                    self.watchClear(sentAt)
+                }
+                self.finishCommand()
+            },
             outcome: { [weak self] result in
                 if result == .accepted, let receipt {
                     self?.watchForCutOff(command, receipt: receipt)
@@ -1467,6 +1476,7 @@ class Session: Identifiable, ObservableObject {
         ref: String? = nil
     ) {
         let refTag = ref.map { " ref=\($0)" } ?? ""
+        if source.hasPrefix("socket:") { clearWatch.realTurnRunning = true }
         if isInTurn {
             // Silent bail-out under the old code path;
             // surfaced now so a stale-busy session that
@@ -1523,6 +1533,9 @@ class Session: Identifiable, ObservableObject {
         // idle agent. False interrupts are answered where they are made, in
         // `TurnInterrupt`.
         defer { inboxConsumer.wake() }
+
+        // A `/clear` queued behind that turn runs only now.
+        if clearWatch.turnEnded(resetSentAt: resetSentAt) { watchClear(resetSentAt) }
 
         let refTag = ref.map { " ref=\($0)" } ?? ""
         if !isInTurn {
@@ -1840,6 +1853,113 @@ class Session: Identifiable, ObservableObject {
         }
     }
 
+    // MARK: - A clear that never ran
+
+    /// Wait out a submitted `/clear`, then find out whether it ran.
+    private func watchClear(_ sentAt: Date?) {
+        let ticket = clearWatch.start(sentAt: sentAt)
+        DispatchQueue.main.asyncAfter(deadline: .now() + ClearWatch.patience) { [weak self] in
+            self?.checkClear(ticket)
+        }
+    }
+
+    private func checkClear(_ ticket: Int) {
+        // A running turn's end starts the wait again.
+        guard clearWatch.isCurrent(ticket, resetSentAt: resetSentAt),
+              isRunning, !hasExited, !clearWatch.realTurnRunning,
+              let sentAt = resetSentAt
+        else { return }
+        let lsid = ledgerSessionId
+        let ref = sessionRef
+
+        Task { @MainActor [weak self] in
+            let recorded: Bool?
+            do {
+                if let lsid {
+                    recorded = try await TimelineQueryService.shared
+                        .fetchContextReset(ledgerSessionId: lsid, since: sentAt) != nil
+                } else {
+                    recorded = nil
+                }
+            } catch {
+                recorded = nil
+                GalaxyLog.events("[\(ref)] clear check failed: \(error)")
+            }
+            self?.settleClear(ticket, resetRecorded: recorded)
+        }
+    }
+
+    private func settleClear(_ ticket: Int, resetRecorded: Bool?) {
+        // Re-read: the signal or a newer reset may have come during the query.
+        guard clearWatch.isCurrent(ticket, resetSentAt: resetSentAt),
+              isRunning, !hasExited
+        else { return }
+        let verdict = clearWatch.verdict(
+            resetRecorded: resetRecorded, locked: clearWatch.lockedThroughout(driven),
+            typing: commandInFlight)
+        if verdict == .waitForTurn { return }
+        if verdict == .lookAgain {
+            SessionSubmit.log("clear check session=\(sessionRef): looking again")
+            watchClear(resetSentAt)
+            return
+        }
+        clearWatch.conclude(verdict)
+        if let ledgerSessionId, let detail = verdict.failureDetail {
+            TimelineService.record(
+                ledgerSessionId: ledgerSessionId,
+                eventType: ClearWatch.failedEventType,
+                source: "galaxy-app/reset",
+                detailData: detail
+            )
+        }
+
+        switch verdict {
+        case .release:
+            SessionSubmit.log(
+                "clear never ran session=\(sessionRef): dropping /handoff,"
+                    + " clearing the input line, releasing the inbox")
+            // Dropped first, or ready would send it into the uncleared context.
+            pendingReadyActions.removeAll()
+            resetSentAt = nil
+            // Holds the lane, so nothing is typed on the heels of the Ctrl+U.
+            commandInFlight = true
+            backend?.send(bytes: verdict.keys)
+            DispatchQueue.main.asyncAfter(deadline: .now() + harness.inputPacingDelay) {
+                [weak self] in
+                guard let self else { return }
+                // A turn that began during the pause is running, not ours to end.
+                if self.clearWatch.realTurnRunning {
+                    self.autoClearArmed = true
+                } else {
+                    self.endUnrunClearTurn(armedAfter: true)
+                }
+                self.markReady()
+                self.finishCommand()
+            }
+        case .hold:
+            SessionSubmit.log(
+                "clear never ran session=\(sessionRef): input not locked throughout,"
+                    + " nothing typed; holding the inbox and /handoff")
+            endUnrunClearTurn(armedAfter: autoClearArmed)
+        case .markReady:
+            SessionSubmit.log(
+                "clear check session=\(sessionRef): reset recorded, session:ready lost")
+            // The report that ends the `/clear`'s turn can be lost with it.
+            if isInTurn { endTurn(source: "clearRecorded") }
+            markReady()
+        case .waitForTurn, .lookAgain:
+            break
+        }
+    }
+
+    /// Ends the turn opened for the `/clear`. Auto-clear is off across it, so
+    /// it can't clear again straight away.
+    private func endUnrunClearTurn(armedAfter: Bool) {
+        autoClearArmed = false
+        if isInTurn { endTurn(source: "clearNeverRan") }
+        autoClearArmed = armedAfter
+    }
+
     /// Run `action` once the session is ready. Fires
     /// immediately if already ready; otherwise subscribes
     /// to `$isReady` and fires on the first true value.
@@ -2035,6 +2155,7 @@ class Session: Identifiable, ObservableObject {
         isReady = false
         hasEverBeenReady = false
         resetSentAt = nil
+        clearWatch.realTurnRunning = false
         isRunning = true
 
         // claude-persona submits a persona's opening message on a fresh launch
@@ -2345,6 +2466,7 @@ extension Session: AgentInboxHost {
     /// The block, worded for someone looking at the inbox. Names the menu item
     /// only where it would be enabled.
     var sendBlockReason: String? {
+        if clearWatch.isHeld(resetSentAt) { return ClearWatch.heldReason }
         switch submitBlockReason {
         case nil: return nil
         case .notRunning: return "the session isn't running"

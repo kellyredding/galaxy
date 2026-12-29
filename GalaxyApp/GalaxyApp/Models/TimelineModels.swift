@@ -151,6 +151,10 @@ let timelineEventRegistry: [String: EventRegistration] = [
         EventRegistration(
             resource: .session, mode: .point
         ),
+    ClearWatch.failedEventType:
+        EventRegistration(
+            resource: .session, mode: .point
+        ),
     "session:dismissed":   EventRegistration(resource: .session, mode: .point),
     "session:restored":    EventRegistration(resource: .session, mode: .point),
     "timeline:marker":
@@ -630,6 +634,8 @@ enum TimelineTooltipFormatter {
             return "Ready for Input"
         case OpeningWait.inputHeldEventType:
             return "Input Held"
+        case ClearWatch.failedEventType:
+            return "Clear never ran"
         case "session:dismissed":
             return "Session Dismissed"
         case "session:restored":

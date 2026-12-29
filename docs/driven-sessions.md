@@ -144,6 +144,18 @@ A clear, whether Galaxy's auto-clear, the menu or the driver's `clear`:
 
 Every one reaches `galaxy session watch` subscribers.
 
+**A `/clear` that never ran.** Galaxy gives a typed `/clear` 30 seconds to
+record its reset, counted again from a turn's end if one is running, since the
+`/clear` is queued behind it. With none recorded, it records
+`session:reset-failed` (`{"command": "/clear", "reason": "no_reset_recorded",
+"inbox": "released" | "held"}`), for any session, driven or not. One locked
+ever since the `/clear` went out is `released`: the owed `/handoff` is dropped,
+Ctrl+U empties the input line, what's queued goes out into the uncleared
+conversation, and auto-clear tries again at the next turn end. Any other is
+`held`, since a person may have typed there: nothing is typed, and the queue and
+`/handoff` wait until `/clear` is run in the terminal. A `/compact` is never
+timed.
+
 **The handoff re-reads only guideline files.** Its required reading lists
 guideline files the session opened itself, never those only its agents opened,
 from the folders in `guidelines.folders` (`galaxy-ledger config`, default

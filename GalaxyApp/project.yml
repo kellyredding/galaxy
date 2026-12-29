@@ -207,7 +207,9 @@ targets:
       # The link a driver's own UI opens a worker with.
       - GalaxyApp/Models/SessionLink.swift
       - GalaxyApp/Models/OpeningWait.swift
-      # Not a driven session's, but too small for a target of its own.
+      # Neither is only a driven session's, and each is too small for a target
+      # of its own.
+      - GalaxyApp/Models/ClearWatch.swift
       - GalaxyApp/Models/ExternalOpen.swift
       - LockSmoke
     dependencies:

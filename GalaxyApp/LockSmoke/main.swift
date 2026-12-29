@@ -1883,6 +1883,155 @@ check("only a running, locked driven session with no turn holds a resume not tak
         && !holds(running: false)
 }
 
+// MARK: - A clear that never ran
+
+let cleared = fixedTime, newerReset = fixedTime.addingTimeInterval(5)
+
+func watchingClear() -> (watch: ClearWatch, ticket: Int) {
+    var watch = ClearWatch()
+    let ticket = watch.start(sentAt: cleared)
+    return (watch, ticket)
+}
+
+/// A file of this repository's, for the checks on what it says.
+func repoFile(_ path: String) throws -> String {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+}
+
+check("only /clear is timed, for 30 seconds: never /compact or a resume") {
+    ClearWatch.watches("/clear") && ClearWatch.watches(" /clear ")
+        && !ClearWatch.watches("/compact") && !ClearWatch.watches("/galaxy:resume")
+        && !ClearWatch.watches("run /clear") && ClearWatch.patience == 30
+}
+
+check("a newer reset, a ready session or an ended process leaves an old check nothing to do") {
+    var (watch, ticket) = watchingClear()
+    let current = watch.isCurrent(ticket, resetSentAt: cleared)
+    // Ready and ended both forget the reset; a newer one replaces it.
+    let forgotten = watch.isCurrent(ticket, resetSentAt: nil)
+    let replaced = watch.isCurrent(ticket, resetSentAt: newerReset)
+    let second = watch.start(sentAt: newerReset)
+    return current && !forgotten && !replaced
+        && !watch.isCurrent(ticket, resetSentAt: newerReset)
+        && watch.isCurrent(second, resetSentAt: newerReset)
+}
+
+check("a running turn holds the check off, and its end starts the wait again") {
+    var (watch, ticket) = watchingClear()
+    watch.realTurnRunning = true
+    let during = watch.verdict(resetRecorded: false, locked: true, typing: false)
+    let again = watch.turnEnded(resetSentAt: cleared)
+    let next = watch.start(sentAt: watch.sentAt)
+    return during == .waitForTurn && during.keys.isEmpty && again
+        && !watch.isCurrent(ticket, resetSentAt: cleared)
+        && watch.isCurrent(next, resetSentAt: cleared)
+        && watch.verdict(resetRecorded: false, locked: true, typing: false) == .release
+}
+
+check("a turn end with no real turn running, or no clear watched, restarts nothing") {
+    var (watch, _) = watchingClear()
+    var idle = ClearWatch()
+    idle.realTurnRunning = true
+    return !watch.turnEnded(resetSentAt: cleared) && !idle.turnEnded(resetSentAt: nil)
+        && !idle.realTurnRunning
+}
+
+check("a turn ending after the clear ran starts no new wait, and is still marked ended") {
+    return [nil, newerReset].allSatisfy { resetSentAt in
+        var (watch, _) = watchingClear()
+        watch.realTurnRunning = true
+        return !watch.turnEnded(resetSentAt: resetSentAt) && !watch.realTurnRunning
+    }
+}
+
+check("a recorded reset whose signal was lost marks ready, typing and recording nothing") {
+    let (watch, _) = watchingClear()
+    return [true, false].allSatisfy { locked in
+        let verdict = watch.verdict(resetRecorded: true, locked: locked, typing: false)
+        return verdict == .markReady && verdict.keys.isEmpty && verdict.failureDetail == nil
+    }
+}
+
+check("a failed query changes nothing and looks again") {
+    let (watch, ticket) = watchingClear()
+    let verdict = watch.verdict(resetRecorded: nil, locked: true, typing: false)
+    return verdict == .lookAgain && verdict.keys.isEmpty && verdict.failureDetail == nil
+        && watch.isCurrent(ticket, resetSentAt: cleared)
+}
+
+check("a clear lost in a locked session is released with Ctrl+U") {
+    let (watch, _) = watchingClear()
+    let verdict = watch.verdict(resetRecorded: false, locked: true, typing: false)
+    return verdict == .release && verdict.keys == [0x15]
+        && verdict.failureDetail?["inbox"] as? String == "released"
+}
+
+check("only a lock held ever since the clear went out counts, so typed words are never erased") {
+    let (watch, _) = watchingClear()
+    let before = DrivenState.issue(owner: "Atlas lead", at: cleared.addingTimeInterval(-60))
+    let atOnce = DrivenState.issue(owner: "Atlas lead", at: cleared)
+    var relocked = before
+    relocked.release(by: .user, at: cleared.addingTimeInterval(1))
+    relocked.lock(at: cleared.addingTimeInterval(2))
+    var unlocked = before
+    unlocked.release(by: .user, at: cleared.addingTimeInterval(1))
+    var undated = before
+    undated.lastLockedAt = nil
+    return watch.lockedThroughout(before) && watch.lockedThroughout(atOnce)
+        && !watch.lockedThroughout(relocked) && !watch.lockedThroughout(unlocked)
+        && !watch.lockedThroughout(nil) && !watch.lockedThroughout(undated)
+}
+
+check("a command going out puts the release off, so Ctrl+U can't wipe it") {
+    let (watch, _) = watchingClear()
+    let verdict = watch.verdict(resetRecorded: false, locked: true, typing: true)
+    return verdict == .lookAgain && verdict.keys.isEmpty
+}
+
+check("a clear lost in an unlocked session is held: no key, and the refusal says how to free it") {
+    var (watch, _) = watchingClear()
+    let verdict = watch.verdict(resetRecorded: false, locked: false, typing: false)
+    watch.conclude(verdict)
+    return verdict == .hold && verdict.keys.isEmpty
+        && verdict.failureDetail?["inbox"] as? String == "held"
+        && watch.isHeld(cleared) && !watch.isHeld(newerReset) && !watch.isHeld(nil)
+        && ClearWatch.heldReason.contains("the /clear never ran")
+        && ClearWatch.heldReason.contains("running /clear in the terminal releases what's queued")
+}
+
+check("a failed clear is concluded once, so it records one event and isn't timed again") {
+    return [false, true].allSatisfy { locked in
+        var (watch, ticket) = watchingClear()
+        watch.conclude(watch.verdict(resetRecorded: false, locked: locked, typing: false))
+        watch.realTurnRunning = true
+        return !watch.isCurrent(ticket, resetSentAt: cleared) && !watch.turnEnded(resetSentAt: cleared)
+            && watch.isHeld(cleared) == !locked
+    }
+}
+
+check("the failed-clear event names the command and the reason") {
+    let detail = ClearWatch.Verdict.hold.failureDetail
+    return ClearWatch.failedEventType == "session:reset-failed"
+        && detail?["command"] as? String == "/clear"
+        && detail?["reason"] as? String == "no_reset_recorded"
+        && detail?.count == 3
+}
+
+check("the timeline registers the failed clear and labels it") {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/TimelineModels.swift")
+    return source.contains("ClearWatch.failedEventType:\n        EventRegistration(")
+        && source.contains(
+            "case ClearWatch.failedEventType:\n            return \"Clear never ran\"")
+}
+
+check("the driven sessions doc describes the failed clear") {
+    let doc = try repoFile("docs/driven-sessions.md")
+    return doc.contains("`session:reset-failed`") && doc.contains("\"no_reset_recorded\"")
+        && doc.contains("\"released\" | \"held\"")
+}
+
 // MARK: - Reads from a snapshot
 
 func liveFacts(

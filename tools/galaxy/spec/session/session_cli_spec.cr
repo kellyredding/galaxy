@@ -134,6 +134,13 @@ describe "galaxy session" do
     stdout.should contain("send it again under a new id")
   end
 
+  it "documents the event for a clear that never ran, and both fates of the inbox" do
+    _, stdout, _ = galaxy(["session", "help"])
+    stdout.should contain(%(session:reset-failed with {"command": "/clear", "reason":\n  "no_reset_recorded", "inbox"}.))
+    stdout.should contain(%("released": the session had been locked\n  ever since))
+    stdout.should contain(%("held": it hadn't, so nothing is typed))
+  end
+
   it "says new and resume both refuse an untrusted start folder, and what counts as trusted" do
     _, stdout, _ = galaxy(["session", "help"])
     stdout.should contain("`new` and `resume`\nrefuse a start folder (--dir) Claude Code hasn't trusted")
