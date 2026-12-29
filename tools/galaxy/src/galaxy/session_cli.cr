@@ -78,11 +78,11 @@ module Galaxy
   # again). new and resume wait for input-ready, input-held or session:exited
   # on the watch socket unless --no-wait.
   #
-  # A clear that never ran: a /clear with no reset recorded 30 s after it was
-  # typed (or after the turn it is queued behind ends) records
-  # session:reset-failed {command: "/clear", reason: "no_reset_recorded",
-  # inbox: "released"|"held"}: released when the session has been locked ever
-  # since (its /handoff dropped), else held until /clear is run in its terminal.
+  # A reset not typed: Galaxy blanks the terminal before a /clear or /compact,
+  # and with nothing drawn back types nothing and records
+  # session:reset-failed {command, reason: "nothing_drawn",
+  # inbox: "released"|"held"}: released when the session is locked (the reset
+  # and its /handoff dropped), else held until it is run in its terminal.
   #
   # Watching: galaxy-watch.sock, one connection per subscriber.
   #   client -> {"v":1,"subscribe":"<galaxy session id>"}   (then only reads)
@@ -745,15 +745,17 @@ module Galaxy
         the session's user starts, until you lock the session again; then it
         goes out in order.
 
-      A CLEAR THAT NEVER RAN:
-        If no reset is recorded 30s after Galaxy types /clear (counted again
-        from the end of a turn already running), Galaxy records
-        session:reset-failed with {"command": "/clear", "reason":
-        "no_reset_recorded", "inbox"}. "released": the session had been locked
-        ever since, so its /handoff is dropped and what was queued goes out
-        into the uncleared conversation; clear again if you still need it.
-        "held": it hadn't, so nothing is typed and the queue waits until /clear
-        is run in its terminal.
+      A RESET THAT ISN'T TYPED:
+        Galaxy blanks the terminal before it types /clear or /compact. If
+        Claude Code draws nothing back in about 5s, nothing is typed and Galaxy
+        records session:reset-failed with {"command", "reason":
+        "nothing_drawn", "inbox"}. "released": the session is locked, so the
+        reset and its /handoff are dropped and what was queued goes out into
+        the uncleared conversation; clear again if you still need it.
+        "held": it isn't, so the queue waits until the command is run in its
+        terminal.
+        A held session that you lock again stays held until it is stopped and
+        resumed.
 
       STOPPING:
         A driven session's process exiting is reported as session:exited,

@@ -1,4 +1,5 @@
 import Foundation
+import Galactic
 
 // Sandboxed smoke check for driven sessions' model: the lock state, the owner's
 // token, the launch arguments that keep an unattended session from ever
@@ -1883,153 +1884,226 @@ check("only a running, locked driven session with no turn holds a resume not tak
         && !holds(running: false)
 }
 
-// MARK: - A clear that never ran
+// MARK: - A reset onto a blank screen
 
-let cleared = fixedTime, newerReset = fixedTime.addingTimeInterval(5)
+let claude = ClaudeCodeHarness()
+let lockedWorker = DrivenState.issue(owner: "Atlas lead", at: fixedTime)
 
-func watchingClear() -> (watch: ClearWatch, ticket: Int) {
-    var watch = ClearWatch()
-    let ticket = watch.start(sentAt: cleared)
-    return (watch, ticket)
+/// Looks until one settles it, the screen drawn from look `drawnAt` on.
+func settle(
+    _ command: String = "/clear", drawnAt: Int = .max, driven: DrivenState? = nil
+) -> (Int, ResetGate.Verdict) {
+    var gate = ResetGate(command, harness: claude, launch: 3)!
+    var looks = 0
+    var verdict = ResetGate.Verdict.lookAgain
+    while verdict == .lookAgain && looks < 1000 {
+        looks += 1
+        verdict = gate.look(running: true, launch: 3, drawn: looks >= drawnAt, driven: driven)
+    }
+    return (looks, verdict)
 }
 
-/// A file of this repository's, for the checks on what it says.
+/// A file of this repository's, for what it says and for wiring no smoke target runs.
 func repoFile(_ path: String) throws -> String {
     let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
 }
 
-check("only /clear is timed, for 30 seconds: never /compact or a resume") {
-    ClearWatch.watches("/clear") && ClearWatch.watches(" /clear ")
-        && !ClearWatch.watches("/compact") && !ClearWatch.watches("/galaxy:resume")
-        && !ClearWatch.watches("run /clear") && ClearWatch.patience == 30
+func sessionMethod(_ name: String) throws -> String {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/Session.swift")
+    guard let start = source.range(of: "func \(name)("),
+          let end = source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex)
+    else { return "" }
+    return String(source[start.lowerBound..<end.lowerBound])
 }
 
-check("a newer reset, a ready session or an ended process leaves an old check nothing to do") {
-    var (watch, ticket) = watchingClear()
-    let current = watch.isCurrent(ticket, resetSentAt: cleared)
-    // Ready and ended both forget the reset; a newer one replaces it.
-    let forgotten = watch.isCurrent(ticket, resetSentAt: nil)
-    let replaced = watch.isCurrent(ticket, resetSentAt: newerReset)
-    let second = watch.start(sentAt: newerReset)
-    return current && !forgotten && !replaced
-        && !watch.isCurrent(ticket, resetSentAt: newerReset)
-        && watch.isCurrent(second, resetSentAt: newerReset)
-}
-
-check("a running turn holds the check off, and its end starts the wait again") {
-    var (watch, ticket) = watchingClear()
-    watch.realTurnRunning = true
-    let during = watch.verdict(resetRecorded: false, locked: true, typing: false)
-    let again = watch.turnEnded(resetSentAt: cleared)
-    let next = watch.start(sentAt: watch.sentAt)
-    return during == .waitForTurn && during.keys.isEmpty && again
-        && !watch.isCurrent(ticket, resetSentAt: cleared)
-        && watch.isCurrent(next, resetSentAt: cleared)
-        && watch.verdict(resetRecorded: false, locked: true, typing: false) == .release
-}
-
-check("a turn end with no real turn running, or no clear watched, restarts nothing") {
-    var (watch, _) = watchingClear()
-    var idle = ClearWatch()
-    idle.realTurnRunning = true
-    return !watch.turnEnded(resetSentAt: cleared) && !idle.turnEnded(resetSentAt: nil)
-        && !idle.realTurnRunning
-}
-
-check("a turn ending after the clear ran starts no new wait, and is still marked ended") {
-    return [nil, newerReset].allSatisfy { resetSentAt in
-        var (watch, _) = watchingClear()
-        watch.realTurnRunning = true
-        return !watch.turnEnded(resetSentAt: resetSentAt) && !watch.realTurnRunning
+func inOrder(_ text: String, _ parts: [String]) -> Bool {
+    var rest = text[...]
+    return parts.allSatisfy { part in
+        guard let found = rest.range(of: part) else { return false }
+        rest = rest[found.upperBound...]
+        return true
     }
 }
 
-check("a recorded reset whose signal was lost marks ready, typing and recording nothing") {
-    let (watch, _) = watchingClear()
-    return [true, false].allSatisfy { locked in
-        let verdict = watch.verdict(resetRecorded: true, locked: locked, typing: false)
-        return verdict == .markReady && verdict.keys.isEmpty && verdict.failureDetail == nil
-    }
+check("a screen drawn at once is typed into on the first look") {
+    settle(drawnAt: 1) == (1, .type) && settle(drawnAt: 1, driven: lockedWorker) == (1, .type)
 }
 
-check("a failed query changes nothing and looks again") {
-    let (watch, ticket) = watchingClear()
-    let verdict = watch.verdict(resetRecorded: nil, locked: true, typing: false)
-    return verdict == .lookAgain && verdict.keys.isEmpty && verdict.failureDetail == nil
-        && watch.isCurrent(ticket, resetSentAt: cleared)
+check("a screen drawn late is typed into on that look, the last one included") {
+    settle(drawnAt: 7) == (7, .type) && settle(drawnAt: 100) == (100, .type)
 }
 
-check("a clear lost in a locked session is released with Ctrl+U") {
-    let (watch, _) = watchingClear()
-    let verdict = watch.verdict(resetRecorded: false, locked: true, typing: false)
-    return verdict == .release && verdict.keys == [0x15]
-        && verdict.failureDetail?["inbox"] as? String == "released"
+check("a reset blanks the screen, looks for all of Galactic's wait, then goes out as before") {
+    let pump = try sessionMethod("pumpCommands")
+    let look = try sessionMethod("lookForRedraw")
+    let deliver = try sessionMethod("deliverCommand")
+    let session = try repoFile("GalaxyApp/GalaxyApp/Models/Session.swift")
+    return inOrder(pump, ["isAwaitingRedraw = true", "trimTerminalBuffer()", "lookForRedraw("])
+        && inOrder(look, [
+            "$0.isKittyKeyboardActive && $0.hasReceivedOutput && $0.hasVisibleContent",
+            "harness.readinessPollInterval", "case .type:", "deliverCommand(",
+        ])
+        && inOrder(deliver, ["startTurn(", "awaitReset()", "backend.deliverPrompt("])
+        && !deliver.contains("trimTerminalBuffer()")
+        && session.contains(
+            "if hasPendingReadyActions || isAwaitingRedraw { return .awaitingReset }")
 }
 
-check("only a lock held ever since the clear went out counts, so typed words are never erased") {
-    let (watch, _) = watchingClear()
-    let before = DrivenState.issue(owner: "Atlas lead", at: cleared.addingTimeInterval(-60))
-    let atOnce = DrivenState.issue(owner: "Atlas lead", at: cleared)
-    var relocked = before
-    relocked.release(by: .user, at: cleared.addingTimeInterval(1))
-    relocked.lock(at: cleared.addingTimeInterval(2))
-    var unlocked = before
-    unlocked.release(by: .user, at: cleared.addingTimeInterval(1))
-    var undated = before
-    undated.lastLockedAt = nil
-    return watch.lockedThroughout(before) && watch.lockedThroughout(atOnce)
-        && !watch.lockedThroughout(relocked) && !watch.lockedThroughout(unlocked)
-        && !watch.lockedThroughout(nil) && !watch.lockedThroughout(undated)
+check("never drawn is given up after the readiness bound's worth of looks, not a clock's") {
+    let bound = Int((claude.inputReadinessTimeout / claude.readinessPollInterval).rounded())
+    let gate = try repoFile("GalaxyApp/GalaxyApp/Models/ResetGate.swift")
+    return bound == 100 && settle().0 == 100 && settle(drawnAt: 101).1 == .hold
+        && !gate.contains("Date()")
 }
 
-check("a command going out puts the release off, so Ctrl+U can't wipe it") {
-    let (watch, _) = watchingClear()
-    let verdict = watch.verdict(resetRecorded: false, locked: true, typing: true)
-    return verdict == .lookAgain && verdict.keys.isEmpty
+check("giving up types nothing: no text, no submit, no key") {
+    let giveUp = try sessionMethod("giveUpReset")
+    return !giveUp.isEmpty
+        && ["backend", "send", "deliver", "submit"].allSatisfy { !giveUp.contains($0) }
 }
 
-check("a clear lost in an unlocked session is held: no key, and the refusal says how to free it") {
-    var (watch, _) = watchingClear()
-    let verdict = watch.verdict(resetRecorded: false, locked: false, typing: false)
-    watch.conclude(verdict)
-    return verdict == .hold && verdict.keys.isEmpty
-        && verdict.failureDetail?["inbox"] as? String == "held"
-        && watch.isHeld(cleared) && !watch.isHeld(newerReset) && !watch.isHeld(nil)
-        && ClearWatch.heldReason.contains("the /clear never ran")
-        && ClearWatch.heldReason.contains("running /clear in the terminal releases what's queued")
+check("never drawn in a locked driven session drops the reset") {
+    settle(driven: lockedWorker) == (100, .release)
 }
 
-check("a failed clear is concluded once, so it records one event and isn't timed again") {
-    return [false, true].allSatisfy { locked in
-        var (watch, ticket) = watchingClear()
-        watch.conclude(watch.verdict(resetRecorded: false, locked: locked, typing: false))
-        watch.realTurnRunning = true
-        return !watch.isCurrent(ticket, resetSentAt: cleared) && !watch.turnEnded(resetSentAt: cleared)
-            && watch.isHeld(cleared) == !locked
-    }
+check("a dropped reset re-arms auto-clear, finishes its row and frees the queue, no turn") {
+    let giveUp = try sessionMethod("giveUpReset")
+    return inOrder(giveUp, [
+        "if verdict == .release {\n            autoClearArmed = true\n        } else {",
+        "awaitReset()", "outcome?(.unverifiable)", "finishCommand()", "inboxConsumer.wake()",
+    ])
+        && !giveUp.contains("startTurn") && !giveUp.contains("pendingReadyActions")
 }
 
-check("the failed-clear event names the command and the reason") {
-    let detail = ClearWatch.Verdict.hold.failureDetail
-    return ClearWatch.failedEventType == "session:reset-failed"
-        && detail?["command"] as? String == "/clear"
-        && detail?["reason"] as? String == "no_reset_recorded"
-        && detail?.count == 3
+check("input-ready, which the look was blocking, is noted once a reset is given up") {
+    let giveUp = try sessionMethod("giveUpReset")
+    return inOrder(giveUp, [
+        "finishCommand()", "noteInputReadyIfFirst()", "inboxConsumer.wake()",
+    ])
 }
 
-check("the timeline registers the failed clear and labels it") {
+check("what an earlier reset or resume owed is cancelled as the look begins") {
+    let pump = try sessionMethod("pumpCommands")
+    return inOrder(pump, [
+        "if let gate = ResetGate(", "pendingReadyActions.removeAll()", "lookForRedraw(next, gate)",
+    ])
+        && !pump.contains("oneShotTurnEndActions")
+}
+
+check("never drawn in a released or undriven session holds the reset") {
+    var released = lockedWorker
+    released.release(by: .user, at: fixedTime.addingTimeInterval(1))
+    return settle(driven: released) == (100, .hold) && settle(driven: nil) == (100, .hold)
+}
+
+check("a held reset gets its bookkeeping but no turn, with /handoff owed first") {
+    let owed = try sessionMethod("awaitReset")
+    let giveUp = try sessionMethod("giveUpReset")
+    return inOrder(owed, [
+        "isReady = false", "resetSentAt = Date()", "pendingReadyActions.removeAll()",
+        "oneShotTurnEndActions.removeAll()", "waitForReady", "sendSkill(\"handoff\")",
+    ])
+        && !owed.contains("startTurn") && !owed.contains("isInTurn")
+        && inOrder(giveUp, ["awaitReset()", "HeldReset(command: gate.command, since: resetSentAt)"])
+}
+
+check("a held clear's inbox line says what happened and what to do") {
+    HeldReset(command: "/clear", since: fixedTime).line(resetSentAt: fixedTime)
+        == "/clear hasn't run: Claude Code wasn't at its prompt, so nothing was typed; "
+            + "run /clear in the terminal and what's queued goes in after it"
+}
+
+check("the held line stops once the session is ready or gone, or the wait is replaced") {
+    let held = HeldReset(command: "/clear", since: fixedTime)
+    let reason = try repoFile("GalaxyApp/GalaxyApp/Models/Session.swift")
+    return held.line(resetSentAt: nil) == nil
+        && held.line(resetSentAt: fixedTime.addingTimeInterval(5)) == nil
+        && HeldReset(command: "/clear", since: nil).line(resetSentAt: nil) == nil
+        && reason.contains("heldReset?.line(resetSentAt: resetSentAt) { return line }")
+}
+
+check("another Clear from the menu isn't refused by a held one, and can be typed") {
+    let send = try sessionMethod("sendCommand")
+    return !send.isEmpty && !send.contains("submitBlockReason") && !send.contains("canSendNow")
+        && !send.contains("heldReset") && settle(drawnAt: 1) == (1, .type)
+}
+
+check("a reset given up records its command, the reason and what became of the inbox") {
+    let gate = ResetGate(" /clear ", harness: claude, launch: 3)!
+    let released = gate.failureDetail(.release), held = gate.failureDetail(.hold)
+    return ResetGate.failedEventType == "session:reset-failed"
+        && released as NSDictionary
+            == ["command": "/clear", "reason": "nothing_drawn", "inbox": "released"]
+        && held as NSDictionary
+            == ["command": "/clear", "reason": "nothing_drawn", "inbox": "held"]
+}
+
+check("both ways of giving up record one event and one submit log line") {
+    let giveUp = try sessionMethod("giveUpReset")
+    return giveUp.components(separatedBy: "TimelineService.record(").count == 2
+        && giveUp.components(separatedBy: "SessionSubmit.log(").count == 2
+        && giveUp.contains("eventType: ResetGate.failedEventType")
+        && giveUp.contains("source: \"galaxy-app/reset\"")
+        && giveUp.contains(#"not typed session=\(sessionRef): nothing drawn,"#)
+        && giveUp.contains(#"inbox \(verdict == .release ? "released" : "held")"#)
+}
+
+check("the timeline registers a reset not typed and labels it") {
     let source = try repoFile("GalaxyApp/GalaxyApp/Models/TimelineModels.swift")
-    return source.contains("ClearWatch.failedEventType:\n        EventRegistration(")
+    return source.contains("ResetGate.failedEventType:\n        EventRegistration(")
         && source.contains(
-            "case ClearWatch.failedEventType:\n            return \"Clear never ran\"")
+            "case ResetGate.failedEventType:\n            return \"Reset Not Typed\"")
 }
 
-check("the driven sessions doc describes the failed clear") {
+check("the driven sessions doc describes a reset not typed") {
     let doc = try repoFile("docs/driven-sessions.md")
-    return doc.contains("`session:reset-failed`") && doc.contains("\"no_reset_recorded\"")
-        && doc.contains("\"released\" | \"held\"")
+    return [
+        "`session:reset-failed`", "\"nothing_drawn\"", "\"released\" | \"held\"",
+        "it types nothing", "`/compact`",
+    ].allSatisfy { doc.contains($0) }
+}
+
+check("a process exited or relaunched while looking is abandoned, drawn or not") {
+    return [true, false].allSatisfy { drawn in
+        var exited = ResetGate("/clear", harness: claude, launch: 3)!
+        var relaunched = exited
+        let looking = exited.look(running: true, launch: 3, drawn: false, driven: nil)
+        return looking == .lookAgain
+            && exited.look(running: false, launch: 3, drawn: drawn, driven: nil) == .abandon
+            && relaunched.look(running: true, launch: 4, drawn: drawn, driven: lockedWorker)
+                == .abandon
+    }
+}
+
+check("an abandoned reset is for the launch it began in, and answers abandoned") {
+    let pump = try sessionMethod("pumpCommands")
+    let look = try sessionMethod("lookForRedraw")
+    return pump.contains("ResetGate(next.command, harness: harness, launch: launchGeneration)")
+        && look.contains("launch: launchGeneration")
+        && inOrder(look, ["case .abandon:", "finishCommand()", "reset.outcome?(.abandoned)"])
+}
+
+check("/compact waits as /clear does, and is the one named") {
+    let gate = ResetGate("/compact", harness: claude, launch: 3)!
+    return settle("/compact") == (100, .hold)
+        && settle("/compact", driven: lockedWorker) == (100, .release)
+        && gate.failureDetail(.hold)["command"] as? String == "/compact"
+        && HeldReset(command: gate.command, since: fixedTime).line(resetSentAt: fixedTime)?
+            .hasPrefix("/compact hasn't run:") == true
+        && HeldReset(command: gate.command, since: fixedTime).line(resetSentAt: fixedTime)?
+            .contains("run /compact in the terminal") == true
+}
+
+check("no other command ever waits") {
+    let others = ["/handoff", "/galaxy:resume", "/clear now", "run /compact", "hello", ""]
+    let pump = try sessionMethod("pumpCommands")
+    return others.allSatisfy { ResetGate($0, harness: claude, launch: 3) == nil }
+        && inOrder(pump, [
+            "if let gate = ResetGate(", "lookForRedraw(next, gate)\n            return",
+            "guard next.verifyAccepted, !isInTurn else {", "findTranscript",
+        ])
 }
 
 // MARK: - Reads from a snapshot

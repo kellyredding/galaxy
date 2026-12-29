@@ -259,11 +259,14 @@ func smokeSnapshot(inTurn: Bool) -> SessionsSnapshot {
 let snapshots = SessionsSnapshotStore()
 snapshots.publish(smokeSnapshot(inTurn: false))
 
+let busyHolds = Lines()
+
 func wire(_ listener: SocketListener) {
     AgentRequestRoutes.install(
         on: listener, snapshots: snapshots,
         claims: { $0.hasPrefix("file_set.") || DrivenReplyCoding.requests.contains($0) },
-        answer: { _ in filesReply })
+        answer: { _ in filesReply },
+        sendArrived: { busyHolds.add("held") })
 }
 
 // MARK: - The listener, with main blocked
@@ -561,6 +564,24 @@ check("a turn started with no event, not yet copied, is copied before the next e
     let before = inTurnRead()
     let heard = relayReading(leavingTurn: true)
     return before == false && heard.inTurn == true && heard.copies == 1
+}
+
+/// Busy holds taken by a request while main is blocked.
+func busyHoldsTaken(_ event: String) -> Int {
+    let before = busyHolds.all.count
+    let sent = DispatchGroup()
+    DispatchQueue.global().async(group: sent) {
+        _ = exchange(socketPath, envelope(event), replies: 1)
+    }
+    Thread.sleep(forTimeInterval: 0.5)
+    let taken = busyHolds.all.count - before
+    pumpMain(until: { sent.wait(timeout: .now()) == .success }, for: 5)
+    return taken
+}
+
+check("a driver's send or clear takes the busy hold before main answers, a stop none") {
+    busyHoldsTaken("session.send") == 1 && busyHoldsTaken("session.clear") == 1
+        && busyHoldsTaken("session.stop") == 0
 }
 
 listener.stop()

@@ -7,7 +7,7 @@ import Foundation
 /// connection and no read.
 enum AgentRequestRoutes {
     /// `claims` names the requests `answer` takes, on the main thread.
-    /// `sendArrived` runs on the listener's queue for each driver's send.
+    /// `sendArrived` runs on the listener's queue for each driver's send or clear.
     static func install(
         on listener: SocketListener,
         snapshots: SessionsSnapshotStore,
@@ -25,7 +25,7 @@ enum AgentRequestRoutes {
         }
         listener.onDeferredRequest = { envelope, trace, reply in
             guard claims(envelope.event) else { return false }
-            if envelope.event == "session.send" { sendArrived() }
+            if ["session.send", "session.clear"].contains(envelope.event) { sendArrived() }
             Task { @MainActor in
                 trace.markMainStart()
                 let data = await answer(envelope)

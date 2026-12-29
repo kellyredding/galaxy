@@ -144,17 +144,17 @@ A clear, whether Galaxy's auto-clear, the menu or the driver's `clear`:
 
 Every one reaches `galaxy session watch` subscribers.
 
-**A `/clear` that never ran.** Galaxy gives a typed `/clear` 30 seconds to
-record its reset, counted again from a turn's end if one is running, since the
-`/clear` is queued behind it. With none recorded, it records
-`session:reset-failed` (`{"command": "/clear", "reason": "no_reset_recorded",
-"inbox": "released" | "held"}`), for any session, driven or not. One locked
-ever since the `/clear` went out is `released`: the owed `/handoff` is dropped,
-Ctrl+U empties the input line, what's queued goes out into the uncleared
-conversation, and auto-clear tries again at the next turn end. Any other is
-`held`, since a person may have typed there: nothing is typed, and the queue and
-`/handoff` wait until `/clear` is run in the terminal. A `/compact` is never
-timed.
+**A reset that isn't typed.** Before typing `/clear` or `/compact`, Galaxy
+blanks the terminal and has Claude Code redraw it. If about 5 seconds of looking
+show nothing drawn, it types nothing and records `session:reset-failed`
+(`{"command": "/clear", "reason": "nothing_drawn", "inbox":
+"released" | "held"}`, or `/compact` as the command), for any session, driven or
+not. A locked driven session is `released`: the reset and its `/handoff` are
+dropped, what's queued goes out into the uncleared conversation, and auto-clear
+tries again at the next turn end. Any other is `held`: what's queued and
+`/handoff` wait until the command is run in the terminal, and another Clear from
+the menu replaces the held one. A held session that its driver locks again stays
+held until it is stopped and resumed.
 
 **The handoff re-reads only guideline files.** Its required reading lists
 guideline files the session opened itself, never those only its agents opened,

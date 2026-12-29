@@ -209,7 +209,7 @@ targets:
       - GalaxyApp/Models/OpeningWait.swift
       # Neither is only a driven session's, and each is too small for a target
       # of its own.
-      - GalaxyApp/Models/ClearWatch.swift
+      - GalaxyApp/Models/ResetGate.swift
       - GalaxyApp/Models/ExternalOpen.swift
       - LockSmoke
     dependencies:
