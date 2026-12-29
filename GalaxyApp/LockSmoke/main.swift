@@ -179,9 +179,18 @@ check("the inline settings install the always-allow permission hook") {
     let hooks = object?["hooks"] as? [String: Any]
     let groups = hooks?["PermissionRequest"] as? [[String: Any]]
     let entries = groups?.first?["hooks"] as? [[String: Any]]
-    return entries?.first?["type"] as? String == "command"
+    return groups?.first?["matcher"] == nil
+        && entries?.first?["type"] as? String == "command"
         && entries?.first?["command"] as? String
             == "~/.claude/galaxy/bin/galaxy-ledger allow-permission"
+        && entries?.first?["timeout"] as? Int == 5
+}
+
+check("the inline settings refuse a call that would wait on a permission prompt") {
+    let data = DrivenLaunch.settingsJSON.data(using: .utf8)!
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let permissions = object?["permissions"] as? [String: Any]
+    return permissions?["denyInsteadOfPrompting"] as? Bool == true
 }
 
 check("the inline settings mark the session as driven") {
@@ -219,6 +228,18 @@ check("the owner's keys and deny list reach the one --settings") {
     let object = try mergedObject(artifactOff)
     let deny = (object["permissions"] as? [String: Any])?["deny"] as? [String]
     return object["enableArtifact"] as? Bool == false && deny == ["Artifact"]
+}
+
+check("the owner's deny list stays beside the refusal setting") {
+    let permissions = try mergedObject(artifactOff)["permissions"] as? [String: Any]
+    return permissions?["deny"] as? [String] == ["Artifact"]
+        && permissions?["denyInsteadOfPrompting"] as? Bool == true
+}
+
+check("an owner cannot turn the refusal setting off") {
+    let object = try mergedObject(#"{"permissions":{"denyInsteadOfPrompting":false}}"#)
+    let permissions = object["permissions"] as? [String: Any]
+    return permissions?["denyInsteadOfPrompting"] as? Bool == true
 }
 
 check("the merge keeps Galaxy's skill overrides, env and permission hook") {

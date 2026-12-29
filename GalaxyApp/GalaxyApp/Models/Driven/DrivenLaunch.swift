@@ -5,9 +5,10 @@ import Foundation
 /// re-applied each time rather than set once.
 ///
 /// Together they keep an unattended session from ever stopping for input: the
-/// question and plan tools are removed outright, and the hook answers any
-/// permission request that a mode change could still produce. They also mark
-/// the session as driven and hide four Galaxy skills from it.
+/// question and plan tools are removed outright, the hook answers permission
+/// requests a mode change could produce, and Claude Code refuses a call that
+/// would still wait on a prompt. They also mark the session as driven and hide
+/// four Galaxy skills from it.
 enum DrivenLaunch {
     static let disallowedTools = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
 
@@ -79,6 +80,7 @@ enum DrivenLaunch {
     private static var galaxySettings: [String: Any] {
         [
             "env": drivenEnvironment,
+            "permissions": ["denyInsteadOfPrompting": true],
             "skillOverrides": Dictionary(uniqueKeysWithValues: hiddenSkills.map { ($0, "off") }),
             "hooks": [
                 "PermissionRequest": [

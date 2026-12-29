@@ -1377,10 +1377,12 @@ module GalaxyLedger
         Claude Code PermissionRequest hook for driven sessions.
         Galaxy passes it in the inline --settings it launches a
         driven session with; it is never installed into
-        ~/.claude/settings.json. It approves every request, so an
-        unattended session never stops at a permission prompt,
-        whatever its permission mode. Publishes nothing: the
-        user-level on-permission-request hook still reports.
+        ~/.claude/settings.json. It answers every request with
+        allow, whatever the permission mode. Claude Code doesn't
+        count that for a command it flags as a possible dangerous
+        delete; the launch settings have it refused instead of
+        prompted. Publishes nothing: the user-level
+        on-permission-request hook still reports.
 
       INPUT (stdin):
         The PermissionRequest hook payload. Its tool_input, when

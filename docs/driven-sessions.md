@@ -19,6 +19,10 @@ links. This page is what a driver needs to know beyond it.
   and `ExitPlanMode` disallowed and an inline `galaxy-ledger allow-permission`
   hook (`DrivenLaunch`). `Session.startProcess` applies all of it on every
   launch, so it survives `/clear`, handoff, resume and a restart of Galaxy.
+- **It never waits at a permission prompt.** A command Claude Code would still
+  ask about, such as a delete it can't rule out as dangerous, is refused and the
+  agent told, even while the session is released to a person
+  (`permissions.denyInsteadOfPrompting`, Claude Code 2.1.319 or later).
 - **It runs with `GALAXY_DRIVEN=1` in its environment,** and the
   `galaxy:artifact`, `galaxy:diff`, `galaxy:files` and `galaxy:timeline-marker`
   skills are turned off for it alone. The hooks skip artifact and snapshot work
