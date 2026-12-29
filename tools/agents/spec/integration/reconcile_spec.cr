@@ -6,6 +6,29 @@ private def agent_transcript(agent_id : String) : String
     "agent-#{agent_id}.jsonl").to_s
 end
 
+# Where an agent's transcript carries on after a /clear.
+private def moved_transcript(agent_id : String) : String
+  agent_transcript(agent_id).sub("11111111", "22222222")
+end
+
+private def write_moved(agent_id : String, lines : Array(String), written : Time)
+  path = moved_transcript(agent_id)
+  Dir.mkdir_p(File.dirname(path))
+  File.write(path, lines.join("\n") + "\n")
+  File.touch(path, written)
+end
+
+# Starts an agent whose row names `agent_transcript`, last written at `written`.
+private def start_written(agent_id : String, lsid : Int64, written : Time)
+  run_binary([
+    "start", "--ledger-session-id", lsid.to_s,
+    "--agent-id", agent_id, "--agent-type", "Explore",
+    "--parent-transcript-path", "#{File.dirname(File.dirname(agent_transcript(agent_id)))}.jsonl",
+  ])
+  write_transcript(agent_id, [clean_record])
+  File.touch(agent_transcript(agent_id), written)
+end
+
 # An agent whose turn ended with background work "ci" outstanding.
 private def put_waiting(agent_id : String, lsid : Int64)
   run_binary([
@@ -168,6 +191,7 @@ describe "CLI reconcile command", tags: "integration" do
     parsed["swept"].as_a.should be_empty
     parsed["waiting"].as_h.should be_empty
     parsed["waiting_on"].as_h.should be_empty
+    parsed["last_write"].as_h.should be_empty
 
     detail = run_binary([
       "show", "--ledger-session-id", "4",
@@ -226,6 +250,9 @@ describe "CLI reconcile command", tags: "integration" do
     result[:output].should contain(
       "GALAXY_AGENTS_SKIP_RECONCILE",
     )
+    result[:output].should contain(%("last_write" gives, for each session))
+    result[:output].should contain("in milliseconds since the epoch")
+    result[:output].should contain(%("last_write":{"2":1796856338000}))
   end
 
   it "appears in the top-level command list" do
@@ -594,6 +621,94 @@ describe "CLI reconcile command", tags: "integration" do
     end
   end
 
+  describe "the last write of each session's running agents" do
+    before_each do
+      FileUtils.rm_rf((SPEC_CLAUDE_CONFIG_DIR / "projects").to_s)
+    end
+
+    it "is the newest among them, in milliseconds since the epoch" do
+      with_live_process do |owner|
+        newest = Time.utc(2026, 8, 14, 21, 30, 0, nanosecond: 123_000_000)
+        {
+          {"lw1", 50_i64, newest},
+          {"lw2", 50_i64, newest - 10.minutes},
+          {"lw3", 51_i64, newest - 1.hour},
+        }.each do |(agent_id, lsid, written)|
+          run_binary([
+            "start", "--ledger-session-id", lsid.to_s,
+            "--agent-id", agent_id, "--agent-type", "Explore",
+          ])
+          write_transcript(agent_id, [clean_record])
+          File.touch(agent_transcript(agent_id), written)
+        end
+        build_ledger_db([{50_i64, owner}, {51_i64, owner}])
+        flush_wal
+
+        parsed = reconcile_live(grace: "30")
+        parsed["last_write"].as_h.transform_values(&.as_i64).should eq({
+          "50" => newest.to_unix_ms,
+          "51" => (newest - 1.hour).to_unix_ms,
+        })
+      end
+    end
+
+    it "leaves out a waiting agent, closed ones and a transcript it can't read" do
+      with_live_process do |owner|
+        working = Time.utc(2026, 8, 14, 21, 0, 0)
+        # Every agent left out wrote later than the one that counts.
+        later = working + 1.hour
+
+        put_waiting("waits", 52_i64)
+        File.touch(agent_transcript("waits"), later)
+        {
+          {"works", 52_i64, clean_record, working},
+          {"died", 52_i64, error_record, later},
+          {"stopped", 52_i64, clean_record, later},
+          {"locked", 53_i64, clean_record, later},
+          {"orphan", 54_i64, clean_record, later},
+        }.each do |(agent_id, lsid, record, written)|
+          run_binary([
+            "start", "--ledger-session-id", lsid.to_s,
+            "--agent-id", agent_id, "--agent-type", "Explore",
+          ])
+          seen_at(agent_id)
+          write_transcript(agent_id, [record])
+          File.touch(agent_transcript(agent_id), written)
+        end
+        run_binary([
+          "start", "--ledger-session-id", "53",
+          "--agent-id", "nowhere", "--agent-type", "Explore",
+        ])
+        write_parent_transcript([cancel_record("stopped")])
+        File.chmod(agent_transcript("locked"), 0o000)
+        build_ledger_db([{52_i64, owner}, {53_i64, owner}, {54_i64, dead_pid}])
+        flush_wal
+
+        expected = {"52" => working.to_unix_ms}
+        dry = JSON.parse(run_binary(
+          ["reconcile", "--dry-run"],
+          extra_env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
+        )[:output])
+        dry["last_write"].as_h.transform_values(&.as_i64).should eq(expected)
+
+        parsed = reconcile_live(grace: "30")
+        parsed["failed"].as_a.map(&.["agent_id"].as_s).should eq(["died"])
+        parsed["cancelled"].as_a.map(&.["agent_id"].as_s).should eq(["stopped"])
+        parsed["swept"].as_a.map(&.["agent_id"].as_s).should eq(["orphan"])
+        parsed["waiting"]["52"].as_i.should eq(1)
+        parsed["running"]["53"].as_i.should eq(2)
+        parsed["last_write"].as_h.transform_values(&.as_i64).should eq(expected)
+      end
+    end
+
+    it "is empty when nothing runs" do
+      build_ledger_db([] of Tuple(Int64, Int64?))
+      GalaxyAgents::Database.open { }
+
+      reconcile_live(grace: "30")["last_write"].as_h.should be_empty
+    end
+  end
+
   describe "an agent stopped and then resumed" do
     it "stays live, though its session still records the stop" do
       with_live_process do |owner|
@@ -698,7 +813,7 @@ describe "CLI reconcile command", tags: "integration" do
       show_agent("tp1", "42")["transcript_path"].as_s.should eq(path)
     end
 
-    it "is found once for a row without one, and kept" do
+    it "is found for a row without one, and kept until it goes quiet beside a newer copy" do
       with_live_process do |owner|
         run_binary([
           "start", "--ledger-session-id", "43",
@@ -720,10 +835,123 @@ describe "CLI reconcile command", tags: "integration" do
         newer = path.sub("11111111", "22222222")
         Dir.mkdir_p(File.dirname(newer))
         File.write(newer, clean_record + "\n")
-        File.touch(path, Time.utc - 1.hour)
 
         reconcile_live(grace: "0")
         show_agent("tp2", "43")["transcript_path"].as_s.should eq(path)
+
+        File.touch(path, Time.utc - 1.hour)
+        reconcile_live(grace: "0")
+        show_agent("tp2", "43")["transcript_path"].as_s.should eq(newer)
+        GalaxyAgents::Database.get_agent(43_i64, "tp2")
+          .not_nil!.updated_at.should eq("2026-08-14 21:00:00")
+      end
+    end
+
+    it "follows a moved transcript to its copy, and the copy's later writes" do
+      with_live_process do |owner|
+        written = Time.unix_ms(Time.utc.to_unix_ms) - 2.hours
+        start_written("mv1", 60_i64, written)
+        build_ledger_db([{60_i64, owner}])
+        flush_wal
+        reconcile_live(grace: "30")["last_write"]["60"].as_i64.should eq(written.to_unix_ms)
+
+        write_moved("mv1", [clean_record, clean_record], written + 1.hour)
+        parsed = reconcile_live(grace: "30")
+        parsed["last_write"]["60"].as_i64.should eq((written + 1.hour).to_unix_ms)
+        show_agent("mv1", "60")["transcript_path"].as_s.should eq(moved_transcript("mv1"))
+
+        File.touch(moved_transcript("mv1"), written + 90.minutes)
+        reconcile_live(grace: "30")["last_write"]["60"].as_i64
+          .should eq((written + 90.minutes).to_unix_ms)
+      end
+    end
+
+    it "follows a moved transcript under --dry-run, leaving the row alone" do
+      with_live_process do |owner|
+        written = Time.unix_ms(Time.utc.to_unix_ms) - 2.hours
+        start_written("mv2", 61_i64, written)
+        write_moved("mv2", [clean_record], written + 1.hour)
+        build_ledger_db([{61_i64, owner}])
+        flush_wal
+
+        dry = JSON.parse(run_binary(
+          ["reconcile", "--dry-run"],
+          extra_env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
+        )[:output])
+        dry["last_write"]["61"].as_i64.should eq((written + 1.hour).to_unix_ms)
+        show_agent("mv2", "61")["transcript_path"].as_s.should eq(agent_transcript("mv2"))
+      end
+    end
+
+    it "keeps one written within 5 minutes, even beside a newer copy" do
+      with_live_process do |owner|
+        written = Time.unix_ms(Time.utc.to_unix_ms) - 4.minutes
+        start_written("mv3", 62_i64, written)
+        write_moved("mv3", [clean_record], written + 3.minutes)
+        build_ledger_db([{62_i64, owner}])
+        flush_wal
+
+        reconcile_live(grace: "30")["last_write"]["62"].as_i64.should eq(written.to_unix_ms)
+        show_agent("mv3", "62")["transcript_path"].as_s.should eq(agent_transcript("mv3"))
+      end
+    end
+
+    it "keeps a quiet one when no copy is newer" do
+      with_live_process do |owner|
+        written = Time.unix_ms(Time.utc.to_unix_ms) - 1.hour
+        start_written("mv4", 63_i64, written)
+        write_moved("mv4", [clean_record], written - 1.hour)
+
+        # One the search can't come across, so all it finds is older.
+        apart = (SPEC_GALAXY_DIR / "mv5.jsonl").to_s
+        File.write(apart, clean_record + "\n")
+        File.touch(apart, written)
+        start_written("mv5", 64_i64, written - 1.hour)
+        GalaxyAgents::Database.save_transcript_path(64_i64, "mv5", apart)
+
+        build_ledger_db([{63_i64, owner}, {64_i64, owner}])
+        flush_wal
+
+        parsed = reconcile_live(grace: "30")
+        parsed["last_write"].as_h.transform_values(&.as_i64).should eq({
+          "63" => written.to_unix_ms,
+          "64" => written.to_unix_ms,
+        })
+        show_agent("mv4", "63")["transcript_path"].as_s.should eq(agent_transcript("mv4"))
+        show_agent("mv5", "64")["transcript_path"].as_s.should eq(apart)
+      end
+    end
+
+    it "doesn't look again for a waiting agent's" do
+      with_live_process do |owner|
+        put_waiting("mv6", 65_i64)
+        written = Time.utc - 1.hour
+        File.touch(agent_transcript("mv6"), written)
+        write_moved("mv6", [clean_record], written + 30.minutes)
+        build_ledger_db([{65_i64, owner}])
+        flush_wal
+
+        reconcile_live(grace: "30")["waiting"]["65"].as_i.should eq(1)
+        show_agent("mv6", "65")["transcript_path"].as_s.should eq(agent_transcript("mv6"))
+      end
+    end
+
+    it "closes a stop recorded by the session the transcript moved to" do
+      with_live_process do |owner|
+        written = Time.utc - 2.hours
+        start_written("mv7", 66_i64, written)
+        seen_at("mv7")
+        write_moved("mv7", [
+          clean_record, clean_record(timestamp: "2026-08-14T21:02:00.000Z"),
+        ], written + 1.hour)
+        session = File.dirname(File.dirname(moved_transcript("mv7")))
+        File.write("#{session}.jsonl", cancel_record("mv7") + "\n")
+        build_ledger_db([{66_i64, owner}])
+        flush_wal
+
+        parsed = reconcile_live(grace: "30")
+        parsed["cancelled"].as_a.map(&.["agent_id"].as_s).should eq(["mv7"])
+        show_agent("mv7", "66")["status"].as_s.should eq("canceled")
       end
     end
 

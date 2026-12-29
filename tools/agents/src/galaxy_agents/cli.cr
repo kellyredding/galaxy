@@ -592,6 +592,7 @@ module GalaxyAgents
             running:    {} of String => Int64,
             waiting:    {} of String => Int64,
             waiting_on: {} of String => Array(String),
+            last_write: {} of String => Int64,
           }.to_json,
         )
         return
@@ -607,6 +608,7 @@ module GalaxyAgents
       orphaned = [] of Database::RunningOwner
       finished = [] of Database::RunningOwner
       still_waiting = [] of {Database::RunningOwner, Array(BackgroundWork::Launch)}
+      last_writes = {} of Int64 => Int64
 
       rows = Database.running_with_owner_pids
       transcripts = live_transcripts(rows, save: !dry_run)
@@ -635,6 +637,9 @@ module GalaxyAgents
           else
             still_waiting << {row, pending}
           end
+        elsif written = last_write_ms(path)
+          session_id = row.ledger_session_id
+          last_writes[session_id] = Math.max(written, last_writes.fetch(session_id, written))
         end
       end
 
@@ -750,34 +755,60 @@ module GalaxyAgents
                 end
               end
             end
+            json.field "last_write" do
+              json.object do
+                last_writes.each do |session_id, written|
+                  json.field session_id.to_s, written
+                end
+              end
+            end
           end
         end,
       )
     end
 
-    # Each live agent's transcript: the one its row names, or for a row that
-    # names none, or one that isn't there, the one found on disk and kept.
+    private def self.last_write_ms(path : String?) : Int64?
+      return unless path && File::Info.readable?(path)
+      File.info(path).modification_time.to_unix_ms
+    rescue File::Error
+      nil
+    end
+
+    # After a /clear a running agent goes on in a new file under the new session
+    # and leaves the old one behind, so one this long unwritten is looked past.
+    MOVED_AFTER = 5.minutes
+
+    # Each live agent's transcript: the one its row names, or the one found on
+    # disk and kept, where that one isn't there or a newer one has replaced it.
     private def self.live_transcripts(
       rows : Array(Database::RunningOwner), save : Bool,
     ) : Hash(String, String)
       paths = {} of String => String
-      unplaced = [] of Database::RunningOwner
+      sought = [] of Database::RunningOwner
       rows.each do |row|
         path = row.transcript_path
         if path && File.exists?(path)
           paths[row.agent_id] = path
+          sought << row if !row.waiting? && BackgroundWork.quiet?(path, MOVED_AFTER)
         else
-          unplaced << row
+          sought << row
         end
       end
 
-      found = AgentOutcome.find_transcripts(unplaced.map(&.agent_id))
-      unplaced.each do |row|
+      found = AgentOutcome.find_transcripts(sought.map(&.agent_id))
+      sought.each do |row|
         next unless path = found[row.agent_id]?
+        next if (named = row.transcript_path) && File.exists?(named) && !newer?(path, named)
         paths[row.agent_id] = path
         Database.save_transcript_path(row.ledger_session_id, row.agent_id, path) if save
       end
       paths
+    end
+
+    private def self.newer?(path : String, than : String) : Bool
+      File.info(path).modification_time > File.info(than).modification_time
+    rescue File::Error
+      false
     end
 
     # Whether the row hasn't moved since the sweep read it: an agent can be
@@ -1979,6 +2010,11 @@ module GalaxyAgents
         description it was launched with, when, and how long ago in
         seconds.
 
+        "last_write" gives, for each session with a running agent that
+        isn't waiting, when the newest of those agents' transcripts was
+        last written, in milliseconds since the epoch. A transcript that
+        is missing or can't be read is left out.
+
         Set GALAXY_AGENTS_SKIP_RECONCILE=1 to disable sweeping;
         the output then reports "skipped": true.
 
@@ -1992,7 +2028,8 @@ module GalaxyAgents
            "waiting_on":{"2":[{"agent_id":"…","task_id":"…",
                                "description":"Wait until make check exits",
                                "launched_at":"2026-12-09T22:45:38Z",
-                               "age_s":840}]}}
+                               "age_s":840}]},
+           "last_write":{"2":1796856338000}}
       HELP
     end
 
