@@ -122,6 +122,11 @@ make full-check            # all of them, by ReleaseKit: check and app-check sid
 make -C tools/ledger dev   # one tool's development binary
 ```
 
+Never open a second Galaxy without a bundle id and a home folder of its own
+(`CFFIXED_USER_HOME`, since `HOME` alone doesn't move the app's folders): when
+it quits, it deletes the running one's sockets, and that one then hears nothing
+from its sessions until it's restarted.
+
 Run `make check` before committing. `make audit` on its own is quick: this
 repository is public, and it refuses employer- and deployment-specific details.
 It also looks for the words on a private list, and refuses where there is none:

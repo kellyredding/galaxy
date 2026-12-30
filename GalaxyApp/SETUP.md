@@ -60,12 +60,13 @@ To pull a newer Galactic version into GalaxyApp:
    [kellyredding/Galactic](https://github.com/kellyredding/Galactic/releases).
 2. Update `project.yml`'s Galactic pin (`exactVersion: <new-tag>`).
 3. `xcodegen generate && make build`.
-4. Smoke-test running Galaxy.app.
+4. Try it installed: `galaxy update --local`, then restart Galaxy, rather
+   than opening a second one ([why](../SETUP.md#build-and-check-without-installing)).
 
 If the Galactic bump rolls in a new SwiftTerm fork pin under the hood
-(typically the case for a Galactic patch release), exercise the
-auto-follow + rendering surface during smoke test — that's where
-fork-side regressions surface.
+(typically the case for a Galactic patch release), exercise auto-follow
+and rendering in the restarted Galaxy — that's where fork-side regressions
+surface, and no smoke check draws a terminal.
 
 ## Project Structure
 
