@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 #
 # test-package: runs bin/package, Galaxy's hooks over ReleaseKit's vendored
-# package-core.sh, in a scratch repository whose tool builds, app build and
-# smoke checks are stand-ins, with stand-ins for Xcode's, Crystal's and GitHub's
-# commands first on PATH; codesign is the real one, signing ad hoc. ReleaseKit's
-# own specs cover packaging itself; this holds Galaxy's hooks and the settings
-# they pass: that the sweep runs beside the build, the project is generated
-# once, every build runs side by side and is reported with its time, the smoke
-# checks run as the kit's step after the build but in an install test, each
-# tool's version comes from its shard, and failed builds stop the run before
-# anything is staged or signed.
+# package-core.sh, in a scratch repository holding Galaxy's own Makefiles, with
+# stand-ins for the compilers and the other commands they run, and for GitHub's,
+# first on PATH; codesign is the real one, signing ad hoc. ReleaseKit's own
+# specs cover packaging itself; this holds Galaxy's hooks and settings, and the
+# targets they name: that every build is a job of the kit's own run, all side by
+# side with the sweep beside them, and is built anew over whatever an earlier
+# build left or a file is named; that the project is generated once; that the
+# smoke checks run alone, after every build, but in an install test; that each
+# tool's version comes from its shard; and that a failed build stops the others
+# as they run, before anything is staged or signed.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
 # this machine's keychain search list changed while it ran. Everything lives in
@@ -25,6 +26,10 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-package.XXXXXX")"
 trap 'rm -rf "${tmp:?}"; rk_sandbox_guard' EXIT
 rk_sandbox_home "$tmp/sandbox-home"
 unset MAKEFLAGS MFLAGS MAKELEVEL GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM
+# bin/package refuses to run with one of these set, as a make check may have.
+read -r -a gate_variables <<<"$(sed -n 's/^RK_GATE_VARIABLES = //p' "$root/Makefile")"
+[ "${#gate_variables[@]}" -gt 0 ] || { echo "test-package: no RK_GATE_VARIABLES = ... in Makefile" >&2; exit 1; }
+unset "${gate_variables[@]}"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=package-test GIT_AUTHOR_EMAIL=package-test@example.com \
@@ -33,58 +38,55 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 # The tools bin/package builds, read from Galaxy's names so the two can't drift apart.
 read -r -a tools <<<"$(sed -n 's/^GX_TOOLS=(\(.*\))$/\1/p' "$root/bin/lib/app.sh")"
 [ "${#tools[@]}" -gt 0 ] || { echo "test-package: no GX_TOOLS=(...) in bin/lib/app.sh" >&2; exit 1; }
-# Every tool and the app; the smoke checks run after them, on their own.
-builds=$((${#tools[@]} + 1))
+# Every tool's target and the app's; the smoke checks run after them, on their own.
+jobs=()
+for t in "${tools[@]}"; do jobs+=("$t-build"); done
+jobs+=(app-release)
+builds=${#jobs[@]}
 
 # --- The scratch repository ------------------------------------------------
 
 r="$tmp/r"
-mkdir -p "$r/bin/lib" "$r/GalaxyApp" "$r/vendor"
+mkdir -p "$r/bin/lib" "$r/GalaxyApp/scripts" "$r/vendor"
 cp "$root/bin/package" "$r/bin/"
 cp "$root/bin/lib/app.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
 cp -R "$root/vendor/ReleaseKit" "$r/vendor/ReleaseKit"
 cp -R "$root/certificates" "$r/"
-cp "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$r/"
+cp "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$root/Makefile" "$root/.gitignore" "$r/"
+cp "$root/GalaxyApp/Makefile" "$r/GalaxyApp/"
 echo 1.2.3 >"$r/VERSION"
 for t in "${tools[@]}"; do
   mkdir -p "$r/tools/$t"
-  printf '.PHONY: build\nbuild:\n\t@"$(TP_STUB)" build-%s\n' "$t" >"$r/tools/$t/Makefile"
+  cp "$root/tools/$t/Makefile" "$root/tools/$t/shard.yml" "$root/tools/$t/.gitignore" "$r/tools/$t/"
 done
-# Shaped as the real ones are: the package's gate at the root, and both builds
-# depending on generate.
-cat >"$r/Makefile" <<'EOF'
-.PHONY: app-sweep
-app-sweep:
-	@$(MAKE) -C GalaxyApp sweep
-EOF
-cat >"$r/GalaxyApp/Makefile" <<'EOF'
-.PHONY: generate sweep smoke-release release
-generate:
-	@"$(TP_STUB)" generate
-sweep:
-	@"$(TP_STUB)" sweep
-smoke-release: generate
-	@"$(TP_STUB)" smoke-release
-release: generate
-	@"$(TP_STUB)" build-app
-EOF
+cp "$root/tools/build.mk" "$r/tools/"
+printf '#!/bin/sh\necho "canary: the stand-in'\''s report"\n' >"$r/GalaxyApp/scripts/canary.sh"
+printf '#!/bin/sh\n' >"$r/GalaxyApp/scripts/run-smokes.sh"
+chmod +x "$r/GalaxyApp/scripts/canary.sh" "$r/GalaxyApp/scripts/run-smokes.sh"
 git init --quiet -b development "$r"
 git -C "$r" add -A
 git -C "$r" commit --quiet -m "test(package): start"
 
-# One stand-in build step, run from its own folder as make runs it: records
-# itself in $TP_DIR/calls, fails when named in TP_FAIL, and leaves behind what
-# the real step would, its binaries copies of /usr/bin/true so codesign signs
-# them, then records "ended NAME".
-# With TP_BARRIER=N it waits (up to 20 s) until N steps have started, noting in
-# $TP_DIR/alone any that gave up, so steps run one after another show there.
-cat >"$tmp/stub" <<'EOF'
+# What the stand-in compilers "build", one program for each TP_MARK, which it
+# holds, so a shipped one says which run built it.
+mkdir -p "$tmp/programs"
+for mark in one two; do
+  printf '__attribute__((used)) static const char mark[] = "built by run %s";\nint main(void) { return 0; }\n' \
+    "$mark" >"$tmp/programs/$mark.c"
+  xcrun clang -arch arm64 -arch x86_64 -mmacosx-version-min=15.0 -o "$tmp/programs/$mark" "$tmp/programs/$mark.c"
+done
+
+# One build's compile, named as its make target: records itself in
+# $TP_DIR/calls, and "ended NAME" at its end.
+# With TP_BARRIER=N it waits (up to 20 s) until N builds have started, noting in
+# $TP_DIR/alone any that gave up, so builds run one after another show there.
+# With TP_FAIL=NAME, NAME then fails and every other build runs on for 15 s.
+cat >"$tmp/step" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 name="$1"
 echo "$name" >>"$TP_DIR/calls"
-case " ${TP_FAIL:-} " in *" $name "*) echo "$name: the stand-in fails on purpose"; exit 1 ;; esac
-if [ "$name" != generate ] && [ "$name" != sweep ] && [ -n "${TP_BARRIER:-}" ]; then
+if [ -n "${TP_BARRIER:-}" ]; then
   mkdir -p "$TP_DIR/started"
   touch "$TP_DIR/started/$name"
   i=0
@@ -94,14 +96,60 @@ if [ "$name" != generate ] && [ "$name" != sweep ] && [ -n "${TP_BARRIER:-}" ]; 
     sleep 0.2
   done
 fi
-case "$name" in
-  generate | sweep) ;;
-  smoke-release) echo "canary: the stand-in's report" ;;
-  build-app)
-    app=build/Build/Products/Release/Galaxy.app/Contents
-    mkdir -p "$app/MacOS"
-    cp /usr/bin/true "$app/MacOS/Galaxy"
-    cat >"$app/Info.plist" <<'PLIST'
+if [ "${TP_FAIL:-}" = "$name" ]; then echo "$name: the stand-in fails on purpose"; exit 1; fi
+if [ -n "${TP_FAIL:-}" ]; then
+  for _ in {1..75}; do sleep 0.2; done
+fi
+echo "ended $name" >>"$TP_DIR/calls"
+EOF
+chmod +x "$tmp/step"
+
+# The commands bin/package and the Makefiles run. One asked for anything it has
+# no answer for fails.
+mkdir -p "$tmp/bin"
+tp_command() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
+tp_command uname '[ "$1" = -m ] && echo arm64 || exec /usr/bin/uname "$@"'
+tp_command sw_vers 'echo 26.0'
+for tp_cmd in xcodegen ast-grep node; do
+  tp_command "$tp_cmd" "echo \"$tp_cmd \$*\" >>\"\$TP_DIR/calls\""
+done
+tp_command gh '[ "$1 $2" = "auth status" ] && exit 0; echo "gh $*" >>"$TP_DIR/calls"; exit 1'
+tp_command shards '
+echo "shards $*" >>"$TP_DIR/calls"
+case "$1" in install) mkdir -p lib ;; version) echo 1.0.0 ;; *) exit 1 ;; esac'
+# The Intel compile only prints the command that links it, as crystal does.
+# With TP_EMPTY=NAME, NAME's compiles pass and write nothing.
+tp_command crystal '
+set -euo pipefail
+[ "$1 $2" = "build --release" ] || { echo "stand-in crystal: no answer for: crystal $*" >&2; exit 1; }
+words=" $* " out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = -o ]; then out="$2"; shift; fi
+  shift
+done
+[ "${TP_EMPTY:-}" != "$(basename "$PWD")-build" ] || exit 0
+case "$words" in
+  *" --cross-compile "*) echo "/usr/bin/lipo $TP_PROGRAMS/$TP_MARK -thin x86_64 -output $out" ;;
+  *) "$TP_STEP" "$(basename "$PWD")-build"; /usr/bin/lipo "$TP_PROGRAMS/$TP_MARK" -thin arm64 -output "$out" ;;
+esac'
+cat >"$tmp/bin/xcodebuild" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = -showComponent ]; then echo "Status: installed"; exit 0; fi
+words=" $* " data=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = -derivedDataPath ]; then data="$2"; shift; fi
+  shift
+done
+case "$words" in
+  *" -scheme Smoke -configuration Release "*) "$TP_STEP" smoke-release; exit 0 ;;
+  *" -scheme GalaxyApp -configuration Release "*) "$TP_STEP" app-release ;;
+  *) echo "stand-in xcodebuild: no answer for:$words" >&2; exit 1 ;;
+esac
+app="$data/Build/Products/Release/Galaxy.app/Contents"
+mkdir -p "$app/MacOS"
+cp "$TP_PROGRAMS/$TP_MARK" "$app/MacOS/Galaxy"
+cat >"$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -111,40 +159,14 @@ case "$name" in
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 </dict></plist>
 PLIST
-    ;;
-  build-*)
-    tool="${name#build-}"
-    bin="galaxy-$tool"; [ "$tool" = galaxy ] && bin=galaxy
-    mkdir -p build
-    cp /usr/bin/true "build/$bin"
-    ;;
-esac
-echo "ended $name" >>"$TP_DIR/calls"
 EOF
-chmod +x "$tmp/stub"
-
-# Commands bin/package runs itself. Those only staging, the architecture and
-# library checks or signing run record their call; the build tools fail if
-# anything calls them, since only the stand-in builds should run.
-mkdir -p "$tmp/bin"
-tp_command() { printf '#!/bin/sh\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
-tp_command uname '[ "$1" = -m ] && echo arm64 || exec /usr/bin/uname "$@"'
-tp_command sw_vers 'echo 26.0'
-tp_command xcodebuild '[ "$1" = -showComponent ] && { echo "Status: installed"; exit 0; }; echo "xcodebuild $*" >>"$TP_DIR/calls"; exit 1'
-for tp_cmd in xcodegen ast-grep crystal node; do
-  tp_command "$tp_cmd" "echo \"$tp_cmd \$*\" >>\"\$TP_DIR/calls\"; exit 1"
-done
-tp_command gh '[ "$1 $2" = "auth status" ] && exit 0; echo "gh $*" >>"$TP_DIR/calls"; exit 1'
-tp_command shards 'echo "shards $*" >>"$TP_DIR/calls"; echo 1.0.0'
-# The real otool and lipo for the helper's slices, which the stand-in swift
-# below compiles for real; stand-in answers for everything else.
+chmod +x "$tmp/bin/xcodebuild"
+# The real otool and lipo for the slices, a stand-in answer for the libraries.
 tp_command otool '
 echo "otool $*" >>"$TP_DIR/calls"
 [ "$1" = -l ] && exec /usr/bin/otool "$@"
 printf "%s:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n" "$4"'
-tp_command lipo '
-echo "lipo $*" >>"$TP_DIR/calls"
-case "$1" in -archs|-create) exec /usr/bin/lipo "$@" ;; esac'
+tp_command lipo 'echo "lipo $*" >>"$TP_DIR/calls"; exec /usr/bin/lipo "$@"'
 tp_command vtool 'echo "    minos 15.0"'
 # swift, for ReleaseKit's releasekit-update: logs each build and compiles a
 # stand-in helper, a C program, for the triple it is given, where Swift's build
@@ -197,18 +219,25 @@ tp_check() {
 }
 
 # Runs bin/package --local with the stand-ins and the given variables
-# (TP_FAIL=..., TP_BARRIER=...), from a clean slate, signing ad hoc; its output
-# goes to $tmp/out and its exit status to $status. The kit's clean-env hands the
-# stand-in swift only the variables RK_CLEAN_KEEP names.
+# (TP_FAIL=..., TP_BARRIER=...), signing ad hoc, from a clean slate, or, with
+# "over" first, over what the last run built; its output goes to $tmp/out, its
+# exit status to $status and what it wrote to $tmp/shipped. The kit's clean-env
+# hands a stand-in only the variables RK_CLEAN_KEEP names.
+# Usage: tp_package [over] MARK [NAME=VALUE]...
 status=0
 tp_package() {
-  rm -rf "${tmp:?}/d" "${tmp:?}/dist" "${tmp:?}/t"
-  git -C "$r" clean --quiet -fdx
-  mkdir -p "$tmp/d" "$tmp/t"
+  if [ "$1" = over ]; then shift; else git -C "$r" clean --quiet -fdx; fi
+  local mark="$1"
+  shift
+  rm -rf "${tmp:?}/d" "${tmp:?}/dist" "${tmp:?}/t" "${tmp:?}/shipped"
+  mkdir -p "$tmp/d" "$tmp/t" "$tmp/shipped"
   : >"$tmp/d/calls"
   status=0
-  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STUB="$tmp/stub" TP_HELPERS="$tmp/helpers" \
-    RK_CLEAN_KEEP="TP_DIR TP_HELPERS" "$r/bin/package" --local --sign adhoc --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
+  env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TP_DIR="$tmp/d" TP_STEP="$tmp/step" TP_MARK="$mark" \
+    TP_PROGRAMS="$tmp/programs" TP_HELPERS="$tmp/helpers" \
+    RK_CLEAN_KEEP="TP_DIR TP_STEP TP_MARK TP_PROGRAMS TP_HELPERS TP_FAIL TP_BARRIER" \
+    "$r/bin/package" --local --sign adhoc --out "$tmp/dist" >"$tmp/out" 2>&1 || status=$?
+  [ ! -e "$tmp/dist/galaxy-darwin.tar.gz" ] || tar -xzf "$tmp/dist/galaxy-darwin.tar.gz" -C "$tmp/shipped"
 }
 
 # The last output names what it wanted, or is shown.
@@ -221,7 +250,7 @@ tp_says() {
 tp_called() { grep -q -- "^$1" "$tmp/d/calls"; }
 tp_not_called() { ! tp_called "$1"; }
 tp_no_archive() { [ ! -e "$tmp/dist/galaxy-darwin.tar.gz" ]; }
-tp_reported() { grep -qE -- "^    $1 $2 in [0-9]+ s" "$tmp/out"; }
+tp_reported() { grep -qE -- "^    $1 $2 (in|after) [0-9]+ s" "$tmp/out"; }
 # Usage: tp_line first|last PATTERN: the number of the first or last call
 # matching PATTERN, 0 when none does.
 tp_line() {
@@ -230,50 +259,104 @@ tp_line() {
   [ -n "$lines" ] || { echo 0; return; }
   if [ "$1" = first ]; then echo "$lines" | sed -n 1p; else echo "$lines" | sed -n '$p'; fi
 }
-tp_all_passed() {
-  local t
-  for t in "${tools[@]}"; do tp_reported "build-$t" passed || return 1; done
-  tp_reported smoke-release passed && tp_reported build-app passed
-}
 
+# Every build one job of the kit's own run, with the sweep, rk_build and the
+# helper, and no other run but the smoke checks'.
+tp_one_run() {
+  local job
+  for job in "${jobs[@]}"; do tp_reported "$job" passed || return 1; done
+  tp_reported smoke-release passed && tp_says "$((builds + 3)) jobs passed side by side in " &&
+    [ "$(grep -cE 'jobs? passed side by side in ' "$tmp/out")" = 2 ]
+}
+# The smoke checks start once every compile, the joining of each one's slices,
+# the helper and the sweep have ended.
+tp_smokes_last() {
+  local smokes ended
+  smokes="$(tp_line first '^smoke-release$')"
+  ended="$(tp_line last '^(ended (.*-build|app-release|swift build)|lipo -create|ast-grep) ?')"
+  [ "$smokes" -gt 0 ] && [ "$ended" -gt 0 ] && [ "$smokes" -gt "$ended" ]
+}
+# Every tool's binary and the app the archive holds were built by run MARK, and
+# no slice of one by another run.
+tp_ships() {
+  local file marks count=0 old=""
+  for file in "$tmp/shipped/galaxy/bin/"* "$tmp/shipped/galaxy/Galaxy.app/Contents/MacOS/Galaxy"; do
+    [ "${file##*/}" != releasekit-update ] || continue
+    count=$((count + 1))
+    marks="$(LC_ALL=C grep -aoE 'built by run [a-z]+' "$file" | sort -u)"
+    [ "$marks" = "built by run $1" ] || old="$old ${file##*/}"
+  done
+  [ -z "$old" ] || echo "        not built by this run:$old" >&2
+  [ -z "$old" ] && [ "$count" = "$builds" ]
+}
+# Every build but the one given had started, and was stopped before its end.
+tp_others_stopped() {
+  local job
+  for job in "${jobs[@]}"; do
+    [ "$job" != "$1" ] || continue
+    if ! tp_called "$job\$" || tp_called "ended $job\$" || ! tp_reported "$job" stopped; then
+      echo "        not stopped as it ran: $job" >&2
+      return 1
+    fi
+  done
+}
 # Nothing staged (shards reads each tool's version), checked (otool, but for
 # the -l that reads the helper's slices beside the build) or signed.
 tp_stopped_before_staging() {
-  tp_not_called shards && ! grep -E '^otool ' "$tmp/d/calls" | grep -qv '^otool -l ' \
+  tp_not_called "shards version" && ! grep -E '^otool ' "$tmp/d/calls" | grep -qv '^otool -l ' \
     && tp_not_called codesign && tp_no_archive
 }
 
 echo "package"
 
-tp_package TP_BARRIER="$builds"
-tp_check "packages when every build passes" test "$status" = 0
-tp_check "packages when every build passes: writes the archive" test -s "$tmp/dist/galaxy-darwin.tar.gz"
-tp_check "sweeps the app beside the build" \
-  eval 'tp_called sweep && tp_says "==> Checking beside the build: make app-sweep"'
-tp_check "generates the project once" test "$(grep -c '^generate$' "$tmp/d/calls")" = 1
-tp_check "generates the project before any build" \
-  test "$(grep -n '^generate$' "$tmp/d/calls" | cut -d: -f1)" -lt "$(tp_line first '^(build-|smoke-release)')"
-tp_check "runs the smoke checks built as the app ships" tp_called smoke-release
+tp_package one TP_BARRIER="$builds"
+tp_check "packages when every build passes" eval 'test "$status" = 0 && tp_says "==> Wrote "'
+tp_check "packages when every build passes: ships what it built" tp_ships one
+tp_check "sweeps the app beside the build, once" \
+  eval 'test "$(grep -c "^ast-grep scan" "$tmp/d/calls")" = 1 && tp_says "==> Checking beside the build: make app-sweep"'
+tp_check "generates the project once, before the app builds" \
+  eval 'test "$(grep -c "^xcodegen generate$" "$tmp/d/calls")" = 1 &&
+    test "$(tp_line first "^xcodegen generate$")" -lt "$(tp_line first "^app-release$")"'
 tp_check "runs all $builds builds side by side" test ! -e "$tmp/d/alone"
-tp_check "reports every build passed, with its time" tp_all_passed
-tp_check "calls no build tool itself" \
-  test -z "$(grep -E '^(xcodebuild|xcodegen|ast-grep|crystal|node|op) ' "$tmp/d/calls" || true)"
+tp_check "runs every build as a job of the kit's own run" tp_one_run
+tp_check "runs the smoke checks built as the app ships, alone, after every build" tp_smokes_last
+tp_check "shows the canary's report" tp_says "  canary: the stand-in's report"
 tp_check "says what it packages and how it signs" tp_says "==> Packaging Galaxy 1.2.3 ("
 tp_check "says what it signs" tp_says "==> Signing Galaxy.app and the tools (adhoc)"
 tp_check "records each other tool's version from its shard" \
-  eval 'tar -xzOf "$tmp/dist/galaxy-darwin.tar.gz" galaxy/manifest.json | grep -qF "\"galaxy-files\": \"1.0.0\""'
+  grep -qF '"galaxy-files": "1.0.0"' "$tmp/shipped/galaxy/manifest.json"
 
 # make install-test's own run, as bin/install-test starts it, naming itself,
 # the package's parent, in RK_INSTALL_TEST_RUN: the smoke checks stand aside.
-tp_package RK_INSTALL_TEST_RUN="$$"
+tp_package over two RK_INSTALL_TEST_RUN="$$"
 tp_check "packages in an install test" test "$status" = 0
 tp_check "leaves the smoke checks to a real package in an install test" \
   eval 'tp_not_called smoke-release && tp_says "==> Not running the smoke checks (Release)"'
+tp_check "builds everything it ships anew over an earlier build's files" tp_ships two
 
-# rk_build runs Galaxy's builds side by side; a failed one ends the package.
-tp_package TP_FAIL="build-diff build-app"
-tp_check "stops when builds fail" test "$status" != 0
-tp_check "stops when builds fail: before staging or signing" tp_stopped_before_staging
+# Each tool's own target is named as the build folder the last run left in it.
+for name in "${jobs[@]}" GalaxyApp/release GalaxyApp/generate; do : >"$r/$name"; done
+tp_package over one
+tp_check "builds everything it ships anew beside files and folders named as its targets" \
+  eval 'test "$status" = 0 && test -d "$r/tools/${tools[0]}/build" && tp_called "xcodegen generate" && tp_ships one'
+
+# The builds would write elsewhere, and the last run's would ship.
+tp_package over two BUILDDIR=elsewhere
+tp_check "refuses a build folder set in the environment, building nothing" \
+  eval 'test "$status" != 0 && tp_says "BUILDDIR is set in the environment" && test ! -s "$tmp/d/calls" && tp_no_archive'
+
+# As crystal does with --no-codegen; the last run's slices would ship.
+tp_package over two TP_EMPTY=files-build
+tp_check "stops when a compile writes nothing over an earlier build's files" \
+  eval 'test "$status" != 0 && tp_says "bin/package: files-build failed; nothing was packaged or signed." &&
+    tp_not_called smoke-release && tp_stopped_before_staging'
+
+tp_package two TP_FAIL=diff-build TP_BARRIER="$builds"
+tp_check "stops when a build fails, naming it" \
+  eval 'test "$status" != 0 && tp_says "bin/package: diff-build failed; nothing was packaged or signed."'
+tp_check "stops when a build fails: the others stopped as they ran" tp_others_stopped diff-build
+tp_check "stops when a build fails: before the smoke checks, staging or signing" \
+  eval 'tp_not_called smoke-release && tp_stopped_before_staging'
 
 echo "package: $passed passed, $failed failed"
 [ "$failed" = 0 ]

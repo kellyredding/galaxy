@@ -48,8 +48,8 @@ validate-js:
 	node scripts/validate-js.mjs
 
 # SwiftTerm, through Galactic, compiles a Metal shader, so a build first asks
-# for the Xcode components bin/package names (RK_XCODE_COMPONENTS), through
-# ReleaseKit's releasekit-xcode-components, which asks once per Xcode.
+# for RK_XCODE_COMPONENTS (bin/package) through ReleaseKit: once per Xcode, but
+# every time under the root Makefile's RK_SANDBOX, so twice in a package.
 # RK_CLEAN_ENV, in front of every xcodebuild here, is the kit's too: a build
 # saves the environment it is given in its build folder, credentials included.
 include ../vendor/ReleaseKit/releasekit.mk

@@ -43,9 +43,15 @@ export MACOSX_DEPLOYMENT_TARGET ?= 15.0
 # The two compiles run side by side, each with a cache of its own in the tool's
 # build folder: not under CRYSTAL_CACHE_DIR, which every tool may share and
 # where a compile deletes all but the ten newest folders.
+#
+# The last build's files go first: crystal can pass and write nothing
+# (--no-codegen), and lipo would then join that build's two slices.
 UNIVERSAL_CACHE_DIR = $(CURDIR)/build/crystal-cache-release
 define universal_build
 	@mkdir -p $(BUILDDIR)
+	@dir="$(BUILDDIR)"; name="$(1)"; \
+	rm -f "$${dir:?}/$${name:?}" "$${dir:?}/$${name:?}-arm64" \
+	  "$${dir:?}/$${name:?}-x86_64" "$${dir:?}/$${name:?}-link-x86_64.sh"
 	CRYSTAL_CACHE_DIR=$(UNIVERSAL_CACHE_DIR)-arm64 \
 	  crystal build --release --no-debug -o $(BUILDDIR)/$(1)-arm64 $(2) & arm64=$$!; \
 	status=0; \

@@ -267,9 +267,10 @@ wiring-check:
 	env -u RK_APPROVAL_SOURCE_PATH RK_KEY_SOURCE_PATH=/nonexistent/key-source.sh \
 	    vendor/ReleaseKit/scripts/wiring-check --sandbox --key-source missing
 
-# Set outside, each has a gate check less than it says: the audit's denylist and
-# its waiver, one slice of a tool's specs, a tool's build folder.
-RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR
+# Set outside, each narrows a gate, moves a build from where bin/package looks
+# (BUILDDIR) or can have a compile write nothing (CRYSTAL_OPTS). Never
+# MACOSX_DEPLOYMENT_TARGET: bin/package exports it, so it would refuse itself.
+RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR CRYSTAL_OPTS
 
 # The tests of the repository's own scripts, in make check, which scripts/land
 # runs whenever a landing touches anything outside one tool or the app.

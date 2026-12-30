@@ -127,7 +127,8 @@ command line tools.
 a clean commit, each records its pass, and a release of that commit doesn't
 run it again (ReleaseKit's README, "A gate's record"). `make app-check`'s
 record covers `make app-sweep`, the gate `bin/package` runs beside the build.
-The variables that narrow a gate are `RK_GATE_VARIABLES`, in the Makefile.
+The variables that narrow a gate or change a build are `RK_GATE_VARIABLES`, in
+the Makefile: `bin/package` and `bin/release` refuse to run with one set.
 
 Xcode and SwiftPM save the environment they are started with in their build
 folders, credentials included. So every `xcodebuild` in `GalaxyApp/Makefile`
@@ -208,14 +209,16 @@ agent may run it and show him what it prints.
 a ReleaseKit commit (named in `vendor/ReleaseKit/VERSION`) in
 `vendor/ReleaseKit` and never edited there: `releasekit.conf` holds
 Galaxy's choices, `install.app.sh` the names the installer shares with them,
-`bin/lib/app.sh` the rest, and each script its hooks: `bin/package`'s
+`bin/lib/app.sh` the rest, and each script its hooks. `bin/package` builds
+each tool and the app through its target in the root `Makefile`
+(`RK_PACKAGE_JOBS`), side by side, the first failure stopping the rest, and its
 `rk_after_build` runs the optimized smoke checks once every build has ended.
 `bin/release` refuses without the notes file. It runs its gates,
 `RK_RELEASE_GATES` (`make check` and `make app-check`, side by side), but for
 any whose record says it passed on this very commit. Then it packages,
 verifies the archive, installs that signed archive in a throwaway home with
-`make install-test`, and tags and publishes, with the notes under the install
-instructions as the release description (ReleaseKit's README, "Releasing").
+`make install-test`, and tags and publishes, with the notes under how to
+install and update as the release description (ReleaseKit's README, "Releasing").
 Users get it with `galaxy update`. It commits nothing, only a tag, so `main`
 and `development` stay on the same commit; switch back to `development`
 afterwards.

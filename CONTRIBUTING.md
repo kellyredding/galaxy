@@ -107,7 +107,8 @@ paths it was built from. Keep binaries out of the tree.
 
 2. Copy scaffolding from an existing tool (e.g., statusline)
 
-3. Update the root Makefile to include the new tool
+3. Update the root Makefile to include the new tool, each target in `.PHONY`:
+   `bin/package` builds it with `make newtool-build`
 
 4. Add the tool to the root README.md, to `GX_TOOLS` in `bin/lib/app.sh` and
    `RK_BINARIES` in `install.app.sh`, and to `rk_before_record` there if its
