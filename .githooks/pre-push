@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# git gives it what is being pushed on its input, and the remote's name.
+exec "$(git rev-parse --show-toplevel)/scripts/check-disclosure.sh" --push "$1" >&2

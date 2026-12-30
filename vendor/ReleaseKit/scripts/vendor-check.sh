@@ -5,13 +5,16 @@
 #   vendor/ReleaseKit/bin/check      fails unless every vendored file is the
 #                                    tag's (SHA256SUMS) and, for an assembled
 #                                    installer, install.sh is the assembly of
-#                                    install.app.sh and install-core.sh;
+#                                    install.app.sh and install-core.sh, and
+#                                    the same for scripts/check-disclosure.sh
+#                                    when the app has its half;
 #                                    names each file that isn't, and each
 #                                    line of the app's own that starts a
 #                                    build without clean-env (build-lines)
 #   vendor/ReleaseKit/bin/assemble   writes install.sh again, after an edit to
 #                                    install.app.sh (an assembled installer
-#                                    only)
+#                                    only), and scripts/check-disclosure.sh,
+#                                    after one to check-disclosure.app.sh
 #
 # The app's own releasekit.conf, when it has one, holds its choices
 # (settings.sh lists them). settings prints each, its value or its default.
@@ -86,6 +89,20 @@ rkv_assemble() {
   printf '}\n'
 }
 
+# The check for private details, whole in one file, as a landing may run it as
+# a lone copy (README.md, "Private details"). Usage: rkv_assemble_disclosure > FILE
+rkv_disclosure="scripts/check-disclosure"
+rkv_assemble_disclosure() {
+  printf '%s\n' \
+    '#!/usr/bin/env bash' \
+    "# Assembled from $rkv_disclosure.app.sh and ReleaseKit $(rkv_tag)'s" \
+    '# disclosure-core.sh (vendor/ReleaseKit/scripts). Edit the first, then run' \
+    '# vendor/ReleaseKit/bin/assemble; vendor/ReleaseKit/bin/check refuses any' \
+    '# other edit.'
+  sed '1{/^#!/d;}' "$rkv_app/$rkv_disclosure.app.sh"
+  cat "$rkv_vendor/scripts/disclosure-core.sh"
+}
+
 rkv_need_app_half() {
   [[ "$rkv_installer" == assembled ]] \
     || { echo "vendor-check: releasekit.conf says installer=own: the app keeps its own install.sh, and nothing assembles it" >&2; exit 1; }
@@ -94,6 +111,13 @@ rkv_need_app_half() {
 
 case "$rkv_mode" in
   assemble)
+    if [[ -f "$rkv_app/$rkv_disclosure.app.sh" ]]; then
+      rkv_assemble_disclosure > "$rkv_app/$rkv_disclosure.sh.new"
+      chmod 755 "$rkv_app/$rkv_disclosure.sh.new"
+      mv -f "$rkv_app/$rkv_disclosure.sh.new" "$rkv_app/$rkv_disclosure.sh"
+      echo "vendor-check: wrote $rkv_disclosure.sh"
+      [[ "$rkv_installer" == assembled ]] || exit 0
+    fi
     rkv_need_app_half
     rkv_pin="$(rkv_pin_line)" || exit 1
     rkv_assemble "$rkv_pin" > "$rkv_app/install.sh.new"
@@ -173,6 +197,10 @@ case "$rkv_mode" in
         fi
         rkv_failures+=("install.sh differs from its assembly of install.app.sh and install-core.sh: edit install.app.sh, then run vendor/ReleaseKit/bin/assemble")
       fi
+    fi
+    if [[ -f "$rkv_app/$rkv_disclosure.app.sh" ]] \
+      && ! cmp -s <(rkv_assemble_disclosure) "$rkv_app/$rkv_disclosure.sh"; then
+      rkv_failures+=("$rkv_disclosure.sh differs from its assembly of check-disclosure.app.sh and disclosure-core.sh: edit check-disclosure.app.sh, then run vendor/ReleaseKit/bin/assemble")
     fi
     rkv_lines_status=0
     if [[ "$rkv_mode" == check && -f "$rkv_vendor/scripts/build-lines" ]]; then

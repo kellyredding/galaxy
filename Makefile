@@ -194,10 +194,10 @@ clean: statusline-clean ledger-clean artifacts-clean timeline-clean agents-clean
 
 # --- Disclosure audit ---
 
-# Refuses employer- and deployment-specific details in tracked files. This
-# repository is public, and example output and spec fixtures are where such
-# details arrive by accident — the easiest example to write is whatever was on
-# screen at the time.
+# Refuses employer- and deployment-specific details in every file git doesn't
+# ignore. This repository is public, and example output and spec fixtures are
+# where such details arrive by accident — the easiest example to write is
+# whatever was on screen at the time.
 #
 # A leak cannot be undone by a later commit, so the only useful time to catch
 # one is before it is committed. Run this before committing, not after.
@@ -207,8 +207,9 @@ audit:
 # --- Commit hooks ---
 
 # Turns on the hooks in .githooks/ for this checkout: no commit on main, and
-# the audit before every commit. Once per checkout, canon and each workspace;
-# scripts/land refuses a checkout that hasn't run it.
+# the audit of what each commit adds, of its message and of every push. Once
+# per checkout, canon and each workspace; scripts/land refuses a checkout that
+# hasn't run it.
 hooks:
 	git config core.hooksPath .githooks
 
@@ -216,8 +217,8 @@ hooks:
 hooks-test:
 	./scripts/test-hooks
 
-# scripts/land between scratch checkouts: which checks a landing runs, and
-# which a gate's record for its commit spares.
+# scripts/land between scratch checkouts: which checks a landing runs, which a
+# gate's record for its commit spares, and what the audit stops.
 land-test:
 	./scripts/test-land
 
@@ -270,7 +271,7 @@ wiring-check:
 # Set outside, each narrows a gate, moves a build from where bin/package looks
 # (BUILDDIR) or can have a compile write nothing (CRYSTAL_OPTS). Never
 # MACOSX_DEPLOYMENT_TARGET: bin/package exports it, so it would refuse itself.
-RK_GATE_VARIABLES = GALAXY_DENYLIST GALAXY_ALLOW_NO_DENYLIST SPEC_SPLIT BUILDDIR CRYSTAL_OPTS
+RK_GATE_VARIABLES = SPEC_SPLIT BUILDDIR CRYSTAL_OPTS
 
 # The tests of the repository's own scripts, in make check, which scripts/land
 # runs whenever a landing touches anything outside one tool or the app.

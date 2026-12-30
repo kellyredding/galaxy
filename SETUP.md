@@ -35,6 +35,10 @@ installing your changes, and making releases.
   ```bash
   mise install crystal@latest
   ```
+- **ripgrep** — the disclosure audit searches with it, and refuses without it:
+  ```bash
+  brew install ripgrep
+  ```
 - **Node** — the app build syntax-checks the JavaScript it ships.
 - **Claude Code**, installed and signed in — the ledger's specs call
   `claude -p`.
@@ -120,6 +124,9 @@ make -C tools/ledger dev   # one tool's development binary
 
 Run `make check` before committing. `make audit` on its own is quick: this
 repository is public, and it refuses employer- and deployment-specific details.
+It also looks for the words on a private list, and refuses where there is none:
+`RK_NO_PRIVATE_LIST=1 make check`, or `make full-check`, goes on without one
+([CONTRIBUTING.md](CONTRIBUTING.md#this-repository-is-public)).
 `make check` runs ReleaseKit's forwarder test, which needs `cc` from Xcode's
 command line tools.
 
@@ -164,10 +171,12 @@ developer, so there are no pull requests.
 - Nothing is ever committed on `main` directly.
 
 Run `make hooks` once in every checkout: the main one and each kx workspace.
-It turns on `.githooks/`, whose pre-commit refuses a commit while `main` is
-checked out and runs the disclosure audit, refusing on a finding.
-`scripts/land` refuses a checkout without them, since a commit there skips the
-audit.
+It turns on `.githooks/`: no commit while `main` is checked out, and the
+disclosure audit of what each commit adds, of its message, and of every commit
+in a push. `scripts/land` refuses a checkout without them, and audits every
+commit and message it is about to push itself. With no private list, a commit
+takes `RK_NO_PRIVATE_LIST=1`, and a push takes a list of your own
+([CONTRIBUTING.md](CONTRIBUTING.md#this-repository-is-public)).
 
 ## Release
 
@@ -213,7 +222,9 @@ Galaxy's choices, `install.app.sh` the names the installer shares with them,
 each tool and the app through its target in the root `Makefile`
 (`RK_PACKAGE_JOBS`), side by side, the first failure stopping the rest, and its
 `rk_after_build` runs the optimized smoke checks once every build has ended.
-`bin/release` refuses without the notes file. It runs its gates,
+`bin/release` refuses without the notes file, and unless the disclosure audit
+passes over the whole tree with the list at `~/.claude/galaxy/denylist.txt`,
+whatever `GALAXY_DENYLIST` or `RK_NO_PRIVATE_LIST` says. It runs its gates,
 `RK_RELEASE_GATES` (`make check` and `make app-check`, side by side), but for
 any whose record says it passed on this very commit. Then it packages,
 verifies the archive, installs that signed archive in a throwaway home with

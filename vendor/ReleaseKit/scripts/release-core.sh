@@ -276,6 +276,12 @@ git fetch -q origin "$rkr_main" --tags
 [[ -s "$release_notes" ]] \
   || rk_die "$release_notes is missing. Write the notes with the version bump, and release once they are on $rkr_main."
 gh auth status >/dev/null 2>&1 || rk_die "gh is not signed in. Run: gh auth login"
+# Run here by the kit, whatever a gate's record says: a check that passed with
+# no list, or with another, still leaves a record. --release heeds neither.
+if [[ -f scripts/check-disclosure.app.sh ]]; then
+  bash scripts/check-disclosure.sh --release </dev/null >&2 \
+    || rk_die "the check for private details didn't pass, so nothing was tagged or published. Put right what it says above, then release again."
+fi
 
 # --- What an earlier run of this version already did ------------------------
 

@@ -5,7 +5,8 @@
 # app-check, make install-test and bin/package are stand-ins, with stand-ins
 # for gh and op first on PATH. ReleaseKit's own specs cover releasing itself;
 # this holds only Galaxy's wiring: that the release runs make check and make
-# app-check, and that galaxy --version's source apart from VERSION is refused.
+# app-check, that galaxy --version's source apart from VERSION is refused, and
+# that the disclosure audit, with a made-up word in its list, stops a release.
 # The Makefile's wiring-check holds that it names no approval source.
 #
 # HOME is a sandbox holding a real login keychain file, and the test fails if
@@ -21,7 +22,11 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-release.XXXXXX")"
 trap 'rm -rf "${tmp:?}"; rk_sandbox_guard' EXIT
 rk_sandbox_home "$tmp/sandbox-home"
-unset MAKEFLAGS MFLAGS MAKELEVEL CLAUDECODE
+unset MAKEFLAGS MFLAGS MAKELEVEL CLAUDECODE GALAXY_DENYLIST RK_NO_PRIVATE_LIST
+word=zebrafish
+mkdir -p "$HOME/.claude/galaxy"
+echo "$word" >"$HOME/.claude/galaxy/denylist.txt"
+echo quokka >"$tmp/other"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=release-test GIT_AUTHOR_EMAIL=release-test@example.com \
@@ -32,8 +37,9 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 # --- The scratch repository, on main and pushed --------------------------------
 
 r="$tmp/r"
-mkdir -p "$r/bin/lib" "$r/release-notes" "$r/tools/galaxy" "$r/vendor"
+mkdir -p "$r/bin/lib" "$r/release-notes" "$r/scripts" "$r/tools/galaxy" "$r/vendor"
 cp "$root/bin/release" "$r/bin/"
+cp "$root/scripts/check-disclosure.app.sh" "$root/scripts/check-disclosure.sh" "$r/scripts/"
 cp "$root/bin/lib/app.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
 cp -R "$root/vendor/ReleaseKit" "$r/vendor/ReleaseKit"
 cp -R "$root/certificates" "$r/"
@@ -131,6 +137,28 @@ tr_release
 tr_check "refuses galaxy --version's source apart from VERSION" \
   eval 'test "$status" = 1 && tr_says "tools/galaxy/shard.yml says 9.9.9" && tr_nothing_ran'
 git -C "$r" reset --quiet --hard HEAD~1
+
+# Usage: tr_stopped SAYING: the last release was refused, saying so and never
+# the word, before any check or build.
+tr_stopped() {
+  [ "$status" = 1 ] && tr_says "$1" && tr_says "nothing was tagged or published" &&
+    ! grep -qi "$word" "$tmp/out" && ! tr_ran check && ! tr_ran package
+}
+
+echo "- for the $word" >>"$r/release-notes/v1.2.3.md"
+git -C "$r" commit --quiet -am "docs(release): more notes"
+git -C "$r" push --quiet origin main
+GALAXY_DENYLIST="$tmp/other" RK_NO_PRIVATE_LIST=1 tr_release
+tr_check "refuses a word on the list, whatever other list is named" tr_stopped "release-notes/v1.2.3.md:2"
+git -C "$r" reset --quiet --hard HEAD~1
+git -C "$r" push --quiet --force origin main
+
+# An rg that finds nothing, whatever it is asked.
+printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/rg"
+chmod +x "$tmp/bin/rg"
+tr_release
+tr_check "refuses when the search can't run" tr_stopped "nothing is proved clean"
+rm -f "${tmp:?}/bin/rg"
 
 echo "release: $passed passed, $failed failed"
 [ "$failed" = 0 ]

@@ -79,21 +79,48 @@ Use placeholders instead:
 | a home directory in example output | `/Users/you` |
 
 `make audit` enforces this from the repository root and runs as part of
-`make check`. It has two layers: structural patterns in
-`scripts/check-disclosure.sh`, which describe the *shape* of a leak and so
-catch cases nobody anticipated; and a literal denylist kept deliberately
-outside the repository, since a committed list of forbidden strings would be
-the disclosure it prevents. Keep it at `~/.claude/galaxy/denylist.txt` —
-sharing one file with the other public repos rather than keeping copies that
-drift — or point one run at another with `GALAXY_DENYLIST`. Absent, the audit
-fails closed rather than covering less than it claims;
-`GALAXY_ALLOW_NO_DENYLIST=1` accepts the structural layer alone. Set either
-for a single command, never in a shell's exports: both are gate variables
-(SETUP.md), and `bin/package` and `bin/release` refuse to run while one is set.
+`make check`. It has two layers: structural patterns, which describe the
+*shape* of a leak and so catch cases nobody anticipated; and a literal denylist
+kept deliberately outside the repository, since a committed list of forbidden
+strings would be the disclosure it prevents. Keep it at
+`~/.claude/galaxy/denylist.txt` — sharing one file with the other public repos
+rather than keeping copies that drift — or point one run at another with
+`GALAXY_DENYLIST`, which a release and `scripts/land` ignore. It has a ripgrep
+pattern a line, in any case; blank lines and lines starting with `#` don't
+count, and `allowed: TEXT` lets that very text stand. A find prints its place
+and its kind, never the text.
 
-The audit scans git-*tracked* files, so a new file is invisible to it until
-staged. And a leak that reaches a commit is not fixable by a later one — git
-keeps the object. Run it before committing, not after.
+`scripts/check-disclosure.sh` is assembled from Galaxy's patterns and the
+values that are fine, in `scripts/check-disclosure.app.sh`, and ReleaseKit's
+search. Edit that file, then run `vendor/ReleaseKit/bin/assemble`; `make check`
+refuses any other edit (ReleaseKit's README, "Private details").
+
+**With no such list,** which is everyone but the maintainer, the audit refuses
+rather than cover less than it claims. For one command, go on with the
+structural patterns alone:
+
+```bash
+RK_NO_PRIVATE_LIST=1 make check
+RK_NO_PRIVATE_LIST=1 git commit
+```
+
+That counts by hand and at a commit, never for a push or `scripts/land`. If you
+turned the hooks on (`make hooks`) and push to a fork, make a list of your own:
+at least one name you wouldn't publish, your employer's say, and yourself as
+your commits' author, which a push refuses otherwise. With a commit of yours
+last on the branch:
+
+```bash
+mkdir -p ~/.claude/galaxy
+git log -1 --format='allowed: %an <%ae>' >>~/.claude/galaxy/denylist.txt
+```
+
+Then drop `RK_NO_PRIVATE_LIST`, which is refused where there is a list.
+
+`make audit` reads every file git doesn't ignore, a new one too. A leak that
+reaches a commit is not fixable by a later one — git keeps the object — so the
+hooks audit what each commit adds, its message, and every commit in a push, and
+`scripts/land` audits each commit again before it pushes.
 
 Build output is a common way for this to go wrong: a compiled binary embeds the
 paths it was built from. Keep binaries out of the tree.

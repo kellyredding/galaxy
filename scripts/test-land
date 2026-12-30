@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 #
 # test-land: lands branches with scripts/land from a scratch checkout into a
-# scratch main checkout (its origin a bare repository), whose audit and checks
-# are stand-ins noting each run, and bin/package a stand-in saying a fixed
+# scratch main checkout (its origin a bare repository), whose checks are
+# stand-ins noting each run, and bin/package a stand-in saying a fixed
 # toolchain. It checks which checks run: one a gate's record says passed on
 # the commit that lands, on a clean tree, isn't run again; any other is. The
 # records are written by the stand-in checks' own $(RK_GATE_PASSED), as
 # make check writes them, and read by the kit's gate-record --has, into and
-# from the store under a sandbox HOME. Everything lives in one temp folder,
+# from the store under a sandbox HOME. The audit is the real one, with a list
+# there that holds a made-up word, and a landing that would push that word
+# anywhere in its commits is stopped. Everything lives in one temp folder,
 # removed on exit. Run by make check.
 # shellcheck disable=SC2016 # the stand-ins' own variables, quoted as they run
 
@@ -22,7 +24,11 @@ trap 'rm -rf "${tmp:?}"; rk_sandbox_guard' EXIT
 # HOME, as security prints it, links resolved.
 tmp="$(cd "$tmp" && pwd -P)"
 rk_sandbox_home "$tmp/sandbox-home"
-unset MAKEFLAGS MFLAGS MAKELEVEL RK_GATE_ROOT RK_GATE_START RK_GATE_ENVIRONMENT LAND_LOCKED LAND_CHECKED
+unset MAKEFLAGS MFLAGS MAKELEVEL RK_GATE_ROOT RK_GATE_START RK_GATE_ENVIRONMENT LAND_LOCKED LAND_CHECKED \
+  GALAXY_DENYLIST RK_NO_PRIVATE_LIST
+word=zebrafish
+mkdir -p "$HOME/.claude/galaxy" "$tmp/nobody"
+echo "$word" >"$HOME/.claude/galaxy/denylist.txt"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=land-test GIT_AUTHOR_EMAIL=land-test@example.com \
@@ -35,13 +41,15 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 # does; the audit leaves a stray file behind when TL_DIRTY is set.
 s="$tmp/start"
 mkdir -p "$s/scripts" "$s/bin" "$s/vendor" "$s/GalaxyApp"
-cp "$root/scripts/land" "$root/scripts/checks" "$s/scripts/"
+cp "$root/scripts/land" "$root/scripts/checks" "$root/scripts/check-disclosure.sh" "$s/scripts/"
+cp -R "$root/.githooks" "$s/"
 cp -R "$root/vendor/ReleaseKit" "$s/vendor/ReleaseKit"
 printf '#!/bin/sh\n[ "$1" = --toolchain ] || exit 1\necho "stand-in toolchain"\n' >"$s/bin/package"
 chmod +x "$s/bin/package"
 cat >"$s/Makefile" <<'EOF'
 .PHONY: audit check app-check
 audit:
+	@./scripts/check-disclosure.sh
 	@if [ -n "$$TL_DIRTY" ]; then touch stray; fi
 check:
 	@echo check >>"$$TL_CALLS"
@@ -62,6 +70,9 @@ canon="$tmp/canon"
 w="$tmp/w"
 git clone --quiet -b development "$tmp/origin.git" "$canon"
 git clone --quiet -b development "$tmp/origin.git" "$w"
+# As in every checkout: a landing's push passes the main checkout's hook. The
+# commits here skip theirs, to plant what a landing has to stop.
+git -C "$canon" config core.hooksPath .githooks
 git -C "$w" config core.hooksPath .githooks
 
 # --- Running it --------------------------------------------------------------
@@ -88,7 +99,7 @@ tl_branch() {
 tl_commit() {
   echo "$RANDOM" >>"$w/$1"
   git -C "$w" add -A
-  git -C "$w" commit --quiet -m "test(land): change $1"
+  git -C "$w" commit --quiet --no-verify -m "test(land): change $1"
 }
 
 # Usage: tl_record TARGET...: runs each as make check runs, which records it
@@ -177,6 +188,84 @@ tl_record app-check
 tl_land
 tl_check "the app's change, recorded: runs nothing" tl_ran
 tl_check "the app's change, recorded: lands" tl_landed
+
+# --- What the audit stops ------------------------------------------------------
+
+# An rg that finds nothing, whatever it is asked.
+mkdir -p "$tmp/broken"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/broken/rg"
+chmod +x "$tmp/broken/rg"
+
+# Usage: tl_stopped SAYING: the last landing was refused, saying so and never
+# the word, before any check ran and with nothing moved.
+tl_stopped() {
+  [ "$status" = 1 ] && tl_says "$1" && tl_says "nothing moved" && ! grep -qi "$word" "$tmp/out" &&
+    [ ! -s "$tmp/calls" ] &&
+    [ "$(git -C "$canon" rev-parse HEAD) $(git -C "$tmp/origin.git" rev-parse development)" = "$canon_was $origin_was" ]
+}
+tl_were() {
+  canon_was="$(git -C "$canon" rev-parse HEAD)"
+  origin_was="$(git -C "$tmp/origin.git" rev-parse development)"
+}
+tl_were
+tl_short() { git -C "$w" rev-parse --short "${1:-HEAD}"; }
+# Drops the checkout's branch, landed nowhere.
+tl_drop() {
+  local branch
+  branch="$(git -C "$w" symbolic-ref --short HEAD)"
+  git -C "$w" switch --quiet development
+  git -C "$w" branch --quiet -D "$branch"
+}
+
+tl_branch kr/land07-file notes.txt
+echo "for the $word" >"$w/plan.txt"
+tl_commit notes.txt
+tl_land
+tl_check "a listed word in a file: stopped" tl_stopped "plan.txt:1"
+echo quokka >"$tmp/other"
+tl_land GALAXY_DENYLIST="$tmp/other"
+tl_check "...whatever other list the shell names: stopped" tl_stopped "plan.txt:1"
+
+git -C "$w" rm --quiet plan.txt
+git -C "$w" commit --quiet --no-verify -m "test(land): drop the plan"
+tl_land
+tl_check "a listed word one commit adds and the next takes out: stopped, naming the commit" \
+  tl_stopped "$(tl_short HEAD~1) plan.txt:1"
+tl_drop
+
+tl_branch kr/land08-message notes.txt
+git -C "$w" commit --quiet --no-verify --amend -m "test(land): a plain line" -m "Asked for by the $word team."
+tl_land
+tl_check "a listed word in a message: stopped" tl_stopped "$(tl_short) the message:3"
+
+git -C "$w" switch --quiet -c kr/land09-merge development
+tl_commit GalaxyApp/notes.txt
+git -C "$w" merge --quiet --no-verify --no-ff -m "Merge for the $word" kr/land08-message
+tl_land
+tl_check "a merge commit: refused by its id, not its title" tl_stopped "a merge commit ($(tl_short))"
+tl_drop
+git -C "$w" branch --quiet -D kr/land08-message
+
+tl_branch kr/land10-search notes.txt
+tl_land PATH="$tmp/broken:$PATH"
+tl_check "a search that can't run: stopped" tl_stopped "nothing is proved clean"
+tl_land HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1
+tl_check "no list, whatever the setting for that says: stopped" tl_stopped "there's no list of private words"
+tl_drop
+
+# The main checkout holds a commit an earlier landing couldn't push.
+echo "for the $word" >"$canon/plan.txt"
+git -C "$canon" add -A
+git -C "$canon" commit --quiet --no-verify -m "test(land): add a plan"
+git -C "$canon" rm --quiet plan.txt
+git -C "$canon" commit --quiet --no-verify -m "test(land): drop the plan"
+tl_were
+git -C "$w" fetch --quiet "$canon" development
+git -C "$w" switch --quiet -c kr/land11-unpushed FETCH_HEAD
+tl_commit notes.txt
+tl_land
+tl_check "a listed word in the main checkout's unpushed commits: stopped" \
+  tl_stopped "$(tl_short HEAD~2) plan.txt:1"
 
 echo "land: $passed passed, $failed failed"
 [ "$failed" = 0 ]
