@@ -137,6 +137,32 @@ the owner locks the session again, as a queue drains after a restart. The user
 may send, un-pause or delete them meanwhile. Unlocked or undriven sessions
 release the wait at once, as before.
 
+## A message is typed once
+
+Claude Code can be slow to record that it took a message, so Galaxy never types
+one again by itself: a second typing would run it twice. It presses submit again
+up to twice, then only watches, about 19 seconds in all, as long as three
+typings once took. Nothing behind it is typed meanwhile. With no sign by then,
+the message stays in the inbox marked unconfirmed, a driver's records
+`session.input:unconfirmed`, and the messages behind it go out.
+
+Galaxy looks again when a turn event or an idle report arrives, when the driver
+asks to discard the message, or when a person presses Send now on it. If the
+transcript shows it was taken, it leaves the inbox as delivered, a driver's
+records `session.input:confirmed` (`{"input_id", "sent_event_id"}`), a discard
+is refused as already taken and Send now types nothing. Otherwise the mark
+stays, with no timer, limit or second warning.
+
+**Only a record with the message's text counts.** Claude Code sometimes queues
+a prompt behind a running turn without writing its text. That record counts for
+nothing, and the message waits for the one written when it's taken. A turn
+starting doesn't count either, since it may be another's, unless Galaxy has no
+transcript to read.
+
+If Galaxy types something whose record could pass for a marked message's, such
+as the same first line or the same command, it stops looking for that message,
+and the mark stays.
+
 ## A clear reaches a driver as three events and a turn
 
 A clear, whether Galaxy's auto-clear, the menu or the driver's `clear`:

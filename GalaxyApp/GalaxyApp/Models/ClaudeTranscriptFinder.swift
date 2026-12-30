@@ -33,6 +33,14 @@ final class ClaudeTranscriptFinder {
         self.lookups = lookups
     }
 
+    /// Whether a turn starting counts as a send being taken. It may be another's
+    /// (a background task's notice starts one), so an inbox message counts only
+    /// its record wherever there is a transcript to read.
+    static func turnStartCounts(inbox: Bool, transcript: URL?) -> Bool {
+        guard inbox, let transcript else { return true }
+        return !FileManager.default.fileExists(atPath: transcript.path)
+    }
+
     /// Answers on the main queue with the transcript, or the path it will have
     /// when there is none, and how many seconds the lookup took.
     ///

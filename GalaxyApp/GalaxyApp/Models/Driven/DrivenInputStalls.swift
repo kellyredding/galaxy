@@ -7,6 +7,7 @@ struct DrivenInputStalls {
     /// Unconfirmed, not failed: the agent may hold the message, with only its
     /// acceptance unseen.
     static let eventType = "session.input:unconfirmed"
+    static let confirmedEventType = "session.input:confirmed"
     static let discardedEventType = "session.input:discarded"
 
     struct Input: Equatable {
@@ -21,6 +22,9 @@ struct DrivenInputStalls {
 
     private var inputs: [UUID: Input] = [:]
     private var reported: Set<UUID> = []
+    /// Reported and not yet seen taken, whatever became of the entry since.
+    private var marked: [UUID: Input] = [:]
+    private var taken: Set<String> = []
 
     /// Call before the entry is queued: one that has left the queue is forgotten.
     mutating func track(_ input: Input, entry: UUID) {
@@ -35,7 +39,16 @@ struct DrivenInputStalls {
         let stalled = queue.filter(\.isStalled).map(\.id).filter { inputs[$0] != nil }
         let fresh = stalled.filter { !reported.contains($0) }
         reported = Set(stalled)
+        for entry in fresh { marked[entry] = inputs[entry] }
         return fresh.compactMap { inputs[$0] }
+    }
+
+    /// The inputs reported unconfirmed among entries that have left as
+    /// delivered, each once.
+    mutating func confirmed(_ delivered: [UUID]) -> [Input] {
+        let found = delivered.compactMap { marked.removeValue(forKey: $0) }
+        taken.formUnion(found.map(\.inputID))
+        return found
     }
 
     /// The queue entry the owner may take out: a message of its own that the
@@ -43,6 +56,10 @@ struct DrivenInputStalls {
     func discardable(
         inputID: String, in queue: [(id: UUID, isStalled: Bool)]
     ) -> Result<(entry: UUID, input: Input), DrivenFailure> {
+        guard !taken.contains(inputID) else {
+            return .failure(
+                .init(message: "input \(inputID) was already taken; there is nothing to discard"))
+        }
         guard let queued = queue.first(where: { inputs[$0.id]?.inputID == inputID }),
             let input = inputs[queued.id]
         else {

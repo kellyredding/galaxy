@@ -131,7 +131,20 @@ describe "galaxy session" do
     _, stdout, _ = galaxy(["session", "help"])
     stdout.should contain(%(session.input:unconfirmed\n  with {"input_id","sent_event_id"}))
     stdout.should contain("galaxy session read <id> --after <sent_event_id>")
-    stdout.should contain("send it again under a new id")
+    stdout.should contain("send it again under a new\n  id")
+    stdout.should contain("A turn whose user_message names")
+    stdout.should contain("turn:completed, turn:failed\n  or turn:continued names it in follow_up_messages")
+    stdout.should contain("A message in neither\n  may still have been received")
+  end
+
+  it "documents that input is typed once, and confirmed if its sign comes late" do
+    _, stdout, _ = galaxy(["session", "help"])
+    stdout.should contain("types the\n  pointer in once")
+    stdout.should contain("With no sign of that in about 19 seconds it records")
+    stdout.should contain("never types it again by itself")
+    stdout.should contain("session.input:confirmed is recorded, with the same two fields")
+    stdout.should contain(%(with exit 1 and "input <input_id> was already taken; there is nothing\n  to discard"))
+    stdout.should_not contain("three tries")
   end
 
   it "documents the event for a reset not typed, and both fates of the inbox" do

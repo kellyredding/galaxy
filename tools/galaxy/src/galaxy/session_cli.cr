@@ -30,13 +30,15 @@ module Galaxy
   #       Answered on acceptance (token, lock, input, id checked); recording
   #       and delivery follow, reported on the watch stream as
   #       session.input:sent (detail carries input_id) or
-  #       session.input:failed {input_id}. A sent one the session never seems
-  #       to take records session.input:unconfirmed {input_id, sent_event_id}.
+  #       session.input:failed {input_id}. A sent one with no sign the session
+  #       took it records session.input:unconfirmed {input_id, sent_event_id},
+  #       then session.input:confirmed (same fields) if one comes late.
   #       A resent id with the same content is a duplicate (nothing happens);
   #       with different content, refused.
   #   session.discard {id, token, input_id}     -> {ok, id, input_id}
   #       Needs the lock. Takes an unconfirmed message the owner sent out of
-  #       the session's inbox; any other is refused. Recorded as
+  #       the session's inbox; any other is refused, one the session has since
+  #       taken as already taken. Recorded as
   #       session.input:discarded {input_id, sent_event_id}.
   #   session.clear   {id, token}               -> {ok, id}
   #   session.resume  {id, token, stop_holder}  -> {ok, id, accepted:true}
@@ -704,21 +706,35 @@ module Galaxy
 
       UNCONFIRMED INPUT:
         sent means handed to the session, not read by it. Galaxy types the
-        pointer in and looks for Claude Code to take it; after three tries
-        with no sign of that it stops and records session.input:unconfirmed
-        with {"input_id","sent_event_id"}. The session may have the message
-        all the same, so see what it did before sending it again:
+        pointer in once and looks for Claude Code to take it, pressing submit
+        again if it must. With no sign of that in about 19 seconds it records
+        session.input:unconfirmed
+        with {"input_id","sent_event_id"}, and never types it again by itself.
+
+        Claude Code is often only slow to record it. Galaxy looks again at the
+        session's next turn event or idle report, and at a discard. Once the
+        transcript shows the message was taken, it leaves the inbox and
+        session.input:confirmed is recorded, with the same two fields. If that
+        never shows, the mark stays; nothing more happens by itself.
+
+        Until then the session may have the message all the same, so see what
+        it did before sending it again:
           galaxy session read <id> --after <sent_event_id>
         A turn whose user_message names `galaxy-timeline message
-        <sent_event_id>` got it. Otherwise send it again under a new id: the
-        old one only answers "duplicate". Messages sent since still go out.
+        <sent_event_id>` got it, as did one whose turn:completed, turn:failed
+        or turn:continued names it in follow_up_messages. A message in neither
+        may still have been received. If it must go, send it again under a new
+        id: the old one only answers "duplicate". Messages sent since still go
+        out.
 
         An unconfirmed message stays in the session's inbox, where Kelly can't
         delete it while you hold the lock. Take it out yourself:
           galaxy session discard <id> --token T --input <input_id>
         Only a message you sent, and only once it's unconfirmed: one still
-        waiting to go out is refused. It answers {"id","input_id"} and is
-        recorded as session.input:discarded with {"input_id","sent_event_id"}.
+        waiting to go out is refused. So is one that turned out to be taken,
+        with exit 1 and "input <input_id> was already taken; there is nothing
+        to discard". It answers {"id","input_id"} and is recorded as
+        session.input:discarded with {"input_id","sent_event_id"}.
         It doesn't recall a message the session did take.
 
       RESUME:

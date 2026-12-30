@@ -137,6 +137,10 @@ let timelineEventRegistry: [String: EventRegistration] = [
         EventRegistration(
             resource: .turn, mode: .point
         ),
+    DrivenInputStalls.confirmedEventType:
+        EventRegistration(
+            resource: .turn, mode: .point
+        ),
     DrivenInputStalls.discardedEventType:
         EventRegistration(
             resource: .turn, mode: .point
@@ -618,6 +622,8 @@ enum TimelineTooltipFormatter {
             return "Input Sent"
         case DrivenInputStalls.eventType:
             return "Input Unconfirmed"
+        case DrivenInputStalls.confirmedEventType:
+            return "Input Confirmed"
         case DrivenInputStalls.discardedEventType:
             return "Input Discarded"
         case "lock:acquired":
@@ -737,7 +743,8 @@ enum TimelineTooltipFormatter {
             return turnContinuedLines(dict)
         case "session.input:sent":
             return inputSentLines(dict)
-        case DrivenInputStalls.eventType, DrivenInputStalls.discardedEventType:
+        case DrivenInputStalls.eventType, DrivenInputStalls.confirmedEventType,
+             DrivenInputStalls.discardedEventType:
             return inputMessageLines(dict)
         case "lock:acquired", "lock:released", "lock:revoked":
             return lockLines(dict)

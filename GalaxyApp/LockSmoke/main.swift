@@ -1032,6 +1032,65 @@ check("a delivered or discarded message, or an unknown id, can't be discarded") 
         && refusal(stalls.discardable(inputID: "lead-9", in: [])) != nil
 }
 
+check("a marked message that leaves as delivered is confirmed once") {
+    var stalls = Stalls()
+    let entry = UUID(), input = Stalls.Input(inputID: "lead-7", sentEventID: 41)
+    stalls.track(input, entry: entry)
+    _ = stalls.newlyStalled(in: [(entry, true)])
+    // As the app sees it: the queue changes before delivery is reported.
+    _ = stalls.newlyStalled(in: [])
+    return stalls.confirmed([entry]) == [input] && stalls.confirmed([entry]).isEmpty
+}
+
+check("a marked message held, then taken, is still confirmed") {
+    var stalls = Stalls()
+    let entry = UUID(), input = Stalls.Input(inputID: "lead-7", sentEventID: 41)
+    stalls.track(input, entry: entry)
+    _ = stalls.newlyStalled(in: [(entry, true)])
+    _ = stalls.newlyStalled(in: [(entry, false)])
+    return stalls.confirmed([entry]) == [input]
+}
+
+check("only a driver's message that was marked unconfirmed is confirmed") {
+    var stalls = Stalls()
+    let prompt = UUID(), theirs = UUID()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: prompt)
+    _ = stalls.newlyStalled(in: [(prompt, false), (theirs, true)])
+    return stalls.confirmed([prompt, theirs]).isEmpty
+}
+
+check("a discard of a message that was taken is refused as already taken") {
+    var stalls = Stalls()
+    let entry = UUID()
+    stalls.track(.init(inputID: "lead-7", sentEventID: 41), entry: entry)
+    _ = stalls.newlyStalled(in: [(entry, true)])
+    _ = stalls.confirmed([entry])
+    return refusal(stalls.discardable(inputID: "lead-7", in: []))
+        == "input lead-7 was already taken; there is nothing to discard"
+}
+
+check("a confirmation carries the ids of the very mark it takes back") {
+    var stalls = Stalls()
+    let first = UUID(), second = UUID()
+    stalls.track(.init(inputID: "lead-1", sentEventID: 1), entry: first)
+    stalls.track(.init(inputID: "lead-2", sentEventID: 2), entry: second)
+    let marks = stalls.newlyStalled(in: [(first, true), (second, true)])
+    guard marks.count == 2 else { return false }
+    // The second first, so a mix-up with its neighbour would show.
+    let later = stalls.confirmed([second])
+    let earlier = stalls.confirmed([first])
+    return later == [marks[1]] && earlier == [marks[0]]
+        && NSDictionary(dictionary: later[0].detail).isEqual(to: marks[1].detail)
+        && NSDictionary(dictionary: earlier[0].detail).isEqual(to: marks[0].detail)
+}
+
+check("a confirmed input's row names the input and the message it was sent as") {
+    let line = try watchLine("timeline." + Stalls.confirmedEventType, ref: "46")
+    return Stalls.Input(inputID: "lead-7", sentEventID: 41).detail.keys.sorted()
+        == ["input_id", "sent_event_id"]
+        && line["type"] as? String == "session.input:confirmed" && line["event_id"] as? Int == 46
+}
+
 check("a discard is a request, and its event reaches watchers by its row") {
     let line = try watchLine("timeline." + Stalls.discardedEventType, ref: "45")
     return DrivenReplyCoding.requests.contains("session.discard")
@@ -2125,6 +2184,109 @@ check("no other command ever waits") {
             "if let gate = ResetGate(", "lookForRedraw(next, gate)\n            return",
             "guard next.verifyAccepted, !isInTurn else {", "findTranscript",
         ])
+}
+
+// MARK: - A message typed once
+//
+// Session isn't compiled here, so its wiring to Galactic is read as text.
+
+check("a send that isn't confirmed from the transcript has no receipt or lookup") {
+    let pump = try sessionMethod("pumpCommands")
+    let deliver = try sessionMethod("deliverCommand")
+    return inOrder(pump, [
+        "guard next.verifyAccepted, !isInTurn else {", "deliver(nil)", "return",
+        "findTranscript",
+    ]) && inOrder(deliver, [
+        "let receipt = verifiable\n            ? transcript.map {", ": nil\n",
+        "verification: receipt.map {",
+    ])
+}
+
+check("a turn starting counts for an inbox send only with no transcript to read") {
+    let written = FileManager.default.temporaryDirectory
+        .appendingPathComponent("turn-start-\(UUID().uuidString).jsonl")
+    try Data().write(to: written)
+    defer { try? FileManager.default.removeItem(at: written) }
+    func counts(inbox: Bool, _ transcript: URL?) -> Bool {
+        ClaudeTranscriptFinder.turnStartCounts(inbox: inbox, transcript: transcript)
+    }
+    // A long folder path or a new session: the path named holds no file.
+    let unwritten = written.appendingPathExtension("unwritten")
+    return !counts(inbox: true, written)
+        && counts(inbox: true, unwritten) && counts(inbox: true, nil)
+        && counts(inbox: false, written) && counts(inbox: false, unwritten)
+}
+
+check("a send's verification takes a turn starting only where it counts") {
+    let verification = try sessionMethod("submitVerification")
+    let deliver = try sessionMethod("deliverCommand")
+    return verification.contains(
+        "\n                turnStartCounts && (self?.isInTurn ?? false) || receipt.hasArrived()\n")
+        && inOrder(deliver, [
+            "ClaudeTranscriptFinder.turnStartCounts(\n"
+                + "            inbox: !entryIDs.isEmpty, transcript: transcript)\n",
+            "\n                submitVerification($0, turnStartCounts: turnStartCounts)\n",
+        ])
+}
+
+check("no send presses submit again while a turn is running") {
+    return try sessionMethod("submitVerification").contains(
+        "},\n            mayPress: { [weak self] in self?.isInTurn == false }\n        )")
+}
+
+// Every send, the inbox's or not: one can end the look for an earlier message.
+check("everything typed is told to the receipts") {
+    return try sessionMethod("deliverCommand").contains(
+        "willType: { [weak self] in\n"
+            + "                guard let self else { return }\n"
+            + "                self.typedEntryIDs.formUnion(entryIDs)\n"
+            + "                self.typedReceipts.typing(\n"
+            + "                    command, receipt: receipt, for: entryIDs,\n")
+}
+
+check("only a queued message waits out the long watch") {
+    return try sessionMethod("deliverCommand").contains(
+        "watchRounds: entryIDs.isEmpty ? 1 : AgentInboxConsumer.attemptCeiling,")
+}
+
+check("a discard, a turn starting and an idle report look for a late record") {
+    let coordinator = try repoFile("GalaxyApp/GalaxyApp/Models/EventCoordinator.swift")
+    return inOrder(
+        try sessionMethod("discardUnconfirmedInput"),
+        ["\n        inboxConsumer.confirmLateArrivals()\n", "inputStalls.discardable("])
+        && inOrder(coordinator, [
+            "if envelope.event == Self.turnStartEvent {",
+            "sessions.first(where: { $0.id == appSessionId })?\n"
+                + "                .inboxConsumer.confirmLateArrivals()\n",
+            "WatchRelay.relay(",
+            // A wake looks too, so the idle report's one does.
+            "if envelope.event == \"session.idle\" {",
+            "\n                session.inboxConsumer.wake()\n",
+        ])
+}
+
+check("a session answers for what it typed, and records a confirmation") {
+    let typed = try sessionMethod("wasTyped")
+    let arrived = try sessionMethod("hasSinceArrived")
+    let delivered = try sessionMethod("didDeliver")
+    // Each answer is the whole body: a part of it would pass with a "!" lost.
+    return typed.hasSuffix("{\n        !typedEntryIDs.isDisjoint(with: unit.entryIDs)")
+        && arrived.hasSuffix("{\n        typedReceipts.hasArrived(entryID)")
+        && delivered.contains(
+            "for input in inputStalls.confirmed(entryIDs) {\n"
+                + "            record(input, as: DrivenInputStalls.confirmedEventType, \"confirmed\")\n")
+}
+
+check("the driven sessions doc says a message is typed once, and which record counts") {
+    let doc = try repoFile("docs/driven-sessions.md")
+    return [
+        "## A message is typed once", "never types\none again by itself",
+        "about 19 seconds in all", "`session.input:confirmed`",
+        "**Only a record with the message's text counts.**",
+        "the one written when it's taken", "the mark stays",
+        "starting doesn't count either", "unless Galaxy has no\ntranscript to read",
+    ].allSatisfy { doc.contains($0) }
+        && !doc.contains("counts only when one message could own it")
 }
 
 // MARK: - Reads from a snapshot

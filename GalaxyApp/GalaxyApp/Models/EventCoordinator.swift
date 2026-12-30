@@ -305,6 +305,12 @@ final class EventCoordinator {
             return
         }
 
+        // A turn starting wakes no queue, and may mean a late message landed.
+        if envelope.event == Self.turnStartEvent {
+            sessionManager?.sessions.first(where: { $0.id == appSessionId })?
+                .inboxConsumer.confirmLateArrivals()
+        }
+
         // Every event for an app session reaches its subscribers, whatever
         // the routing does with it.
         WatchRelay.relay(
@@ -477,10 +483,9 @@ final class EventCoordinator {
         //
         // A backstop rather than the normal path: the agent
         // gates this behind its own idle threshold and drops it
-        // entirely if the user touches anything meanwhile. The
-        // queue's own retry resolves an abort in about two
-        // seconds; this catches the reader who aborted and
-        // walked away, where nothing else would.
+        // entirely if the user touches anything meanwhile. It
+        // sends what still waits; a message already typed and
+        // lost stays marked, for a person or its sender.
         if envelope.event == "session.idle" {
             if let appSessionId =
                 ledgerSessionIdCache[envelope.ledgerSessionId],

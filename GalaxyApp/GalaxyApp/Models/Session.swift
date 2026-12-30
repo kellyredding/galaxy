@@ -12,23 +12,24 @@ class Session: Identifiable, ObservableObject {
 
     /// What "the prompt was taken" means for a Galaxy session, for one send.
     ///
-    /// Either of two reports from the agent: the prompt appearing in its
-    /// transcript, or `isInTurn` flipping when its UserPromptSubmit hook
+    /// The prompt appearing in the agent's transcript, or, where
+    /// `turnStartCounts`, `isInTurn` flipping when its UserPromptSubmit hook
     /// reaches the socket. The transcript is the one that stays prompt under
     /// load — the hook once ran ten seconds late and a delivered resume was
     /// retried. Built per send because the receipt counts only what is written
     /// after it is taken.
     private func submitVerification(
-        _ receipt: ClaudeTranscriptReceipt
+        _ receipt: ClaudeTranscriptReceipt, turnStartCounts: Bool
     ) -> SubmitVerification {
         SubmitVerification(
             isAccepted: { [weak self] in
-                (self?.isInTurn ?? false) || receipt.hasArrived()
+                turnStartCounts && (self?.isInTurn ?? false) || receipt.hasArrived()
             },
             isAlive: { [weak self] in
                 guard let self else { return false }
                 return self.isRunning && !self.hasExited
-            }
+            },
+            mayPress: { [weak self] in self?.isInTurn == false }
         )
     }
 
@@ -802,6 +803,11 @@ class Session: Identifiable, ObservableObject {
     private var inputStalls = DrivenInputStalls()
     private var inputStallWatch: AnyCancellable?
 
+    /// Inbox messages typed and not yet seen taken.
+    private var typedReceipts = AgentInboxReceipts()
+    /// Entries whose text reached the terminal, for `wasTyped`.
+    private var typedEntryIDs: Set<UUID> = []
+
     /// Tells the session's owner, through its watchers, if the inbox gives up
     /// on a message of theirs.
     private func watchForStall(of entry: UUID, _ input: DrivenInputStalls.Input) {
@@ -816,7 +822,9 @@ class Session: Identifiable, ObservableObject {
     /// Takes an unconfirmed message of the owner's out of the inbox.
     @MainActor
     func discardUnconfirmedInput(_ inputID: String) -> Result<DrivenInputStalls.Input, DrivenFailure> {
-        inputStalls.discardable(inputID: inputID, in: Self.stallQueue(inbox.entries))
+        // One taken since it was marked leaves as delivered, and is refused.
+        inboxConsumer.confirmLateArrivals()
+        return inputStalls.discardable(inputID: inputID, in: Self.stallQueue(inbox.entries))
             .map { entry, input in
                 inbox.remove(id: entry)
                 SessionSubmit.log("driver input \(inputID) discarded session=\(sessionRef)")
@@ -830,15 +838,18 @@ class Session: Identifiable, ObservableObject {
 
     private func reportStalledInputs(_ entries: [AgentInboxEntry]) {
         for input in inputStalls.newlyStalled(in: Self.stallQueue(entries)) {
-            SessionSubmit.log(
-                "driver input \(input.inputID) unconfirmed session=\(sessionRef)")
-            whenLedgerSessionKnown { ledgerSessionId in
-                TimelineService.record(
-                    ledgerSessionId: ledgerSessionId,
-                    eventType: DrivenInputStalls.eventType,
-                    source: "galaxy-app/driven",
-                    detailData: input.detail)
-            }
+            record(input, as: DrivenInputStalls.eventType, "unconfirmed")
+        }
+    }
+
+    private func record(_ input: DrivenInputStalls.Input, as eventType: String, _ word: String) {
+        SessionSubmit.log("driver input \(input.inputID) \(word) session=\(sessionRef)")
+        whenLedgerSessionKnown { ledgerSessionId in
+            TimelineService.record(
+                ledgerSessionId: ledgerSessionId,
+                eventType: eventType,
+                source: "galaxy-app/driven",
+                detailData: input.detail)
         }
     }
 
@@ -1135,6 +1146,7 @@ class Session: Identifiable, ObservableObject {
         _ command: String,
         verifyAccepted: Bool = true,
         retry: SubmitRetryPolicy = .resubmit,
+        entryIDs: [UUID] = [],
         outcome: ((SubmitOutcome) -> Void)? = nil
     ) {
         guard isRunning && !hasExited else {
@@ -1145,7 +1157,7 @@ class Session: Identifiable, ObservableObject {
         commandBacklog.append(
             PendingCommand(
                 command: command, verifyAccepted: verifyAccepted,
-                retry: retry, outcome: outcome))
+                retry: retry, entryIDs: entryIDs, outcome: outcome))
         pumpCommands()
     }
 
@@ -1154,6 +1166,8 @@ class Session: Identifiable, ObservableObject {
         let command: String
         let verifyAccepted: Bool
         let retry: SubmitRetryPolicy
+        /// The inbox entries this carries.
+        let entryIDs: [UUID]
         let outcome: ((SubmitOutcome) -> Void)?
     }
 
@@ -1213,7 +1227,8 @@ class Session: Identifiable, ObservableObject {
         let deliver = { [self] (transcript: URL?) in
             deliverCommand(
                 next.command, verifyAccepted: next.verifyAccepted,
-                retry: next.retry, transcript: transcript, outcome: next.outcome)
+                retry: next.retry, transcript: transcript,
+                entryIDs: next.entryIDs, outcome: next.outcome)
         }
 
         // Only a send that will be confirmed from the transcript waits for it.
@@ -1253,7 +1268,8 @@ class Session: Identifiable, ObservableObject {
         case .type:
             deliverCommand(
                 reset.command, verifyAccepted: reset.verifyAccepted,
-                retry: reset.retry, transcript: nil, outcome: reset.outcome)
+                retry: reset.retry, transcript: nil,
+                entryIDs: reset.entryIDs, outcome: reset.outcome)
         case .release, .hold:
             giveUpReset(gate, verdict, outcome: reset.outcome)
         case .abandon:
@@ -1341,6 +1357,7 @@ class Session: Identifiable, ObservableObject {
         verifyAccepted: Bool,
         retry: SubmitRetryPolicy,
         transcript: URL?,
+        entryIDs: [UUID],
         outcome: ((SubmitOutcome) -> Void)?
     ) {
         // Capture pre-send turn state. If we're already in a turn,
@@ -1434,6 +1451,9 @@ class Session: Identifiable, ObservableObject {
         let receipt = verifiable
             ? transcript.map { ClaudeTranscriptReceipt(transcript: $0, prompt: command) }
             : nil
+        // Read before the write: a file this very prompt creates doesn't count.
+        let turnStartCounts = ClaudeTranscriptFinder.turnStartCounts(
+            inbox: !entryIDs.isEmpty, transcript: transcript)
 
         backend.deliverPrompt(
             command,
@@ -1442,8 +1462,19 @@ class Session: Identifiable, ObservableObject {
                 guard let self else { return false }
                 return self.isRunning && !self.hasExited
             },
-            verification: receipt.map(submitVerification),
+            willType: { [weak self] in
+                guard let self else { return }
+                self.typedEntryIDs.formUnion(entryIDs)
+                self.typedReceipts.typing(
+                    command, receipt: receipt, for: entryIDs,
+                    queued: self.inbox.entries.map(\.id))
+            },
+            verification: receipt.map {
+                submitVerification($0, turnStartCounts: turnStartCounts)
+            },
             retry: retry,
+            // Only a queued message waits out the long watch.
+            watchRounds: entryIDs.isEmpty ? 1 : AgentInboxConsumer.attemptCeiling,
             // Releases the lane on every path this seam can end on, including
             // the ones that never wrote — a gesture abandoned before its write
             // would otherwise hold everything behind it for the life of the
@@ -1575,13 +1606,9 @@ class Session: Identifiable, ObservableObject {
         turnID: String? = nil
     ) {
         // Deferred so it runs on the way out of every path, including the one
-        // just below that returns without a transition.
-        //
-        // That early return used to skip it, and the queue paid for it: an end
-        // arriving for a turn already closed is precisely when a message left
-        // over from a failed attempt gets its next chance, and it was the one
-        // moment nothing woke. "Wake liberally, gate strictly" only works if
-        // the waking is actually liberal.
+        // just below that returns without a transition: an end for a turn
+        // already closed is still a chance to send what waits. A message typed
+        // and lost isn't typed again; it stays marked for a person or sender.
         //
         // Unconditional, including the interrupt this app infers from a
         // keystroke rather than receives. Suppressing that one was tried and
@@ -2560,21 +2587,40 @@ extension Session: AgentInboxHost {
                 + "entr\(unit.entryIDs.count == 1 ? "y" : "ies") "
                 + "session=\(sessionRef) retry=\(unit.retry)")
 
+        typedEntryIDs.subtract(unit.entryIDs)
         sendCommand(
             unit.body,
             retry: unit.retry,
-            outcome: { outcome in
+            entryIDs: unit.entryIDs,
+            outcome: { [weak self] outcome in
                 switch outcome {
-                case .accepted:
-                    accepted(true)
-                case .unverifiable:
-                    // No report was ever possible for this send, so waiting
-                    // for one and retrying would only ever produce a
-                    // duplicate. The entry has done all it can and leaves.
+                // Unverifiable: no report was ever possible, so the entry has
+                // done all it can. Either way, no late cut-off watch is owed.
+                case .accepted, .unverifiable:
+                    self?.typedReceipts.remove(unit.entryIDs)
                     accepted(true)
                 case .unconfirmed, .abandoned:
                     accepted(false)
                 }
             })
+    }
+
+    func wasTyped(_ unit: AgentInboxUnit) -> Bool {
+        !typedEntryIDs.isDisjoint(with: unit.entryIDs)
+    }
+
+    func hasSinceArrived(_ entryID: UUID) -> Bool {
+        typedReceipts.hasArrived(entryID)
+    }
+
+    /// A late arrival is checked for a cut as any accepted send is, and a
+    /// driver's mark of unconfirmed is taken back.
+    func didDeliver(_ entryIDs: [UUID]) {
+        for send in typedReceipts.remove(entryIDs) {
+            watchForCutOff(send.prompt, receipt: send.receipt)
+        }
+        for input in inputStalls.confirmed(entryIDs) {
+            record(input, as: DrivenInputStalls.confirmedEventType, "confirmed")
+        }
     }
 }
