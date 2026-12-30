@@ -497,6 +497,74 @@ describe GalaxyLedger::Hooks::TurnState do
     end
   end
 
+  describe ".drop_taken_pending" do
+    drop_sid = "drop-taken-#{Random.rand(100000)}"
+
+    after_each do
+      GalaxyLedger::Hooks::TurnState.delete_pending(drop_sid)
+    end
+
+    # The pipe holds the reader until another message has replaced the file.
+    it "keeps a message set aside while the taken one is being judged" do
+      state = GalaxyLedger::Hooks::TurnState
+      with_queue_transcript([{"enqueue", "taken mid-turn"}, {"remove", "taken mid-turn"}]) do |t|
+        state.write_pending(drop_sid, "set aside later")
+        later = File.tempname("pending-later", ".json")
+        File.copy(state.pending_path(drop_sid), later)
+        state.write_pending(drop_sid, "taken mid-turn")
+
+        pipe = File.tempname("drop-transcript", ".pipe")
+        Process.run("mkfifo", [pipe]).success?.should be_true
+        script = %(exec 3>"$0"; cat "$1" > "$2"; cat "$3" >&3)
+        stash = state.pending_path(drop_sid).to_s
+        writer = Process.new("/bin/sh", ["-c", script, pipe, later, stash, t])
+        begin
+          state.drop_taken_pending(drop_sid, pipe, Time.utc)
+
+          state.peek_pending(drop_sid).should eq("set aside later")
+          writer.wait.success?.should be_true
+        ensure
+          writer.signal(Signal::KILL) unless writer.terminated?
+          File.delete?(later)
+          File.delete?(pipe)
+        end
+      end
+    end
+
+    it "drops the message the ending turn took" do
+      state = GalaxyLedger::Hooks::TurnState
+      with_queue_transcript([{"enqueue", "taken mid-turn"}, {"remove", "taken mid-turn"}]) do |t|
+        state.write_pending(drop_sid, "taken mid-turn")
+
+        state.drop_taken_pending(drop_sid, t, Time.utc)
+
+        state.pending?(drop_sid).should be_false
+      end
+    end
+
+    it "keeps a message the transcript can't speak for" do
+      state = GalaxyLedger::Hooks::TurnState
+      state.write_pending(drop_sid, "unverifiable")
+
+      state.drop_taken_pending(drop_sid, nil, Time.utc)
+
+      state.peek_pending(drop_sid).should eq("unverifiable")
+    end
+
+    # A dequeue after the turn ended is the message starting its own.
+    it "judges as of the turn's end, not as of now" do
+      state = GalaxyLedger::Hooks::TurnState
+      t0 = Time.utc - 1.minute
+      with_queue_transcript([{"enqueue", "next up", t0}, {"dequeue", "", t0 + 2.seconds}]) do |t|
+        state.write_pending(drop_sid, "next up")
+
+        state.drop_taken_pending(drop_sid, t, t0 + 1.second)
+
+        state.peek_pending(drop_sid).should eq("next up")
+      end
+    end
+  end
+
   describe ".claude_process?" do
     it "is false for a pid that is gone" do
       # Reaped, so the number is free — the closest thing to a

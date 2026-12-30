@@ -164,6 +164,36 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     end
   end
 
+  describe "when the waiting message goes between the check and the take" do
+    # A pipe for the set-aside file: it passes the check, and is removed once
+    # the hook has opened it, as another hook taking the message would.
+    it "opens nothing after a Stop" do
+      sid = "md-taken-#{Random.rand(100000)}"
+      GalaxyLedger::Database.create_session(sid)
+      flush_wal_for(sid)
+      GalaxyLedger::Hooks::TurnState.mark_closed_by_stop(sid)
+      Dir.mkdir_p(GalaxyLedger::Hooks::TurnState.pending_dir)
+      pipe = GalaxyLedger::Hooks::TurnState.pending_path(sid).to_s
+      Process.run("mkfifo", [pipe]).success?.should be_true
+      script = %(exec 3>"$0"; rm "$0"; printf '%s' "$1" >&3)
+      stash = {"user_message" => "queued prompt"}.to_json
+      other = Process.new("/bin/sh", ["-c", script, pipe, stash])
+
+      run_binary(["on-message-display"], stdin: {"session_id" => sid}.to_json)
+
+      File.exists?(pipe).should be_false
+      other.wait.success?.should be_true
+      GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
+    ensure
+      other.signal(Signal::KILL) if other && !other.terminated?
+      if s = sid
+        GalaxyLedger::Hooks::TurnState.delete(s)
+        GalaxyLedger::Hooks::TurnState.delete_pending(s)
+        GalaxyLedger::Hooks::TurnState.clear_closed_by_stop(s)
+      end
+    end
+  end
+
   # Two sends of one prompt delivered together, their queue records holding no
   # text, leave the second set aside. A late hook for the cleared conversation
   # must not open a turn from it.

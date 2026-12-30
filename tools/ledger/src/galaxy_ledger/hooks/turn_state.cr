@@ -185,6 +185,25 @@ module GalaxyLedger
         # Best-effort — stale files are harmless
       end
 
+      # Discard the stashed prompt if the turn now ending took it. Stop calls this
+      # while the state file stands, so no display event finds it still waiting.
+      def self.drop_taken_pending(
+        claude_session_id : String,
+        transcript_path : String?,
+        ended_at : Time,
+      )
+        path = pending_path(claude_session_id)
+        judged = File.info?(path).try(&.modification_time)
+        prompt = peek_pending(claude_session_id)
+        return unless judged && prompt
+        return unless TranscriptScanner.queue_state(transcript_path, prompt, ended_at).gone?
+
+        # One set aside during the transcript read hasn't been judged.
+        File.delete(path) if File.info?(path).try(&.modification_time) == judged
+      rescue
+        # Best-effort — `open_pending` judges whatever is left
+      end
+
       # Whether a prompt is waiting to become a turn.
       def self.pending?(claude_session_id : String) : Bool
         File.exists?(pending_path(claude_session_id))

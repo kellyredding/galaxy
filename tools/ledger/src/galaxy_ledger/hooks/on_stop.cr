@@ -115,6 +115,7 @@ module GalaxyLedger
 
         # Before the state file goes, so a display event never finds neither.
         TurnState.mark_closed_by_stop(stdin_sid)
+        TurnState.drop_taken_pending(stdin_sid, @transcript_path, ended_at)
 
         ended =
           if state = TurnState.read(stdin_sid)

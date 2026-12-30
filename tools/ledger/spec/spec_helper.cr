@@ -554,7 +554,9 @@ end
 #
 # Several copies can also run at once: each reads its input first, then appends
 # its whole record under a lock, so no record lands inside another's.
-def with_recorded_timeline(&)
+#
+# `then_run` is sh run after each record, with the record's arguments in "$*".
+def with_recorded_timeline(then_run : String = "", &)
   log = Path.new(Dir.tempdir) /
         "galaxy-ledger-timeline-#{Random.rand(100000)}.log"
   lock = "#{log}.lock"
@@ -569,6 +571,7 @@ def with_recorded_timeline(&)
   until mkdir "#{lock}" 2>/dev/null || [ $((n += 1)) -gt 6000 ]; do sleep 0.01; done
   printf '%s\\n%s\\n' "$*" "$body" >> "#{log}"
   rmdir "#{lock}" 2>/dev/null
+  #{then_run}
   exit 0
   SH
   File.chmod(SPEC_TIMELINE_NOOP, 0o755)

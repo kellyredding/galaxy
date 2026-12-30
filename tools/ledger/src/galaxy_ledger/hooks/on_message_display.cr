@@ -48,8 +48,8 @@ module GalaxyLedger
         # being displayed is the hook's own message, not the agent starting
         # another. A prompt Stop set aside but could not open is different:
         # its turn is what comes next, and this is what opens it.
-        return if TurnState.closed_by_stop?(stdin_sid) &&
-                  !TurnState.pending?(stdin_sid)
+        closed = TurnState.closed_by_stop?(stdin_sid)
+        return if closed && !TurnState.pending?(stdin_sid)
 
         claude_pid = Process.ppid.to_i64
         env_session_id = ENV[Resolver::ENV_SESSION_ID_KEY]?
@@ -66,7 +66,12 @@ module GalaxyLedger
         # this is that message being picked up. Empty when the agent is
         # speaking for some other reason — a turn with no text is still
         # better than a turn nobody can see.
-        prompt = TurnState.take_pending(stdin_sid) || ""
+        prompt = TurnState.take_pending(stdin_sid)
+
+        # After a Stop, the waiting prompt was the only reason to go on. Gone
+        # since, it was dropped as answered or its turn is already open.
+        return if closed && prompt.nil?
+        prompt ||= ""
 
         uuid = UUID.random.to_s
         record_turn_initiated(ledger_session_id, uuid, prompt)

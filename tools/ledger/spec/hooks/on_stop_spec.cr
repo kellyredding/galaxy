@@ -1,5 +1,52 @@
 require "../spec_helper"
 
+# Ends the turn and runs the display hook as soon as its state file has gone,
+# from the record of its end, which Stop starts before removing the file.
+private def stop_with_display_in_gap(sid : String, transcript : String)
+  shown = File.tempname("display-in-gap", ".shown")
+  display_in_gap = <<-SH
+    case "$*" in *"--event-type turn:completed "*)
+      n=0
+      while [ -e "#{GalaxyLedger::Hooks::TurnState.state_path(sid)}" ] && [ $((n += 1)) -le 6000 ]; do sleep 0.01; done
+      printf '%s' '{"session_id":"#{sid}"}' | "#{BINARY_PATH}" on-message-display
+      : > "#{shown}"
+    esac
+    SH
+
+  with_recorded_timeline(display_in_gap) do
+    run_binary(["on-stop"], stdin: {
+      "session_id"             => sid,
+      "transcript_path"        => transcript,
+      "last_assistant_message" => "Done.",
+    }.to_json)
+
+    deadline = Time.monotonic + 1.minute
+    until File.exists?(shown)
+      raise "the display hook never ran" if Time.monotonic > deadline
+      sleep 5.milliseconds
+    end
+  end
+ensure
+  File.delete?(shown) if shown
+end
+
+# A transcript that is a named pipe nothing is written to: whatever reads it
+# waits, and `reading` appears once something has opened it.
+private def with_held_transcript(&)
+  pipe = File.tempname("stop-transcript", ".pipe")
+  reading = "#{pipe}.reading"
+  Process.run("mkfifo", [pipe]).success?.should be_true
+  writer = Process.new("/bin/sh", ["-c", %(exec 3>"$0"; : > "$1"; exec sleep 600), pipe, reading])
+  begin
+    yield pipe, reading
+  ensure
+    writer.signal(Signal::KILL) rescue nil
+    writer.wait
+    File.delete?(pipe)
+    File.delete?(reading)
+  end
+end
+
 describe "OnStop GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
     ENV["GALAXY_SKIP_HOOKS"] = "1"
@@ -919,6 +966,122 @@ describe "OnStop turn state consumption" do
       ).should be_false
       GalaxyLedger::Hooks::TurnState
         .take_pending(test_session_id).should be_nil
+    end
+  end
+
+  it "opens no turn when the display hook runs as the state file goes" do
+    with_queue_transcript([{"enqueue", "taken mid-turn"}, {"remove", "taken mid-turn"}]) do |t|
+      GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
+      GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "taken mid-turn")
+      flush_wal
+
+      stop_with_display_in_gap(test_session_id, t)
+
+      GalaxyLedger::Hooks::TurnState.exists?(test_session_id).should be_false
+      GalaxyLedger::Hooks::TurnState.pending?(test_session_id).should be_false
+    end
+  end
+
+  # The gap above closes too fast to notice a drop made just after the file
+  # goes, so this compares when each folder last lost a file.
+  it "drops the taken message before the state file goes" do
+    with_queue_transcript([{"enqueue", "taken mid-turn"}, {"remove", "taken mid-turn"}]) do |t|
+      GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
+      GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "taken mid-turn")
+      flush_wal
+
+      run_binary(["on-stop"], stdin: {"session_id" => test_session_id, "transcript_path" => t}.to_json)
+
+      GalaxyLedger::Hooks::TurnState.exists?(test_session_id).should be_false
+      GalaxyLedger::Hooks::TurnState.pending?(test_session_id).should be_false
+      dropped = File.info(GalaxyLedger::Hooks::TurnState.pending_dir).modification_time
+      ended = File.info(GalaxyLedger::Hooks::TurnState.dir).modification_time
+      dropped.should be < ended
+    end
+  end
+
+  # Its own prompt hook runs on delivery, just after Stop ends.
+  it "leaves another waiting message to open its own turn" do
+    with_queue_transcript([
+      {"enqueue", "taken mid-turn"},
+      {"enqueue", "still waiting"},
+      {"remove", "taken mid-turn"},
+    ]) do |t|
+      GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
+      GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "taken mid-turn")
+      flush_wal
+
+      stop_with_display_in_gap(test_session_id, t)
+      run_binary(["on-user-prompt-submit"], stdin: {
+        "session_id" => test_session_id,
+        "prompt"     => "still waiting",
+      }.to_json)
+
+      GalaxyLedger::Hooks::TurnState.read(test_session_id).not_nil!
+        .user_message.should eq("still waiting")
+    end
+  end
+
+  it "still opens the second of two messages with the same words" do
+    with_queue_transcript([
+      {"enqueue", "carry on"},
+      {"remove", "carry on"},
+      {"enqueue", "carry on"},
+    ]) do |t|
+      GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
+      GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "carry on")
+      flush_wal
+
+      stop_with_display_in_gap(test_session_id, t)
+
+      GalaxyLedger::Hooks::TurnState.read(test_session_id).not_nil!
+        .user_message.should eq("carry on")
+    end
+  end
+
+  it "loses nothing when killed while judging the set-aside message" do
+    GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
+    GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "still waiting")
+    flush_wal
+
+    ENV.delete("GALAXY_LEDGER_SKIP_CLI") # as run_binary does, so this runs alone
+    with_held_transcript do |pipe, reading|
+      stop = Process.new(BINARY_PATH.to_s, ["on-stop"], env: binary_env,
+        input: IO::Memory.new({"session_id" => test_session_id, "transcript_path" => pipe}.to_json),
+        output: Process::Redirect::Close, error: Process::Redirect::Close)
+      begin
+        deadline = Time.monotonic + 1.minute
+        until File.exists?(reading) || stop.terminated? || Time.monotonic > deadline
+          sleep 5.milliseconds
+        end
+        File.exists?(reading).should be_true
+      ensure
+        stop.signal(Signal::KILL) rescue nil
+        stop.wait
+      end
+
+      GalaxyLedger::Hooks::TurnState.read(test_session_id).not_nil!
+        .uuid.should eq("ending-uuid")
+      GalaxyLedger::Hooks::TurnState.peek_pending(test_session_id)
+        .should eq("still waiting")
+    end
+  end
+
+  it "still ends the turn when the set-aside message can't be dropped" do
+    with_queue_transcript([{"enqueue", "taken mid-turn"}, {"remove", "taken mid-turn"}]) do |t|
+      GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
+      GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "taken mid-turn")
+      flush_wal
+
+      File.chmod(GalaxyLedger::Hooks::TurnState.pending_dir, 0o500)
+      begin
+        run_binary(["on-stop"], stdin: {"session_id" => test_session_id, "transcript_path" => t}.to_json)
+
+        GalaxyLedger::Hooks::TurnState.exists?(test_session_id).should be_false
+        GalaxyLedger::Hooks::TurnState.pending?(test_session_id).should be_true
+      ensure
+        File.chmod(GalaxyLedger::Hooks::TurnState.pending_dir, 0o755)
+      end
     end
   end
 
