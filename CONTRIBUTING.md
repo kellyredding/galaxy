@@ -64,11 +64,11 @@ make check  # Runs lint + build + test
 
 ### This repository is public
 
-It is a personal toolkit, so it names its own author and its own paths freely.
-It must not name an employer, their repositories, or their infrastructure —
-and those arrive through example output and spec fixtures rather than through
-anything deliberate, because the easiest example to write is whatever happened
-to be on screen.
+It is a personal toolkit, so it names its own author and its own paths freely,
+but a full home folder only as the table's placeholder. It must not name an
+employer, their repositories, or their infrastructure — and those arrive through
+example output and spec fixtures rather than through anything deliberate,
+because the easiest example to write is whatever happened to be on screen.
 
 Use placeholders instead:
 

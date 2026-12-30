@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Galaxy's half of scripts/check-disclosure.sh (ReleaseKit's README, "Private
-# details"). It may name its author and any path, but never an employer.
+# details"). It may name its author, but never an employer or a real home folder.
 
 # shellcheck disable=SC2034,SC2088 # ReleaseKit's half reads it, and expands the ~ itself
 RK_PRIVATE_LISTS=("denylisted term|GALAXY_DENYLIST|~/.claude/galaxy/denylist.txt|patterns|any-case")
@@ -19,6 +19,9 @@ rk_disclosure_kinds() {
   rk_disclosure_kind "cloud account identifier" "" "(^|[[:space:]\"'=(,:])[0-9]{12}(\$|[[:space:]\"'),;])"
   rk_disclosure_kind "cloud resource name" "" 'a[r]n:[a-z-]*:'
   rk_disclosure_kind "internal hostname" "" '\.(internal|corp|intranet)\b'
+  # Only the made-up names the examples here use, each as written. The check of
+  # a release's archive allows these and no others.
+  rk_disclosure_homes "home folder" 'foo' 'me' 'someone' 'user' 'you'
 
   rk_disclosure_kind "private key block" "" 'BEGIN [A-Z ]*PRIVATE KEY'
   rk_disclosure_kind "bearer or api token" "" \

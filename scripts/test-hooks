@@ -127,6 +127,18 @@ th_check "refuses a staged word that is gone from the disk" th_refused "plan.txt
 th_check "passes with an untracked file the commit doesn't take" \
   th_commit_line stray.txt "host = $quad" unstaged
 
+# Put together here too. The name starts as a placeholder does, so only a whole
+# one passes.
+home="$(printf '/%s/%s' Users meg.okafor)"
+th_commit_line notes.txt "cd $home/projects" || true
+th_check "refuses a staged home folder, by its place and kind" \
+  eval 'th_refused "notes.txt:" && th_says "home folder" && ! grep -qF "$home" "$tmp/out"'
+th_commit_line notes.txt "cd $(printf '/%s/%s' Users k)/projects" || true
+th_check "refuses a home folder of one letter, an initial" \
+  eval 'th_refused "notes.txt:" && th_says "home folder"'
+th_check "passes the placeholder home folders the examples here use" \
+  th_commit_line notes.txt "$(printf '/Users/%s/projects ' foo me someone user you)"
+
 th_git commit --quiet --allow-empty -m "test(hooks): a plain line" -m "Asked for by the $word team."
 th_check "refuses a message with a word on the list, by its place alone" th_refused "the message:3"
 

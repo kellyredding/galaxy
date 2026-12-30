@@ -22,7 +22,7 @@ describe Galaxy::SelfLocator do
   end
 
   it "lists a nested Claude Code first, then the one above it, then the environment's session" do
-    tree = {100_i64 => {95_i64, "/bin/zsh"}, 95_i64 => {90_i64, "/Users/k/.local/share/claude/versions/2.1.337"},
+    tree = {100_i64 => {95_i64, "/bin/zsh"}, 95_i64 => {90_i64, "/Users/you/.local/share/claude/versions/2.1.337"},
             90_i64 => {85_i64, "/bin/bash"}, 85_i64 => {1_i64, "claude"}}
     ledger = {"--pid 95" => 901_i64, "--pid 85" => 830_i64, "--session env-id" => 830_i64}
     locate(tree, ledger, "env-id").should eq([901_i64, 830_i64])
@@ -41,8 +41,8 @@ describe Galaxy::SelfLocator do
   it "recognises Claude Code by name or by its versioned binary" do
     Galaxy::SelfLocator.claude?("claude").should be_true
     Galaxy::SelfLocator.claude?("/opt/homebrew/bin/claude").should be_true
-    Galaxy::SelfLocator.claude?("/Users/k/.local/share/claude/versions/2.1.337").should be_true
-    Galaxy::SelfLocator.claude?("/Users/k/.claude/galaxy/bin/galaxy-ledger").should be_false
+    Galaxy::SelfLocator.claude?("/Users/you/.local/share/claude/versions/2.1.337").should be_true
+    Galaxy::SelfLocator.claude?("/Users/you/.claude/galaxy/bin/galaxy-ledger").should be_false
     Galaxy::SelfLocator.claude?("claude-persona").should be_false
   end
 end
