@@ -429,7 +429,7 @@ describe "CLI artifact commands", tags: "integration" do
             detail["artifact_number"].as_i
               .should eq(1)
           end
-        when timeout(2.seconds)
+        when timeout(1.minute)
           fail "Timed out waiting for socket event"
         end
       ensure
@@ -558,7 +558,7 @@ describe "CLI artifact commands", tags: "integration" do
             detail["artifact_number"].as_i
               .should eq(1)
           end
-        when timeout(2.seconds)
+        when timeout(1.minute)
           fail "Timed out waiting for socket event"
         end
       ensure
@@ -1036,7 +1036,7 @@ describe "CLI artifact commands", tags: "integration" do
             detail["artifact_number"].as_i
               .should eq(1)
           end
-        when timeout(2.seconds)
+        when timeout(1.minute)
           fail "Timed out waiting for socket event"
         end
       ensure
@@ -1114,7 +1114,7 @@ describe "CLI artifact commands", tags: "integration" do
             detail["artifact_number"].as_i
               .should eq(1)
           end
-        when timeout(2.seconds)
+        when timeout(1.minute)
           fail "Timed out waiting for socket event"
         end
       ensure

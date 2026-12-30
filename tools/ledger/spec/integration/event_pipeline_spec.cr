@@ -47,11 +47,12 @@ end
 
 # The hook's galaxy-timeline runs detached, so its line lands after the hook
 # exits: waits for one holding `event`, up to a guard against a hang.
-private def await_timeline(log_path : Path, event : String, guard = 5.seconds) : Array(String)
+private def await_timeline(log_path : Path, event : String, guard = 1.minute) : Array(String)
   deadline = Time.monotonic + guard
   loop do
     lines = read_timeline_log(log_path)
-    return lines if lines.any?(&.includes?(event)) || Time.monotonic > deadline
+    return lines if lines.any?(&.includes?(event))
+    raise "no #{event} came to the timeline log within #{guard}" if Time.monotonic > deadline
     sleep 10.milliseconds
   end
 end

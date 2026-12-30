@@ -245,12 +245,13 @@ end
 # process retitles itself; yielded once ps shows it under that title.
 private def with_titled_process(title : String, &)
   process = Process.new("/bin/bash",
-    args: ["-c", "exec -a #{Process.quote(title)} /bin/sleep 30"],
+    args: ["-c", "exec -a #{Process.quote(title)} /bin/sleep 600"],
     output: Process::Redirect::Close,
     error: Process::Redirect::Close)
   pid = process.pid.to_i64
 
-  40.times do
+  deadline = Time.monotonic + 1.minute
+  until Time.monotonic > deadline
     comm = GalaxyLedger::Hooks::NestedSession.ps_info(pid).try(&.comm)
     break if comm.try(&.includes?("claude"))
     sleep 25.milliseconds

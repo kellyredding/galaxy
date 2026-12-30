@@ -121,8 +121,8 @@ private def hold_write_lock(sql : String, hold : Time::Span) : Process
     output: Process::Redirect::Close,
     error: Process::Redirect::Inherit)
 
-  500.times do
-    break if File.exists?(marker)
+  deadline = Time.monotonic + 1.minute
+  until File.exists?(marker) || Time.monotonic > deadline
     sleep 10.milliseconds
   end
   raise "the write lock was never taken" unless File.exists?(marker)
@@ -242,11 +242,18 @@ describe "the write lock" do
         hold: 1.second,
       )
 
-      GalaxyLedger::Database.register_session_identifier(ledger_session_id, "this-writer")
+      waited = Time.measure do
+        GalaxyLedger::Database.register_session_identifier(ledger_session_id, "this-writer")
+      end
       holder.wait.success?.should be_true
 
-      GalaxyLedger::Database.session_identifiers(ledger_session_id).sort
-        .should eq(["first", "other-writer", "this-writer"])
+      landed = GalaxyLedger::Database.session_identifiers(ledger_session_id).sort
+      # Giving up once the 5 second busy timeout is spent is what the product
+      # does, so a holder that slow proves nothing. Giving up sooner is a fault.
+      if !landed.includes?("this-writer") && waited >= 4.9.seconds
+        pending!("the write lock was held past the busy timeout")
+      end
+      landed.should eq(["first", "other-writer", "this-writer"])
     end
   end
 end

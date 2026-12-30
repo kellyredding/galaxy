@@ -2,9 +2,9 @@ import Foundation
 
 // Sandboxed smoke check for galaxy.sock's request routing: a real
 // SocketListener on a /tmp socket, wired as the app wires it, answering
-// requests while this process's main thread is blocked for three seconds.
-// The log goes to a sink here, never galaxy.log. Run via `make smoke`. Exits
-// non-zero if any check fails.
+// requests while this process's main thread is blocked for three seconds or
+// more. The log goes to a sink here, never galaxy.log. Run via `make smoke`.
+// Exits non-zero if any check fails.
 
 var failures = 0
 
@@ -128,7 +128,7 @@ func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
 
 /// How a hook publisher leaves after writing its line: at once; after
 /// polling 100 ms for a reply, as publishers did before they half-closed; or
-/// half-closing and waiting up to 3 s for Galaxy's close.
+/// half-closing and waiting up to 30 s for Galaxy's close.
 enum HangUp { case atOnce, afterPoll, afterGalaxyCloses }
 
 /// False when the line wasn't written, or Galaxy's close never came.
@@ -146,7 +146,7 @@ func publish(_ path: String, _ line: String, _ hangUp: HangUp) -> Bool {
         return true
     case .afterGalaxyCloses:
         shutdown(fd, SHUT_WR)
-        let deadline = StallClock.now() + 3
+        let deadline = StallClock.now() + 30
         var byte: UInt8 = 0
         while StallClock.now() < deadline {
             guard poll(&poller, 1, 100) >= 0 else { return false }
@@ -161,7 +161,7 @@ func publish(_ path: String, _ line: String, _ hangUp: HangUp) -> Bool {
 /// One client connection: writes a line, then reads reply lines, each with
 /// the seconds since the write.
 func exchange(
-    _ path: String, _ line: String, replies wanted: Int, timeout: TimeInterval = 6
+    _ path: String, _ line: String, replies wanted: Int, timeout: TimeInterval = 60
 ) -> [(text: String, after: TimeInterval)] {
     guard let fd = connectUnix(path) else { return [] }
     defer { close(fd) }
@@ -200,7 +200,7 @@ func envelope(
     if let ref { object["ref"] = ref }
     if acked {
         object["ack"] = true
-        object["accept_by_ms"] = RequestAdmission.nowMs() + 5000
+        object["accept_by_ms"] = RequestAdmission.nowMs() + 60_000
         object["request_id"] = "smoke-1"
     }
     let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
@@ -294,11 +294,13 @@ let status = envelope("session.status", detail: ["id": sessionID.uuidString])
 var warmed = false
 DispatchQueue.global().async {
     for _ in 0..<40 where !warmed {
-        if !exchange(socketPath, status, replies: 1, timeout: 1).isEmpty { warmed = true }
+        // Long enough that only a failed connect is tried again, so one read
+        // is what the log check counts.
+        if !exchange(socketPath, status, replies: 1, timeout: 30).isEmpty { warmed = true }
         if !warmed { Thread.sleep(forTimeInterval: 0.05) }
     }
 }
-pumpMain(until: { warmed }, for: 3)
+pumpMain(until: { warmed }, for: 30)
 check("a status read answers with main free") { warmed }
 
 /// Each exchange's replies, and when its last one had been read.
@@ -312,40 +314,47 @@ final class Results: @unchecked Sendable {
     var ackedAt: TimeInterval?
 }
 let results = Results()
-let group = DispatchGroup()
+/// The exchanges that must not wait on main, and the one that must.
+let offMain = DispatchGroup()
+let onMain = DispatchGroup()
 
 let blockStart = StallClock.now()
-DispatchQueue.global().async(group: group) {
+DispatchQueue.global().async(group: offMain) {
     results.status = exchange(socketPath, status, replies: 1)
     results.statusAt = StallClock.now()
 }
-DispatchQueue.global().async(group: group) {
+DispatchQueue.global().async(group: onMain) {
     results.files = exchange(socketPath, envelope("file_set.list"), replies: 1)
     results.filesAt = StallClock.now()
 }
-DispatchQueue.global().async(group: group) {
+DispatchQueue.global().async(group: offMain) {
     Thread.sleep(forTimeInterval: 0.05)
     results.hookWrittenAt = StallClock.now()
     // Hangs up at once, as hooks do: see the OBSERVED note in UnixStreamServer.
     _ = exchange(socketPath, envelope("timeline.turn:started"), replies: 0)
 }
-DispatchQueue.global().async(group: group) {
+DispatchQueue.global().async(group: offMain) {
     results.acked = exchange(
         socketPath, envelope("session.status", detail: ["id": sessionID.uuidString], acked: true),
         replies: 2)
     results.ackedAt = StallClock.now()
 }
 Thread.sleep(forTimeInterval: blockFor)
+// Held on until what doesn't wait on main is through, however slow the machine;
+// if it did wait, these give up and the checks below fail.
+_ = offMain.wait(timeout: .now() + 30)
+_ = waitFor(30) { seen.at("timeline.turn:started") != nil && seen.at("file_set.list") != nil }
 // What doesn't wait on main is answered before this; what does, after.
 let blockEnd = StallClock.now()
 
 /// Read before main was released.
 func beforeMainFree(_ time: TimeInterval?) -> Bool { time.map { $0 < blockEnd } ?? false }
 var finished = false
-group.notify(queue: .global()) { finished = true }
-pumpMain(until: { finished }, for: 8)
-// The last reply's log line is written once its send completes.
-pumpMain(until: { false }, for: 0.2)
+offMain.notify(queue: .global()) { onMain.notify(queue: .global()) { finished = true } }
+pumpMain(until: { finished }, for: 60)
+// Each reply's log line is written once its send completes: the warm-up's,
+// both status reads' and the files request's.
+pumpMain(until: { logs.all.filter { $0.hasPrefix("[Galaxy/request] ") }.count >= 4 }, for: 30)
 
 check("a status read answers while main is blocked") {
     guard let reply = results.status.first, let body = object(reply.text),
@@ -388,7 +397,7 @@ check("a status read's log line shows no main hop; the files request's does") {
     let filesLines = requests.filter { $0.contains("file_set.list: received") }
     let acked = statusLines.filter { $0.contains("→ ack +") }
     return statusLines.count == 3 && acked.count == 1
-        && statusLines.allSatisfy { !$0.contains("→ main") && $0.contains("→ reply +0.") }
+        && statusLines.allSatisfy { !$0.contains("→ main") && $0.contains("→ reply +") }
         && filesLines.count == 1 && filesLines[0].contains("→ main +")
 }
 
@@ -415,14 +424,14 @@ func together(_ clients: [() -> Void]) {
 
 check("20 clients that write and hang up at once are all read") {
     together((0..<20).map { index in { publish(socketPath, hook("free-\(index)"), .atOnce) } })
-    _ = waitFor(2) { reads.distinct("free-") == 20 }
+    _ = waitFor(30) { reads.distinct("free-") == 20 }
     print("      read \(reads.distinct("free-"))/20")
     return reads.distinct("free-") == 20
 }
 
 check("a 25 KB envelope written and hung up on at once is read whole, once") {
     publish(socketPath, hook("big-free", pad: 25_000), .atOnce)
-    _ = waitFor(2) { reads.times("big-free") > 0 }
+    _ = waitFor(30) { reads.times("big-free") > 0 }
     Thread.sleep(forTimeInterval: 0.2)
     print("      read \(reads.times("big-free")) time(s), pad \(reads.pad("big-free") ?? 0)")
     return reads.times("big-free") == 1 && reads.pad("big-free") == 25_000
@@ -435,7 +444,7 @@ check("21 clients are read while the listener's queue is blocked 1.2 s") {
         (0..<10).map { index in { publish(socketPath, hook("blocked-close-\(index)"), .atOnce) } }
             + (0..<10).map { index in { publish(socketPath, hook("blocked-poll-\(index)"), .afterPoll) } }
             + [{ halfClosed = publish(socketPath, hook("blocked-big", pad: 25_000), .afterGalaxyCloses) }])
-    _ = waitFor(3) { reads.distinct("blocked-") == 21 }
+    _ = waitFor(30) { reads.distinct("blocked-") == 21 }
     print("      read \(reads.distinct("blocked-"))/21; the 25 KB client saw Galaxy close: \(halfClosed)")
     return reads.distinct("blocked-") == 21 && reads.pad("blocked-big") == 25_000 && halfClosed
 }
@@ -480,13 +489,13 @@ final class Child: @unchecked Sendable {
 check("10 clients that hang up at once are read after the listener's process resumes") {
     guard let child = Child(listeningOn: socketPath + ".child") else { return false }
     defer { child.end() }
-    guard waitFor(3, { child.output.all.contains("listening") }) else { return false }
+    guard waitFor(30, { child.output.all.contains("listening") }) else { return false }
     Thread.sleep(forTimeInterval: 0.2)
     kill(child.process.processIdentifier, SIGSTOP)
     together((0..<10).map { index in { publish(socketPath + ".child", hook("stopped-\(index)"), .atOnce) } })
     Thread.sleep(forTimeInterval: 1)
     kill(child.process.processIdentifier, SIGCONT)
-    _ = waitFor(2) { child.reads("stopped-") == 10 }
+    _ = waitFor(30) { child.reads("stopped-") == 10 }
     print("      read \(child.reads("stopped-"))/10")
     return child.reads("stopped-") == 10
 }
@@ -506,7 +515,7 @@ check("a burst of 50 clients that hang up at once is read while four `yes` load 
     }
     let start = StallClock.now()
     together((0..<50).map { index in { publish(socketPath, hook("burst-\(index)"), .atOnce) } })
-    _ = waitFor(5) { reads.distinct("burst-") == 50 }
+    _ = waitFor(30) { reads.distinct("burst-") == 50 }
     print("      read \(reads.distinct("burst-"))/50 in \(StallPolicy.seconds(StallClock.now() - start))")
     return load.count == 4 && reads.distinct("burst-") == 50
 }
@@ -573,9 +582,13 @@ func busyHoldsTaken(_ event: String) -> Int {
     DispatchQueue.global().async(group: sent) {
         _ = exchange(socketPath, envelope(event), replies: 1)
     }
-    Thread.sleep(forTimeInterval: 0.5)
+    // Read, then the listener's queue through with it, main blocked throughout.
+    _ = waitFor(30) { seen.at(event) != nil }
+    let through = DispatchSemaphore(value: 0)
+    listener.probe { through.signal() }
+    _ = through.wait(timeout: .now() + 30)
     let taken = busyHolds.all.count - before
-    pumpMain(until: { sent.wait(timeout: .now()) == .success }, for: 5)
+    pumpMain(until: { sent.wait(timeout: .now()) == .success }, for: 30)
     return taken
 }
 

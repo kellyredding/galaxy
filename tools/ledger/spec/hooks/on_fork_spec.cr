@@ -177,7 +177,7 @@ describe "OnFork adopting a fork that replaced its parent" do
           f.puts(%|{"type":"continued-in","sessionId":"#{parent_sid}","continuedInSessionId":"#{fork_sid}"}|)
         end
       end
-      run_on_fork(fork_sid, path, {"GALAXY_FORK_HANDOFF_WAIT_MS" => "3000"})
+      run_on_fork(fork_sid, path, {"GALAXY_FORK_HANDOFF_WAIT_MS" => "60000"})
     end
 
     GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!

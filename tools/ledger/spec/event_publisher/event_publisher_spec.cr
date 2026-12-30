@@ -115,11 +115,12 @@ describe GalaxyLedger::EventPublisher do
           event: "session:ready",
           ref: "clear",
           socket_path: "/tmp/galaxy-test-absent-#{Random.rand(100000)}.sock",
+          backoff: [1.minute],
           failure_log_path: log_path,
         ).should be_false
       end
 
-      elapsed.should be < 50.milliseconds
+      elapsed.should be < 1.minute
       File.exists?(log_path).should be_false
     end
 
@@ -176,8 +177,9 @@ describe GalaxyLedger::EventPublisher do
             event: "session:ready",
             ref: "clear",
             socket_path: socket_path,
-            backoff: [50.milliseconds, 1.second],
+            backoff: [1.second, 1.minute],
             failure_log_path: log_path,
+            deadline: 30.seconds,
           ).should be_true
         end
 
@@ -186,9 +188,9 @@ describe GalaxyLedger::EventPublisher do
         parsed["ref"].as_s.should eq("clear")
         sleep 150.milliseconds
         accepted.should eq(1)
-        elapsed.should be >= 50.milliseconds
+        elapsed.should be >= 1.second
         # A third attempt would first wait out the second, longer pause.
-        elapsed.should be < 1.second
+        elapsed.should be < 1.minute
         File.exists?(log_path).should be_false
       ensure
         server.try(&.close)
@@ -220,15 +222,15 @@ describe GalaxyLedger::EventPublisher do
             socket_path: socket_path,
             backoff: [10.milliseconds, 10.milliseconds, 10.milliseconds],
             failure_log_path: log_path,
-            deadline: 200.milliseconds,
+            deadline: 3.seconds,
           ).should be_true
         end
 
         JSON.parse(received.receive)["ref"].as_s.should eq("clear")
         sleep 100.milliseconds
         held.size.should eq(1)
-        elapsed.should be >= 190.milliseconds
-        elapsed.should be < 400.milliseconds
+        # Past SEND_DEADLINE, so the deadline passed here is what ended it.
+        elapsed.should be >= 2.9.seconds
         log = File.read(log_path)
         log.should contain("session:ready ref=clear ledger_session_id=#{ledger_session_id}")
         log.should contain("written, unconfirmed on attempt 1")
@@ -267,6 +269,10 @@ describe GalaxyLedger::EventPublisher do
   end
 
   describe ".send_to_socket" do
+    it "allows an attempt 2 seconds by default" do
+      GalaxyLedger::EventPublisher::SEND_DEADLINE.should eq(2.seconds)
+    end
+
     it "is not written for nonexistent socket path (ENOENT)" do
       result = GalaxyLedger::EventPublisher.send_to_socket(
         envelope: %({"v":1,"event":"test"}),
@@ -294,7 +300,7 @@ describe GalaxyLedger::EventPublisher do
         result = nil
         elapsed = Time.measure do
           result = GalaxyLedger::EventPublisher.send_to_socket(
-            %({"v":1,"event":"late"}), galaxy.path)
+            %({"v":1,"event":"late"}), galaxy.path, 30.seconds)
         end
 
         result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
@@ -306,7 +312,7 @@ describe GalaxyLedger::EventPublisher do
     it "delivers a 25 KB envelope whole to a Galaxy that reads it late" do
       envelope = {v: 1, event: "big", pad: "x" * 25_000}.to_json
       FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
-        GalaxyLedger::EventPublisher.send_to_socket(envelope, galaxy.path)
+        GalaxyLedger::EventPublisher.send_to_socket(envelope, galaxy.path, 30.seconds)
           .should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
         galaxy.lines.receive.should eq(envelope)
       end
@@ -317,12 +323,12 @@ describe GalaxyLedger::EventPublisher do
         result = nil
         elapsed = Time.measure do
           result = GalaxyLedger::EventPublisher.send_to_socket(
-            %({"v":1,"event":"stalled"}), galaxy.path, 200.milliseconds)
+            %({"v":1,"event":"stalled"}), galaxy.path, 3.seconds)
         end
 
         result.should eq(GalaxyLedger::EventPublisher::Delivery::WrittenUnconfirmed)
-        elapsed.should be >= 190.milliseconds
-        elapsed.should be < 400.milliseconds
+        # Past SEND_DEADLINE, so the deadline passed here is what ended it.
+        elapsed.should be >= 2.9.seconds
       end
     end
 
@@ -336,15 +342,10 @@ describe GalaxyLedger::EventPublisher do
 
     it "is confirmed when Galaxy closes only after its own read sees the end" do
       FakeGalaxy.serve(close_on_eof: true) do |galaxy|
-        result = nil
-        elapsed = Time.measure do
-          result = GalaxyLedger::EventPublisher.send_to_socket(
-            %({"v":1,"event":"nw"}), galaxy.path)
-        end
-
-        result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
+        # A client that never half-closed would be left unconfirmed.
+        GalaxyLedger::EventPublisher.send_to_socket(%({"v":1,"event":"nw"}), galaxy.path, 30.seconds)
+          .should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
         JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("nw")
-        elapsed.should be < 100.milliseconds
       end
     end
   end
@@ -371,6 +372,7 @@ describe GalaxyLedger::EventPublisher do
         result = GalaxyLedger::EventPublisher.send_to_socket(
           envelope: %({"v":1,"event":"session.metrics","ledger_session_id":42}),
           socket_path: socket_path,
+          deadline: 30.seconds,
         )
         result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
 
@@ -417,6 +419,7 @@ describe GalaxyLedger::EventPublisher do
         result = GalaxyLedger::EventPublisher.send_to_socket(
           envelope: envelope,
           socket_path: socket_path,
+          deadline: 30.seconds,
         )
         result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
 

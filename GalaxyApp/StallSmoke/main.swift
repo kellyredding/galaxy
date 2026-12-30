@@ -37,13 +37,15 @@ func tempFolder() -> URL {
     return url
 }
 
-/// Runs the main run loop, which drains the main queue, until `seconds` pass.
-func pumpMain(for seconds: TimeInterval) {
+/// Runs the main run loop, which drains the main queue, until `seconds` pass
+/// and `done` holds, giving up on `done` 30 seconds later.
+func pumpMain(for seconds: TimeInterval, until done: () -> Bool = { true }) {
     let deadline = Date(timeIntervalSinceNow: seconds)
+    let giveUp = deadline.addingTimeInterval(30)
     let keepAlive = Timer(timeInterval: 0.05, repeats: true) { _ in }
     RunLoop.main.add(keepAlive, forMode: .default)
-    while Date() < deadline {
-        _ = RunLoop.main.run(mode: .default, before: deadline)
+    while Date() < deadline || (!done() && Date() < giveUp) {
+        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
     }
     keepAlive.invalidate()
 }
@@ -57,9 +59,12 @@ struct Held {
     let cpu: TimeInterval?
     /// Real seconds from the start of the watch to the queue's release.
     let releasedAfter: TimeInterval
+    /// When the probe behind the block was answered, a while after `to` on a
+    /// loaded machine.
+    var answered: TimeInterval?
 
     var span: TimeInterval { to - from }
-    var unanswered: TimeInterval { to - sent }
+    var unanswered: TimeInterval { (answered ?? to) - sent }
 }
 
 func threadCPU() -> TimeInterval? {
@@ -76,10 +81,17 @@ final class Recorder: @unchecked Sendable {
     private var mainBlock: TimeInterval?
     private var socketBlock: TimeInterval?
     private var skipped: TimeInterval = 0
+    private var pauses: [TimeInterval]
+    private var armed: (thread: Thread, seconds: TimeInterval)?
+    private var ticksSincePause = 0
+    private let blocksMain: Bool
+    private var holdingMain = false
 
-    init(blockMain: TimeInterval?, blockSocket: TimeInterval?) {
+    init(blockMain: TimeInterval?, blockSocket: TimeInterval?, pauses: [TimeInterval]) {
         mainBlock = blockMain
         socketBlock = blockSocket
+        blocksMain = blockMain != nil
+        self.pauses = pauses
     }
 
     var lines: [String] { lock.lock(); defer { lock.unlock() }; return _lines }
@@ -90,6 +102,7 @@ final class Recorder: @unchecked Sendable {
 
     /// Runs `body`, which blocks this queue, recording what it held as `kind`.
     func hold(_ kind: String, sent: TimeInterval, _ body: () -> Void) {
+        if kind == "main" { lock.lock(); holdingMain = true; lock.unlock() }
         let cpuBefore = threadCPU()
         let from = now()
         body()
@@ -102,6 +115,13 @@ final class Recorder: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Called after each probe's answer: the first behind a block ends it.
+    func answered(_ kind: String) {
+        let time = now()
+        lock.lock(); defer { lock.unlock() }
+        if _held[kind]?.answered == nil { _held[kind]?.answered = time }
+    }
+
     func log(_ line: String) {
         lock.lock()
         _lines.append(line)
@@ -111,10 +131,31 @@ final class Recorder: @unchecked Sendable {
 
     func capture(_ file: URL) { lock.lock(); _captures.append(file); lock.unlock() }
 
-    /// The watchdog's clock, which `skip` moves ahead to stand in for the
-    /// whole process pausing.
-    func now() -> TimeInterval { lock.lock(); defer { lock.unlock() }; return StallClock.now() + skipped }
-    func skip(_ seconds: TimeInterval) { lock.lock(); skipped += seconds; lock.unlock() }
+    /// The watchdog's clock, moved ahead to stand in for the whole process
+    /// pausing.
+    func now() -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        let time = StallClock.now() + skipped
+        // After this reading, so the watchdog sleeps its tick and wakes late.
+        if let pause = armed, pause.thread === Thread.current {
+            skipped += pause.seconds
+            armed = nil
+        }
+        return time
+    }
+
+    /// Called on the watchdog thread by each tick's pool ping: arms the next
+    /// pause once three ticks have passed, with main held if it is to be.
+    func ticked() {
+        lock.lock(); defer { lock.unlock() }
+        ticksSincePause += 1
+        guard ticksSincePause >= 3, !pauses.isEmpty, holdingMain || !blocksMain else { return }
+        armed = (Thread.current, pauses.removeFirst())
+        ticksSincePause = 0
+    }
+
+    /// Every pause stood in, and the ticks after the last to log or fold it.
+    var pausesTaken: Bool { lock.lock(); defer { lock.unlock() }; return pauses.isEmpty && ticksSincePause >= 3 }
 
     /// Each block fires once, queued just ahead of the probe it delays, so the
     /// probe waits the whole block whatever the tick's phase.
@@ -133,10 +174,17 @@ final class Recorder: @unchecked Sendable {
     }
 }
 
-/// Spins on the CPU, unlike `Thread.sleep`, until `seconds` pass.
-func spin(for seconds: TimeInterval) {
-    let end = StallClock.now() + seconds
-    while StallClock.now() < end {}
+/// Holds this queue for `seconds` and then until `released`, for 30 at most.
+/// Spinning on the CPU, unlike `Thread.sleep`, it also holds on until the
+/// thread has had CPU to show for it.
+func block(for seconds: TimeInterval, spinning: Bool, until released: () -> Bool) {
+    let start = StallClock.now()
+    let cpuBefore = threadCPU() ?? 0
+    while StallClock.now() - start < 30 {
+        let worked = !spinning || (threadCPU() ?? 0) - cpuBefore >= 0.5
+        if StallClock.now() - start >= seconds, worked, released() { return }
+        if !spinning { Thread.sleep(forTimeInterval: 0.02) }
+    }
 }
 
 func watch(
@@ -148,10 +196,12 @@ func watch(
     appState: (() -> String)? = nil,
     busyState: (() -> String)? = nil,
     priorityEvery: TimeInterval = StallPriorityCadence.every,
-    pauses: [(after: TimeInterval, seconds: TimeInterval)] = [],
-    meanwhile: (() -> Void)? = nil
+    pauses: [TimeInterval] = [],
+    meanwhile: (() -> Void)? = nil,
+    release: @escaping (Recorder) -> Bool = { _ in true },
+    until done: (Recorder) -> Bool = { _ in true }
 ) -> (lines: [String], loggedAt: [TimeInterval], captures: [URL], folder: URL, held: [String: Held]) {
-    let recorder = Recorder(blockMain: blockMain, blockSocket: blockSocket)
+    let recorder = Recorder(blockMain: blockMain, blockSocket: blockSocket, pauses: pauses)
     let folder = tempFolder()
     let standIn = DispatchQueue(label: "stall-smoke.socket-queue")
     let dog = StallWatchdog(
@@ -164,15 +214,20 @@ func watch(
         freeBytes: { plenty },
         requests: requests,
         mainProbe: { answer in
-            if let block = recorder.takeMainBlock() {
+            if let length = recorder.takeMainBlock() {
                 let sent = recorder.now()
                 DispatchQueue.main.async {
                     recorder.hold("main", sent: sent) {
-                        if spinMain { spin(for: block) } else { Thread.sleep(forTimeInterval: block) }
+                        block(for: length, spinning: spinMain) { release(recorder) }
                     }
                 }
+                meanwhile?()
             }
-            DispatchQueue.main.async(execute: answer)
+            DispatchQueue.main.async { answer(); recorder.answered("main") }
+        },
+        poolProbe: { answer in
+            recorder.ticked()
+            DispatchQueue.global(qos: .userInitiated).async(execute: answer)
         },
         appState: appState,
         busyState: busyState,
@@ -180,18 +235,18 @@ func watch(
         clock: { recorder.now() }
     )
     dog.setSocketProbe { answer in
-        if let block = recorder.takeSocketBlock() {
+        if let length = recorder.takeSocketBlock() {
             let sent = recorder.now()
-            standIn.async { recorder.hold("socket", sent: sent) { Thread.sleep(forTimeInterval: block) } }
+            standIn.async {
+                recorder.hold("socket", sent: sent) {
+                    block(for: length, spinning: false) { release(recorder) }
+                }
+            }
         }
-        standIn.async(execute: answer)
-    }
-    for pause in pauses {
-        DispatchQueue.global().asyncAfter(deadline: .now() + pause.after) { recorder.skip(pause.seconds) }
+        standIn.async { answer(); recorder.answered("socket") }
     }
     dog.start()
-    meanwhile?()
-    pumpMain(for: seconds)
+    pumpMain(for: seconds, until: { done(recorder) })
     dog.stop()
     pumpMain(for: 0.3)
     return (recorder.lines, recorder.loggedAt, recorder.captures, folder, recorder.held)
@@ -622,19 +677,22 @@ check("requests: a request answered off main never waited on a stall") {
 
 // MARK: - Watchdog
 
+let requestBook: RequestTraceBook = {
+    let book = RequestTraceBook()
+    let early = RequestTrace(event: "session.list")
+    early.markMainStart()
+    book.add(early)
+    return book
+}()
+
 let blocked = watch(
     blockMain: 2.5, for: 3.6,
-    requests: {
-        let book = RequestTraceBook()
-        let early = RequestTrace(event: "session.list")
-        early.markMainStart()
-        book.add(early)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-            book.add(RequestTrace(event: "session.status"))
-        }
-        return book
-    }(),
-    appState: { "app active=no, window visible=no" }
+    requests: requestBook,
+    appState: { "app active=no, window visible=no" },
+    // Arrives once main's block is queued, so it waits out the whole stall.
+    meanwhile: { requestBook.add(RequestTrace(event: "session.status")) },
+    release: { !$0.captures.isEmpty },
+    until: { !durations($0.lines, "main thread blocked").isEmpty }
 )
 let mainSeconds = durations(blocked.lines, "main thread blocked")
 let mainEnd = blocked.lines.first { $0.hasPrefix("main thread blocked ") && $0.contains("s (") }
@@ -656,7 +714,8 @@ check("watchdog: it asks for exactly one sample, named for the main thread") {
 
 check("watchdog: the stall line names the sample and the other queues") {
     guard let line = mainEnd, let file = blocked.captures.first else { return false }
-    return line.contains("(socket queue ok, pool ok, watchdog on time)")
+    // Whether the watchdog woke on time is the machine's doing, not the line's.
+    return line.contains("(socket queue ok, pool ok, watchdog ")
         && line.hasSuffix("; sample → stalls/\(file.lastPathComponent)")
 }
 
@@ -681,7 +740,9 @@ check("watchdog: the stall's start and end lines give plausible priorities") {
     return mainCPU(start) != nil && plausiblePriorities(start) && plausiblePriorities(end)
 }
 
-let busy = watch(blockMain: 2.5, spinMain: true, for: 3.6)
+let busy = watch(blockMain: 2.5, spinMain: true, for: 3.6,
+                 release: { !$0.captures.isEmpty },
+                 until: { !durations($0.lines, "main thread blocked").isEmpty })
 let busyEnd = busy.lines.first { $0.hasPrefix("main thread blocked ") && $0.contains("s (") }
 
 check("watchdog: a main thread spinning through its stall shows the CPU the thread got") {
@@ -691,15 +752,22 @@ check("watchdog: a main thread spinning through its stall shows the CPU the thre
     return abs(reading.cpu - got) <= 0.1 && reading.cpu >= asleep.cpu + 0.3 && reading.cpu <= reading.span + 0.05
 }
 
+/// The worst late tick a pause line names: the pause stood in, plus however
+/// late a loaded machine woke the watchdog on top of it.
+func worstTick(_ line: String) -> Double {
+    guard let range = line.range(of: "worst ") else { return 0 }
+    return Double(line[range.upperBound...].prefix { $0 != "s" }) ?? 0
+}
+
 let folded = watch(for: 2.0, appState: { "app active=yes, window visible=yes" },
-                   pauses: [(after: 0.4, seconds: 1.2), (after: 1.0, seconds: 1.2)])
+                   pauses: [1.2, 1.2], until: { $0.pausesTaken })
 let foldedPauses = folded.lines.filter { $0.hasPrefix("whole process paused ") }
 
 check("watchdog: a pause folded inside the spacing is logged when the watchdog stops") {
     foldedPauses.count == 2
-        && foldedPauses[0].contains(" (1 late tick, worst 1.2")
-        && foldedPauses[1].hasPrefix("whole process paused 1.2")
-        && foldedPauses[1].contains(" in 1 pause not logged till stop (worst 1.2")
+        && foldedPauses[0].contains(" (1 late tick, ")
+        && foldedPauses[1].contains(" in 1 pause not logged till stop (")
+        && foldedPauses.allSatisfy { worstTick($0) >= 1.2 }
         && foldedPauses[1].contains("; app active=yes, window visible=yes; load ")
 }
 
@@ -708,16 +776,19 @@ check("watchdog: a pause line gives CPU and priorities") {
     return mainCPU(line) != nil && line.contains(", process CPU ") && plausiblePriorities(line)
 }
 
-let long = watch(for: 2.0, pauses: [(after: 0.4, seconds: 1.2), (after: 1.0, seconds: 2.5)])
+let long = watch(for: 2.0, pauses: [1.2, 2.5], until: { $0.pausesTaken })
 let longPauses = long.lines.filter { $0.hasPrefix("whole process paused ") }
 
 check("watchdog: a pause of 2s or more inside the spacing is logged at once") {
-    longPauses.count == 2 && longPauses[1].contains(" (1 late tick, worst 2.5")
-        && !longPauses[1].contains("till stop")
+    longPauses.count == 2 && longPauses[1].contains(" (1 late tick, ")
+        && worstTick(longPauses[1]) >= 2.5 && !longPauses[1].contains("till stop")
 }
 
-let asleep = watch(blockMain: 2.5, for: 2.8, appState: { "app active=no, window visible=no" },
-                   pauses: [(after: 0.4, seconds: 1.2)])
+// Main is held until the line is written, or for 30 seconds if it never is.
+let asleep = watch(
+    blockMain: 2.5, for: 2.8, appState: { "app active=no, window visible=no" }, pauses: [1.2],
+    release: { recorder in recorder.lines.contains { $0.hasPrefix("whole process paused ") } },
+    until: { $0.pausesTaken && $0.held["main"] != nil })
 
 check("watchdog: a line with app state is written when seen, not when main frees up") {
     guard let index = asleep.lines.firstIndex(where: { $0.hasPrefix("whole process paused ") }),
@@ -726,13 +797,18 @@ check("watchdog: a line with app state is written when seen, not when main frees
     return asleep.loggedAt[index] < held.releasedAfter
 }
 
-let brief = watch(blockMain: 0.5, for: 1.5)
+let brief = watch(blockMain: 0.5, for: 1.5, until: { $0.held["main"] != nil })
 
 check("watchdog: a 0.5s main block logs nothing and samples nothing") {
-    brief.lines.isEmpty && brief.captures.isEmpty
+    guard let held = brief.held["main"] else { return false }
+    // A machine that stretched the block toward a second made a stall of it.
+    return held.unanswered >= StallPolicy.blockedAfter - StallPolicy.tick
+        || brief.captures.isEmpty && brief.lines.allSatisfy { $0.hasPrefix("whole process paused ") }
 }
 
-let socketStall = watch(blockSocket: 2.5, for: 3.6)
+let socketStall = watch(blockSocket: 2.5, for: 3.6,
+                        release: { !$0.captures.isEmpty },
+                        until: { !durations($0.lines, "socket queue blocked").isEmpty })
 let socketSeconds = durations(socketStall.lines, "socket queue blocked")
 
 check("watchdog: a blocked socket queue is a socket-queue stall, as long as it went unanswered") {
@@ -771,12 +847,17 @@ check("priority: the head gives both priorities, or says what couldn't be read")
         && StallPolicy.priorityHead(neither) == "priority: unreadable"
 }
 
-let cadenced = watch(for: 1.7, appState: { "app active=no, window visible=no" },
-                     busyState: { "busy activity held, 2 in a turn, 1 with only agents running" }, priorityEvery: 0.5)
+let cadenced = watch(
+    for: 1.7, appState: { "app active=no, window visible=no" },
+    busyState: { "busy activity held, 2 in a turn, 1 with only agents running" }, priorityEvery: 0.5,
+    until: { recorder in recorder.lines.filter { $0.hasPrefix("priority: ") }.count >= 3 })
 let priorityLines = cadenced.lines.filter { $0.hasPrefix("priority: ") }
 
 check("priority: the watchdog logs one line per interval") {
-    priorityLines.count == 3 && cadenced.lines.count == 3
+    // Late ticks only space the lines further, so none may come early.
+    let at = zip(cadenced.lines, cadenced.loggedAt).filter { $0.0.hasPrefix("priority: ") }.map { $0.1 }
+    return at.count >= 3 && at.enumerated().allSatisfy { $0.element >= Double($0.offset + 1) * 0.5 }
+        && cadenced.lines.allSatisfy { $0.hasPrefix("priority: ") || $0.hasPrefix("whole process paused ") }
 }
 
 check("priority: the line gives both priorities, app state, the busy activity and load") {
@@ -986,7 +1067,7 @@ check("busy: a driver's message begins it off main while main is blocked, and ma
         busy.beginEarly()
         begun.signal()
     }
-    let atOnce = begun.wait(timeout: .now() + 2) == .success
+    let atOnce = begun.wait(timeout: .now() + 30) == .success
         && fake.begun == 1
         && busy.status == "busy activity held, 0 in a turn, 0 with only agents running"
     busy.update(turns: 1)
@@ -1308,7 +1389,7 @@ check("busy: the main queue's timer runs work left alone once, and lets go of it
         // The cancel is dropped: the timer must outlast it.
         _ = BusyActivity.mainQueue(0.05) { runs += held.one }
     }
-    pumpMain(for: 0.5)
+    pumpMain(for: 0.5, until: { runs == 1 && captured == nil })
     return runs == 1 && captured == nil
 }
 

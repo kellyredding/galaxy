@@ -466,9 +466,10 @@ def recorded_detail(log : Path, event_type : String, args : String = "") : JSON:
 end
 
 # A hook records without waiting, so its record lands a moment after it exits.
-def wait_for_record(log : Path, event_type : String, args : String = "", timeout : Time::Span = 15.seconds) : JSON::Any
+def wait_for_record(log : Path, event_type : String, args : String = "", timeout : Time::Span = 1.minute) : JSON::Any
   deadline = Time.monotonic + timeout
-  until File.read(log).lines.any? { |line| record_of?(line, event_type, args) } || Time.monotonic > deadline
+  until File.read(log).lines.any? { |line| record_of?(line, event_type, args) }
+    raise "no #{event_type} record holding #{args.inspect} came within #{timeout}" if Time.monotonic > deadline
     sleep 20.milliseconds
   end
   recorded_detail(log, event_type, args)
@@ -527,7 +528,7 @@ def transcript_tokens(ledger_session_id : Int64, date : String? = nil) : Array(I
 end
 
 # The reader runs detached from a hook, so its counts land a moment later.
-def wait_for_transcript_tokens(ledger_session_id : Int64, timeout : Time::Span = 3.seconds) : Array(Int64)
+def wait_for_transcript_tokens(ledger_session_id : Int64, timeout : Time::Span = 1.minute) : Array(Int64)
   deadline = Time.monotonic + timeout
   loop do
     counts = transcript_tokens(ledger_session_id)
@@ -569,7 +570,7 @@ def with_recorded_timeline(&)
   #!/bin/sh
   body=$(cat)
   n=0
-  until mkdir "#{lock}" 2>/dev/null || [ $((n += 1)) -gt 500 ]; do sleep 0.01; done
+  until mkdir "#{lock}" 2>/dev/null || [ $((n += 1)) -gt 6000 ]; do sleep 0.01; done
   printf '%s\\n%s\\n' "$*" "$body" >> "#{log}"
   rmdir "#{lock}" 2>/dev/null
   exit 0
@@ -601,14 +602,14 @@ def with_fake_claude(&)
   link = dir / "claude"
   File.symlink("/bin/sleep", link.to_s)
 
-  process = Process.new(link.to_s, args: ["30"],
+  # Long enough to outlive any give-up limit; the block's end kills it.
+  process = Process.new(link.to_s, args: ["600"],
     output: Process::Redirect::Close,
     error: Process::Redirect::Close)
 
   # `ps` cannot see it until it has execed.
-  20.times do
-    break if GalaxyLedger::Hooks::TurnState
-               .claude_process?(process.pid.to_i64)
+  deadline = Time.monotonic + 1.minute
+  until GalaxyLedger::Hooks::TurnState.claude_process?(process.pid.to_i64) || Time.monotonic > deadline
     sleep 25.milliseconds
   end
 

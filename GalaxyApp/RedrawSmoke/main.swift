@@ -90,7 +90,7 @@ func fx_still(_ dot: PulsingDotView) -> Bool {
 
 /// Spins until it holds, so a loaded machine doesn't fail a check.
 func fx_wait(_ condition: () -> Bool) {
-    let deadline = Date(timeIntervalSinceNow: 5)
+    let deadline = Date(timeIntervalSinceNow: 30)
     repeat { fx_spin(0.05) } while !condition() && Date() < deadline
 }
 

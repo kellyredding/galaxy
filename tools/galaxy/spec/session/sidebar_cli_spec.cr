@@ -322,7 +322,7 @@ describe "galaxy session's sidebar commands" do
         end
       end
 
-      code, stdout, _ = galaxy(["session", "wait", "sidebar", "--events", "sidebar:*", "--timeout", "3"],
+      code, stdout, _ = galaxy(["session", "wait", "sidebar", "--events", "sidebar:*", "--timeout", "60"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(0)
       JSON.parse(subscribed.receive)["subscribe"].as_s.should eq("sidebar")

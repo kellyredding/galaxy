@@ -678,7 +678,7 @@ describe "galaxy session" do
       watch = fake_watch([%({"v":1,"event_id":20,"type":"session:input-ready","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       timeline = fake_timeline(%({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":18}"}))
 
-      code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "5"],
+      code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "60"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       err.should eq("")
@@ -696,7 +696,7 @@ describe "galaxy session" do
       watch = fake_watch([%({"v":1,"event_id":20,"type":"session:input-ready","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       timeline = fake_timeline(%({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":null}"}))
 
-      code, stdout, _ = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "5"],
+      code, stdout, _ = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "60"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       code.should eq(0)
@@ -713,7 +713,7 @@ describe "galaxy session" do
       watch = fake_watch([%({"v":1,"event_id":21,"type":"session:exited","session_id":"ABC00000-0000-4000-8000-000000000ABC","occurred_at":"x"})])
       timeline = fake_timeline(%({"id":21,"event_type":"session:exited","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"exit_code\\":1}"}))
 
-      code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "5"],
+      code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "60"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       code.should eq(1)
@@ -751,7 +751,7 @@ describe "galaxy session" do
         %({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":12}"}),
         after_20: %({"id":30,"event_type":"session:input-ready","occurred_at":"2026-11-21 17:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":28}"}))
 
-      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "5"],
+      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "60"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       err.should eq("")
@@ -771,7 +771,7 @@ describe "galaxy session" do
         %({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":12}"}),
         after_20: %({"id":30,"event_type":"session:input-held","occurred_at":"2026-12-08 17:02:11","source":"galaxy-app/driven","detail_data":"{\\"reason\\":\\"resume_started_no_turn\\",\\"submit_outcome\\":\\"unconfirmed\\"}"}))
 
-      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "5"],
+      code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "60"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
 
       code.should eq(6)
@@ -816,7 +816,7 @@ describe "galaxy session" do
         end
       end
 
-      code, stdout, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--events", "turn:*", "--timeout", "3"],
+      code, stdout, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--events", "turn:*", "--timeout", "60"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(3)
       stdout.should eq("")
@@ -838,7 +838,7 @@ describe "galaxy session" do
         end
       end
 
-      code, stdout, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--events", "turn:*", "--timeout", "3"],
+      code, stdout, _ = galaxy(["session", "wait", "ABC00000-0000-4000-8000-000000000ABC", "--after", "0", "--events", "turn:*", "--timeout", "60"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(0)
       stdout.lines.size.should eq(1)

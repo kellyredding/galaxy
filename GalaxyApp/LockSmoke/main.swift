@@ -1704,7 +1704,7 @@ func ask(
     ) { transcript, _ in
         answer = (transcript.path, Thread.isMainThread)
     }
-    let deadline = Date() + 5
+    let deadline = Date() + 30
     while answer == nil && Date() < deadline { RunLoop.main.run(until: Date() + 0.01) }
     return answer
 }

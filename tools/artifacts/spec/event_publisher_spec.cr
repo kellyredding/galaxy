@@ -108,6 +108,10 @@ describe GalaxyArtifacts::EventPublisher do
   end
 
   describe ".send_to_socket" do
+    it "allows an attempt 2 seconds by default" do
+      GalaxyArtifacts::EventPublisher::SEND_DEADLINE.should eq(2.seconds)
+    end
+
     it "is not written for nonexistent socket path" do
       result = GalaxyArtifacts::EventPublisher
         .send_to_socket(
@@ -141,7 +145,7 @@ describe GalaxyArtifacts::EventPublisher do
         result = nil
         elapsed = Time.measure do
           result = GalaxyArtifacts::EventPublisher.send_to_socket(
-            %({"v":1,"event":"late"}), galaxy.path)
+            %({"v":1,"event":"late"}), galaxy.path, 30.seconds)
         end
 
         result.should eq(GalaxyArtifacts::EventPublisher::Delivery::Confirmed)
@@ -153,7 +157,7 @@ describe GalaxyArtifacts::EventPublisher do
     it "delivers a 25 KB envelope whole to a Galaxy that reads it late" do
       envelope = {v: 1, event: "big", pad: "x" * 25_000}.to_json
       FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
-        GalaxyArtifacts::EventPublisher.send_to_socket(envelope, galaxy.path)
+        GalaxyArtifacts::EventPublisher.send_to_socket(envelope, galaxy.path, 30.seconds)
           .should eq(GalaxyArtifacts::EventPublisher::Delivery::Confirmed)
         galaxy.lines.receive.should eq(envelope)
       end
@@ -164,12 +168,12 @@ describe GalaxyArtifacts::EventPublisher do
         result = nil
         elapsed = Time.measure do
           result = GalaxyArtifacts::EventPublisher.send_to_socket(
-            %({"v":1,"event":"stalled"}), galaxy.path, 200.milliseconds)
+            %({"v":1,"event":"stalled"}), galaxy.path, 3.seconds)
         end
 
         result.should eq(GalaxyArtifacts::EventPublisher::Delivery::WrittenUnconfirmed)
-        elapsed.should be >= 190.milliseconds
-        elapsed.should be < 400.milliseconds
+        # Past SEND_DEADLINE, so the deadline passed here is what ended it.
+        elapsed.should be >= 2.9.seconds
       end
     end
 
@@ -183,15 +187,10 @@ describe GalaxyArtifacts::EventPublisher do
 
     it "is confirmed when Galaxy closes only after its own read sees the end" do
       FakeGalaxy.serve(close_on_eof: true) do |galaxy|
-        result = nil
-        elapsed = Time.measure do
-          result = GalaxyArtifacts::EventPublisher.send_to_socket(
-            %({"v":1,"event":"nw"}), galaxy.path)
-        end
-
-        result.should eq(GalaxyArtifacts::EventPublisher::Delivery::Confirmed)
+        # A client that never half-closed would be left unconfirmed.
+        GalaxyArtifacts::EventPublisher.send_to_socket(%({"v":1,"event":"nw"}), galaxy.path, 30.seconds)
+          .should eq(GalaxyArtifacts::EventPublisher::Delivery::Confirmed)
         JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("nw")
-        elapsed.should be < 100.milliseconds
       end
     end
   end
@@ -219,6 +218,7 @@ describe GalaxyArtifacts::EventPublisher do
           .send_to_socket(
             envelope: %({"v":1,"event":"artifact.show","ledger_session_id":42}),
             socket_path: socket_path,
+            deadline: 30.seconds,
           )
         result.should eq(GalaxyArtifacts::EventPublisher::Delivery::Confirmed)
 

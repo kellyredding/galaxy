@@ -848,8 +848,9 @@ describe "OnStop turn state consumption" do
         run_binary(["on-stop"], stdin: hook_input)
 
         recorded = File.read(log)
-        completed = recorded.index("turn:completed")
-        initiated = recorded.index("turn:initiated")
+        own = "--ledger-session-id #{ledger_session_id} --event-type"
+        completed = recorded.index("#{own} turn:completed ")
+        initiated = recorded.index("#{own} turn:initiated ")
         completed.should_not be_nil
         initiated.should_not be_nil
         completed.not_nil!.should be < initiated.not_nil!
@@ -1010,9 +1011,10 @@ describe "OnStop turns name what they took in" do
 
     with_transcript(lines.call("the prompt")) do |t|
       with_recorded_timeline do |log|
+        plant_late_record(log, "turn:completed")
         stop.call(t)
 
-        detail = wait_for_record(log, "turn:completed")
+        detail = wait_for_record(log, "turn:completed", "--ledger-session-id #{ledger_session_id} ")
         detail.as_h.keys.sort
           .should eq(["assistant_response", "follow_up_messages", "user_message"])
         detail["follow_up_messages"].as_a.map(&.["content"].as_s)

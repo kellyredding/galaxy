@@ -69,26 +69,30 @@ private def with_recorded_agents(&)
   end
 end
 
-# The agents calls logged once one starts with each expected prefix, or after
-# ten seconds: hooks start the agents binary without waiting for it.
+# The agents calls logged once one starts with each expected prefix: hooks
+# start the agents binary without waiting for it.
 private def wait_for_agents(log : Path, expected : Array(String)) : Array(String)
-  deadline = Time.monotonic + 10.seconds
+  deadline = Time.monotonic + 1.minute
   loop do
     calls = File.read(log).lines
-    return calls if expected.all? { |prefix| calls.any?(&.starts_with?(prefix)) } || Time.monotonic > deadline
+    missing = expected.reject { |prefix| calls.any?(&.starts_with?(prefix)) }
+    return calls if missing.empty?
+    raise "these agents calls never came: #{missing}" if Time.monotonic > deadline
     sleep 50.milliseconds
   end
 end
 
 # The recorded events once the session's hold every type expected, as often
-# as it is listed, or as they stand after ten seconds: the hooks record
-# theirs without waiting.
+# as it is listed: the hooks record theirs without waiting.
 private def wait_for_recorded(log : Path, ledger_session_id : Int64, expected : Array(String)) : Array(Tuple(Int64, String))
-  deadline = Time.monotonic + 10.seconds
+  deadline = Time.monotonic + 1.minute
   loop do
     events = recorded_sessions(log)
     types = events.select { |(id, _)| id == ledger_session_id }.map(&.[1])
-    return events if expected.tally.all? { |type, n| types.count(type) >= n } || Time.monotonic > deadline
+    return events if expected.tally.all? { |type, n| types.count(type) >= n }
+    if Time.monotonic > deadline
+      raise "session #{ledger_session_id} never recorded all of #{expected.tally}, only #{types.tally}"
+    end
     sleep 50.milliseconds
   end
 end

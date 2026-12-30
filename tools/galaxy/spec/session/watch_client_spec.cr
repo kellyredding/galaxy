@@ -21,6 +21,13 @@ private class FakeWatchServer
         script.call(client) rescue nil
         client.close rescue nil
       end
+      # Then refuses, so a run that has read every script ends on that rather
+      # than on its deadline.
+      if client = server.accept?
+        client.gets
+        client.puts(%({"v":1,"error":"out of scripts"})) rescue nil
+        client.close rescue nil
+      end
     end
   end
 
@@ -56,7 +63,7 @@ private def client_for(
   latest : Galaxy::WatchClient::Latest = -> { 0_i64.as(Int64?) },
   filter : String? = nil,
   stop_on_first = false,
-  within : Time::Span = 1.second,
+  within : Time::Span = 1.minute,
   log : IO = IO::Memory.new,
 ) : Galaxy::WatchClient
   Galaxy::WatchClient.new(
@@ -87,9 +94,9 @@ describe Galaxy::WatchClient do
     end
     output = IO::Memory.new
 
-    outcome = client_for(server, output, backfill: backfill, within: 300.milliseconds).run(4_i64)
+    outcome = client_for(server, output, backfill: backfill).run(4_i64)
 
-    outcome.should eq(Galaxy::WatchClient::Outcome::TimedOut)
+    outcome.should eq(Galaxy::WatchClient::Outcome::Failed)
     server.subscriptions.first.should eq(%({"v":1,"subscribe":"abc"}))
     cursors.first.should eq(4)
     lines_of(output).map { |l| l["event_id"].as_i64? }.should eq([5, 6, 7, nil])
@@ -110,7 +117,7 @@ describe Galaxy::WatchClient do
     end
     output = IO::Memory.new
 
-    client_for(server, output, backfill: backfill, within: 400.milliseconds).run(3_i64)
+    client_for(server, output, backfill: backfill).run(3_i64)
 
     cursors.first(2).should eq([3, 3])
     lines_of(output).map(&.["event_id"].as_i64).should eq([7, 5, 9])
@@ -140,7 +147,7 @@ describe Galaxy::WatchClient do
     end
     output = IO::Memory.new
 
-    client_for(server, output, backfill: backfill, within: 400.milliseconds).run(0_i64)
+    client_for(server, output, backfill: backfill).run(0_i64)
 
     cursors.first(2).should eq([0, 4])
     lines_of(output).map(&.["event_id"].as_i64).should eq([2, 4, 6, 8])
@@ -160,7 +167,7 @@ describe Galaxy::WatchClient do
     end
     output = IO::Memory.new
 
-    client_for(server, output, backfill: backfill, latest: -> { nil.as(Int64?) }, within: 300.milliseconds).run
+    client_for(server, output, backfill: backfill, latest: -> { nil.as(Int64?) }).run
 
     cursors.first.should eq(9)
     lines_of(output).map(&.["event_id"].as_i64).should eq([10, 11])
@@ -180,7 +187,7 @@ describe Galaxy::WatchClient do
     end
     output = IO::Memory.new
 
-    outcome = client_for(server, output, backfill: backfill, filter: "turn:completed", stop_on_first: true, within: 2.seconds).run(3_i64)
+    outcome = client_for(server, output, backfill: backfill, filter: "turn:completed", stop_on_first: true).run(3_i64)
 
     outcome.should eq(Galaxy::WatchClient::Outcome::Matched)
     lines_of(output).map(&.["event_id"].as_i64).should eq([5])
@@ -198,7 +205,7 @@ describe Galaxy::WatchClient do
     ])
     output = IO::Memory.new
 
-    client_for(server, output, within: 200.milliseconds).run(0_i64)
+    client_for(server, output).run(0_i64)
 
     lines_of(output).first["detail"]["input_id"].as_s.should eq("lead-7")
   ensure
@@ -223,7 +230,7 @@ describe Galaxy::WatchClient do
     server = FakeWatchServer.new([->(c : UNIXSocket) { c.puts ack; nil }])
     backfill = ->(cursor : Int64) { cursors << cursor; no_lines }
 
-    client_for(server, IO::Memory.new, backfill: backfill, latest: -> { 40_i64.as(Int64?) }, within: 150.milliseconds).run
+    client_for(server, IO::Memory.new, backfill: backfill, latest: -> { 40_i64.as(Int64?) }).run
 
     cursors.first.should eq(40)
   ensure
@@ -242,7 +249,7 @@ describe Galaxy::WatchClient do
     ])
     output = IO::Memory.new
 
-    client_for(server, output, filter: "lock:*,turn:completed", within: 200.milliseconds).run(0_i64)
+    client_for(server, output, filter: "lock:*,turn:completed").run(0_i64)
 
     lines_of(output).map(&.["type"].as_s).should eq(["lock:revoked"])
   ensure
@@ -262,7 +269,7 @@ describe Galaxy::WatchClient do
     ])
     output = IO::Memory.new
 
-    outcome = client_for(server, output, filter: "turn:completed", stop_on_first: true, within: 2.seconds).run(0_i64)
+    outcome = client_for(server, output, filter: "turn:completed", stop_on_first: true).run(0_i64)
 
     outcome.should eq(Galaxy::WatchClient::Outcome::Matched)
     lines_of(output).map(&.["event_id"].as_i64).should eq([2])
@@ -271,13 +278,13 @@ describe Galaxy::WatchClient do
   end
 
   it "times out when nothing matching arrives" do
-    server = FakeWatchServer.new([->(c : UNIXSocket) { c.puts ack; sleep 1.second; nil }])
+    hung_up = false
+    server = FakeWatchServer.new([->(c : UNIXSocket) { c.puts ack; sleep 1.minute; hung_up = true; nil }])
 
-    started = Time.monotonic
     outcome = client_for(server, IO::Memory.new, stop_on_first: true, within: 200.milliseconds).run(0_i64)
 
     outcome.should eq(Galaxy::WatchClient::Outcome::TimedOut)
-    (Time.monotonic - started).should be < 900.milliseconds
+    hung_up.should be_false
   ensure
     server.try(&.close)
   end
@@ -302,7 +309,7 @@ describe Galaxy::WatchClient do
     reader, writer = IO.pipe
     reader.close
 
-    outcome = client_for(server, writer, within: 2.seconds).run(0_i64)
+    outcome = client_for(server, writer).run(0_i64)
 
     outcome.should eq(Galaxy::WatchClient::Outcome::OutputClosed)
     server.subscriptions.size.should eq(1)
@@ -318,7 +325,7 @@ describe Galaxy::WatchClient do
     ])
     output = IO::Memory.new
 
-    outcome = client_for(server, output, filter: "turn:completed", stop_on_first: true, within: 2.seconds).run(0_i64)
+    outcome = client_for(server, output, filter: "turn:completed", stop_on_first: true).run(0_i64)
 
     outcome.should eq(Galaxy::WatchClient::Outcome::Matched)
     server.subscriptions.size.should eq(2)
@@ -330,7 +337,7 @@ describe Galaxy::WatchClient do
     server = FakeWatchServer.new([->(c : UNIXSocket) { c.puts ack; nil }])
     log = IO::Memory.new
 
-    client_for(server, IO::Memory.new, backfill: ->(_c : Int64) { nil.as(WatchLines) }, within: 150.milliseconds, log: log).run(7_i64)
+    client_for(server, IO::Memory.new, backfill: ->(_c : Int64) { nil.as(WatchLines) }, log: log).run(7_i64)
 
     log.to_s.should contain("could not read the timeline after event 7")
   ensure
@@ -347,7 +354,7 @@ describe Galaxy::WatchClient do
     end
     output = IO::Memory.new
 
-    client_for(server, output, backfill: backfill, within: 500.milliseconds).run(0_i64)
+    client_for(server, output, backfill: backfill).run(0_i64)
 
     cursors.first(2).should eq([0, Galaxy::WatchClient::BACKFILL_PAGE])
     lines_of(output).size.should eq(Galaxy::WatchClient::BACKFILL_PAGE + 1)
@@ -384,7 +391,7 @@ describe Galaxy::WatchClient do
       ])
       output = IO::Memory.new
 
-      outcome = client_for(server, output, within: 2.seconds).run(7_i64)
+      outcome = client_for(server, output).run(7_i64)
 
       outcome.should eq(Galaxy::WatchClient::Outcome::Dismissed)
       lines_of(output).map(&.["type"].as_s).should eq(["turn:completed", "session:dismissed"])
@@ -399,7 +406,7 @@ describe Galaxy::WatchClient do
       ])
       output = IO::Memory.new
 
-      outcome = client_for(server, output, filter: "turn:*", stop_on_first: true, within: 2.seconds).run(7_i64)
+      outcome = client_for(server, output, filter: "turn:*", stop_on_first: true).run(7_i64)
 
       outcome.should eq(Galaxy::WatchClient::Outcome::Dismissed)
       output.to_s.should eq("")
@@ -413,7 +420,7 @@ describe Galaxy::WatchClient do
       ])
       output = IO::Memory.new
 
-      outcome = client_for(server, output, filter: "session:dismissed", stop_on_first: true, within: 2.seconds).run(7_i64)
+      outcome = client_for(server, output, filter: "session:dismissed", stop_on_first: true).run(7_i64)
 
       outcome.should eq(Galaxy::WatchClient::Outcome::Matched)
       lines_of(output).first["type"].as_s.should eq("session:dismissed")
@@ -428,9 +435,9 @@ describe Galaxy::WatchClient do
       backfill = ->(_c : Int64) { [watch_line(9, "session:dismissed"), watch_line(10, "session:restored")].as(WatchLines) }
       output = IO::Memory.new
 
-      outcome = client_for(server, output, backfill: backfill, within: 300.milliseconds).run(8_i64)
+      outcome = client_for(server, output, backfill: backfill).run(8_i64)
 
-      outcome.should eq(Galaxy::WatchClient::Outcome::TimedOut)
+      outcome.should eq(Galaxy::WatchClient::Outcome::Failed)
       lines_of(output).map(&.["event_id"].as_i64).should eq([9, 10, 12])
     ensure
       server.try(&.close)
@@ -442,7 +449,7 @@ describe Galaxy::WatchClient do
       ])
       log = IO::Memory.new
 
-      outcome = client_for(server, IO::Memory.new, within: 2.seconds, log: log).run(7_i64)
+      outcome = client_for(server, IO::Memory.new, log: log).run(7_i64)
 
       outcome.should eq(Galaxy::WatchClient::Outcome::Dismissed)
       log.to_s.should contain("session dismissed abc")

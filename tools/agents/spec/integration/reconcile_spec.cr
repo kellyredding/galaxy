@@ -1038,7 +1038,7 @@ describe "CLI reconcile command", tags: "integration" do
         error: Process::Redirect::Close,
       )
       begin
-        deadline = Time.monotonic + 10.seconds
+        deadline = Time.monotonic + 1.minute
         until show_agent("ot1", "46")["status"].as_s == "canceled" || Time.monotonic > deadline
           sleep 25.milliseconds
         end

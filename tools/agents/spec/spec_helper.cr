@@ -233,7 +233,8 @@ SPEC_LIVE_PROCESS_COMMAND = "sleep"
 def with_live_process(&)
   process = Process.new(
     "/bin/sleep",
-    args: ["30"],
+    # Long enough to outlive any give-up limit; the block's end kills it.
+    args: ["600"],
     output: Process::Redirect::Close,
     error: Process::Redirect::Close,
   )

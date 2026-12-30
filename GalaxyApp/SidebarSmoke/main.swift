@@ -635,7 +635,7 @@ Task { @MainActor in
     try? await Task.sleep(nanoseconds: 20_000_000)
     gate.end()
 }
-let released = await gate.waitUntilIdle(timeout: 2)
+let released = await gate.waitUntilIdle(timeout: 30)
 check("a request waiting on a drag goes ahead as the drag ends") { released && !gate.isDragging }
 
 gate.begin()

@@ -197,12 +197,15 @@ describe GalaxyTimeline::Database do
         DB.connect(GalaxyTimeline::Database.connection_uri) do |writer|
           writer.exec("BEGIN IMMEDIATE")
           begin
-            started = Time.monotonic
-            events = GalaxyTimeline::Database.list_events(1_i64)
-            elapsed = Time.monotonic - started
+            # The fastest of three: a wait for the writer costs every read the
+            # whole busy timeout, where a slow machine seldom costs all three.
+            fastest = (1..3).min_of do
+              Time.measure do
+                GalaxyTimeline::Database.list_events(1_i64).map(&.event_type).should eq(["session:started"])
+              end
+            end
 
-            events.map(&.event_type).should eq(["session:started"])
-            elapsed.should be < 1.second
+            fastest.should be < GalaxyTimeline::Database::BUSY_TIMEOUT
           ensure
             writer.exec("ROLLBACK")
           end

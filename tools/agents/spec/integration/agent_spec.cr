@@ -74,7 +74,7 @@ private def wait_for_timeline_calls(
   log_path : Path,
   agent_id : String,
   count : Int32,
-  timeout : Time::Span = 5.seconds,
+  timeout : Time::Span = 1.minute,
 ) : Array(String)
   deadline = Time.monotonic + timeout
   loop do
@@ -92,7 +92,7 @@ end
 private def wait_for_log_line(
   log_path : Path,
   skip : Int32 = 0,
-  timeout : Time::Span = 5.seconds,
+  timeout : Time::Span = 1.minute,
   & : String -> Bool
 ) : String?
   deadline = Time.monotonic + timeout
@@ -937,7 +937,7 @@ describe "CLI agent commands", tags: "integration" do
         )
       end
 
-      deadline = Time.monotonic + 5.seconds
+      deadline = Time.monotonic + 1.minute
       while read_artifacts_log(log_path).count(&.includes?(transcript.to_s)) < 2 && Time.monotonic < deadline
         sleep 25.milliseconds
       end
