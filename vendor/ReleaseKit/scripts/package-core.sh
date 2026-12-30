@@ -65,7 +65,7 @@
 #     RK_UPDATE_COMMAND         what the user types (default "RK_TOOL update")
 #     RK_UPDATE_MARKERS         files that make a checkout the app's (default
 #                               "bin/package install.sh")
-#                        Any other helper is a binary the app's rk_build makes.
+#                        Any other helper is a binary the app's builds make.
 #   RK_PRIVACY_GRANTS    the privacy grants its bundles hold, words:
 #                        full-disk-access, recorded in the manifest for
 #                        releasekit-update --doctor (optional; unset, an
@@ -79,10 +79,11 @@
 #   RK_PACKAGE_GATES     the app's checks before signing, make targets, run
 #                        beside the build; one a gate's record says passed on
 #                        this very tree isn't run again (gates.sh) (optional)
-#   RK_PACKAGE_JOBS      make targets run beside the build every time, which no
-#                        gate's record skips: a build of the app's own that
-#                        rk_after_build then runs, its smoke test's say
-#                        (optional)
+#   RK_PACKAGE_JOBS      the app's builds, make targets, run side by side beside
+#                        the gates and releasekit-update every time, which no
+#                        gate's record skips: each program or bundle it ships,
+#                        whose path rk_build then prints, and one
+#                        rk_after_build runs, its smoke test's say (optional)
 #
 # Its hooks and jobs read RK_INSTALL_TEST: true in the run bin/install-test
 # starts, false in every other. Its hooks, gates, jobs and build run with
@@ -92,9 +93,13 @@
 #
 # and defines:
 #
-#   rk_build    builds optimized, printing each artifact's path, one a line,
-#               and nothing else on stdout: a binary, or a .app bundle, which
-#               the core stamps with VERSION and the commit (rk_stamp_bundle)
+#   rk_build    prints the path of each artifact RK_PACKAGE_JOBS built,
+#               optimized, one a line, and nothing else on stdout: a binary, or
+#               a .app bundle, which the core stamps with VERSION and the commit
+#               (rk_stamp_bundle). Each path's target is one of those jobs, and
+#               phony, or an earlier build's file ships. It runs beside them, so
+#               it doesn't look at the files: the core does, once every job has
+#               passed. An app with one short build may run it here instead
 #
 # and, optionally:
 #
@@ -116,19 +121,19 @@
 #                         path (empty without one); its output logged, and a
 #                         non-zero status stops the packaging with it
 #
-# with the signing settings signing-env.sh lists. The package gates, the build
-# and releasekit-update run side by side (side-by-side.sh), each a job with a
-# log of its own, the build's job running rk_build, all with gh's GitHub
+# with the signing settings signing-env.sh lists. The package gates, the app's
+# builds, rk_build and releasekit-update run side by side (side-by-side.sh),
+# each a job with a log of its own, rk_build's named build, all with gh's GitHub
 # sign-in lent to git (git-credentials.sh); rk_say prints a step's line,
 # rk_run_logged NAME COMMAND... keeps a step's output in a log shown only when
 # it fails, rk_gate_check NAME COMMAND... runs a check inside rk_build that a
 # gate's record of NAME stands in for, and writes one when it passes on a
-# clean commit, and RK_LOG_DIR holds those logs. rk_say writes to file descriptor
-# 3, which reaches the terminal from every hook and job, a logged step's
-# command or a hook whose output is captured too; a command may write there
-# itself (>&3). The app's root is RK_ROOT, by default the folder above its
-# bin/package; VERSION there holds X.Y.Z, and releasekit.conf its choices
-# (settings.sh).
+# clean commit, and RK_LOG_DIR holds those logs, a job's in its jobs folder
+# (jobs/NAME.log). rk_say writes to file descriptor 3, which reaches the
+# terminal from every hook and job, a logged step's command or a hook whose
+# output is captured too; a command may write there itself (>&3). The app's root
+# is RK_ROOT, by default the folder above its bin/package; VERSION there holds
+# X.Y.Z, and releasekit.conf its choices (settings.sh).
 
 # Each folder as dirname finds it, in bash: "." for a bare name.
 rkp_dir="${BASH_SOURCE[0]%/*}"
@@ -217,8 +222,8 @@ for rkp_word in ${rkp_gates[@]+"${rkp_gates[@]}"}; do
     || { echo "bin/package: RK_PACKAGE_GATES names $rkp_word twice" >&2; exit 2; }
   rkp_seen+="$rkp_word "
 done
-# Jobs beside the build that are no checks, so no record ever stands in for
-# one, and each target runs once: none is also a gate.
+# The app's builds, which are no checks, so no record ever stands in for one,
+# and each target runs once: none is also a gate.
 read -r -a rkp_package_jobs <<<"${RK_PACKAGE_JOBS:-}"
 for rkp_word in ${rkp_package_jobs[@]+"${rkp_package_jobs[@]}"}; do
   rk_gate_name "$rkp_word" && [[ "$rkp_word" != build && "$rkp_word" != releasekit-update ]] \
@@ -415,8 +420,13 @@ fi
 $rkp_preflight && exit 0
 
 cd "$RK_ROOT"
+# The commit and whether the files are its own, read before anything builds and
+# again once everything has been built and staged (rkp_tree_changes, "The
+# checkout again" below). Untracked files are asked for by name, both times: a
+# person's status.showUntrackedFiles=no would hide them.
+rkp_began_on="$(git rev-parse HEAD)"
 rkp_dirty=false
-[[ -n "$(git status --porcelain)" ]] && rkp_dirty=true
+[[ -n "$(git status --porcelain --untracked-files=normal)" ]] && rkp_dirty=true
 if ! $rkp_local && $rkp_dirty; then
   rk_die "the working tree has changes. Commit them, or use --local."
 fi
@@ -471,8 +481,9 @@ rk_gate_check() {
 }
 # A gate the environment or make's options would narrow is refused before
 # anything is built, as its last line would refuse to record it. Asked every
-# time, a gate to run or none: a variable the Makefile names may be read by
-# rk_build's own make too, which a record trusted for its gate never covers.
+# time, a gate to run or none: a variable the Makefile names may be read by a
+# build's make too, a job of RK_PACKAGE_JOBS or one rk_build runs itself, which
+# a record trusted for its gate never covers.
 rkp_gate_why="$(rk_gate_why)"
 [[ -z "$rkp_gate_why" ]] || rk_die "the checks wouldn't run as their Makefile says: $rkp_gate_why, then package again."
 
@@ -531,7 +542,7 @@ if [[ "$rkp_sign" == "op" ]]; then
 fi
 
 rkp_version="$(tr -d '[:space:]' < VERSION)"
-rkp_commit="$(git rev-parse --short=12 HEAD)"
+rkp_commit="$(git rev-parse --short=12 "$rkp_began_on")"
 rkp_built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 rkp_built_from="$rkp_commit"
 $rkp_dirty && rkp_built_from+=", uncommitted changes"
@@ -677,7 +688,7 @@ rkp_update_job() {
   fi
 }
 
-# --- The package gates, the build and releasekit-update, side by side --------
+# --- The gates, the app's builds and releasekit-update, side by side ---------
 
 # Usage: rkp_join WORD...: the words, comma-separated.
 rkp_join() { local IFS=,; printf '%s\n' "$*" | sed 's/,/, /g'; }
@@ -689,13 +700,13 @@ for rkp_word in ${rkp_gates_run[@]+"${rkp_gates_run[@]}"}; do rkp_jobs+=("make $
 (( ${#rkp_jobs[@]} == 0 )) || rk_say "Checking beside the build: $(rkp_join "${rkp_jobs[@]}")"
 rkp_jobs=()
 for rkp_word in ${rkp_package_jobs[@]+"${rkp_package_jobs[@]}"}; do rkp_jobs+=("make $rkp_word"); done
-(( ${#rkp_jobs[@]} == 0 )) || rk_say "Running beside the build: $(rkp_join "${rkp_jobs[@]}")"
+(( ${#rkp_jobs[@]} == 0 )) || rk_say "Building: $(rkp_join "${rkp_jobs[@]}")"
 rkp_jobs=(${rkp_gates_run[@]+"${rkp_gates_run[@]}"} ${rkp_package_jobs[@]+"${rkp_package_jobs[@]}"} build)
 ! $rkp_update_helper || rkp_jobs+=(releasekit-update)
 rkp_built="$RK_LOG_DIR/built"
 mkdir -p "$RK_LOG_DIR/jobs"
-# The app's own rk_job, for a run of its own inside rk_build, is put back in
-# the build's job and here once the run ends.
+# The app's own rk_job, for a run of its own inside a hook, is put back in the
+# build's job and here once the run ends.
 rkp_app_job="$(declare -f rk_job || true)"
 rkp_own_job() { if [[ -n "$rkp_app_job" ]]; then eval "$rkp_app_job"; else unset -f rk_job; fi; }
 rk_job() {
@@ -706,7 +717,8 @@ rk_job() {
   esac
 }
 # Called bare, so set -e holds in every job; the first failure stops the rest,
-# and nothing is staged or signed unless every one passed.
+# and nothing is staged or signed unless every one passed. What rk_build
+# printed is read only then, so it may name what a job was still making.
 set +e
 rk_side_by_side --stop-on-failure "$RK_LOG_DIR/jobs" "${rkp_jobs[@]}" >&3
 rkp_status=$?
@@ -835,6 +847,39 @@ for rkp_artifact in "${rkp_staged[@]}"; do
   rk_check_archs "$rkp_artifact"
   rk_check_min_macos "$rkp_artifact"
 done
+
+# --- The checkout again ------------------------------------------------------
+
+# What is no longer as it was when a clean package began, a line each: the
+# commit the checkout is on now, when that moved, and each file git says isn't
+# that commit's, untracked ones included, as a gate's record reads the tree;
+# nothing when both are as they were. 1 when git can't say.
+rkp_tree_changes() {
+  local rkp_now rkp_files
+  rkp_now="$(git rev-parse HEAD)" || return 1
+  rkp_files="$(git status --porcelain --untracked-files=normal)" || return 1
+  [[ "$rkp_now" == "$rkp_began_on" ]] || printf '    now on commit %s\n' "${rkp_now:0:12}"
+  [[ -z "$rkp_files" ]] || printf '%s\n' "$rkp_files" | sed 's/^/    /'
+}
+# Every artifact is stamped with the commit read before minutes of building,
+# and the manifest says whether the files were its own, so both are held to
+# the checkout once everything that builds has ended and everything staged is
+# copied, RK_STAGED_PATHS' files straight from the checkout among it, and
+# before anything is signed. A release is refused; a local package is marked as
+# one of a checkout with changes, on the commit it began on, though the files
+# may be another commit's own by now: what was built is neither's. One that
+# began with changes is marked so already.
+if ! $rkp_dirty; then
+  rkp_changes="$(rkp_tree_changes)" \
+    || rk_die "git couldn't read the checkout again after the build; nothing was packaged or signed."
+  if [[ -n "$rkp_changes" ]] && ! $rkp_local; then
+    rk_die "the checkout changed while it was being built, so what was built isn't commit $rkp_commit; nothing was packaged or signed. Since it began:"$'\n'"$rkp_changes"$'\n'"  Package again with nothing else writing in the checkout. If nothing else was, the app's own build or checks did: have git ignore a new file they write, and commit a tracked one as they write it."
+  elif [[ -n "$rkp_changes" ]]; then
+    rkp_dirty=true
+    rkp_built_from+=", uncommitted changes"
+    rk_say "The checkout changed while it was being built, so this is marked as $rkp_commit with uncommitted changes. Since it began:"$'\n'"$rkp_changes"
+  fi
+fi
 
 rk_say "Signing $RK_SIGNING_PROGRESS_LABEL ($rkp_sign)"
 # Not logged and not piped: op talks to the 1Password app on the user's

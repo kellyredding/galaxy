@@ -576,14 +576,16 @@ fw_run() {
   # A helper the program left running is waited for until it says it ended,
   # or nothing run from the copy's folder is left, the helper or a fork about
   # to become it, so no run overlaps the next; a minute at most, against a
-  # hang. Then whether the program was still there when the helper ended,
-  # which is what waiting for it means.
+  # hang. pgrep reads as bytes, since in a UTF-8 locale it can stop at another
+  # process's arguments ("illegal byte sequence") and list nothing. Then
+  # whether the program was still there when the helper ended, which is what
+  # waiting for it means.
   fw_waited=false
   case "$how" in
     none|unexecutable|not-a-program|foreign|no-nul) ;;
     *)
       local tries=0
-      while ! grep -qx "helper ended" "$fw_log" && pgrep -f -- "$fw_bin/" >/dev/null && [ "$tries" -lt 1200 ]; do
+      while ! grep -qx "helper ended" "$fw_log" && LC_ALL=C pgrep -f -- "$fw_bin/" >/dev/null && [ "$tries" -lt 1200 ]; do
         sleep 0.05
         tries=$((tries + 1))
       done

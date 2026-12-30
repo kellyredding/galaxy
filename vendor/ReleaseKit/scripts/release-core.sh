@@ -75,7 +75,9 @@
 #       on; anything else stops the release, its own output saying why.
 #   rk_description_preamble VERSION
 #       Prints Markdown that goes after the install steps and before the
-#       release notes in the release's description.
+#       release notes in the release's description. Never how to update: the
+#       description says that itself, after this, for an app that ships
+#       releasekit-update.
 #
 # RK_HELP, when set, is printed after the core's own help. rk_say prints a
 # step's line to file descriptor 3, which reaches the terminal from every hook;
@@ -585,8 +587,9 @@ printf '%s\n' "$rkr_head" > "$rkr_stamp"
 # --- Release description ---------------------------------------------------
 
 # The summary is written by hand with the version bump, so it is reviewed
-# before it is published; this only adds the install steps, and the app's
-# preamble after them. Called in a subshell under set -e, as rk_verify is.
+# before it is published; this only adds the install steps, the app's
+# preamble after them, and how to update. The preamble is called in a subshell
+# under set -e, as rk_verify is.
 rkr_preamble=""
 if declare -F rk_description_preamble >/dev/null; then
   set +e
@@ -594,6 +597,14 @@ if declare -F rk_description_preamble >/dev/null; then
   rkr_status=$?
   set -e
   (( rkr_status == 0 )) || rk_die "the app's part of the release description failed; nothing was tagged or published."
+fi
+# What the user types to update, as the archive tells its releasekit-update
+# (RK_UPDATE_COMMAND, which an app may set where only bin/package sees it). An
+# archive without that helper has no update field, and nothing is said.
+rkr_update=""
+if [[ "$rkr_manifest" == *$'\n  "update": {'* ]]; then
+  rkr_update="$(plutil -extract update.command raw -expect string -o - -- "$rkr_pkg/manifest.json" </dev/null 2>/dev/null)" \
+    || rk_die "the manifest's update names no command; nothing was tagged or published."
 fi
 rkr_notes="$rkr_verify/notes.md"
 {
@@ -617,6 +628,10 @@ rkr_notes="$rkr_verify/notes.md"
   echo
   if [[ -n "$rkr_preamble" ]]; then
     printf '%s\n' "$rkr_preamble"
+    echo
+  fi
+  if [[ -n "$rkr_update" ]]; then
+    echo "Later updates: \`$rkr_update\`."
     echo
   fi
   echo "## What's new"

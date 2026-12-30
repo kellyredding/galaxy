@@ -34,13 +34,14 @@ rk_gate_store() { printf '%s\n' "$HOME/Library/Caches/ReleaseKit/gate-records"; 
 
 # Usage: rk_gate_head ROOT: "COMMIT TREE", ROOT's commit and its tree's id,
 # when its tree is clean (git status --porcelain empty, untracked files
-# included), else "-". Every record is written and trusted for this.
+# included, whatever the person's git settings show), else "-". Every record is
+# written and trusted for this.
 rk_gate_head() {
   local rkg_commit rkg_tree
   rkg_commit="$(git -C "$1" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || rkg_commit=""
   rkg_tree="$(git -C "$1" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null)" || rkg_tree=""
   if ! rk_gate_is_head "$rkg_commit $rkg_tree" \
-     || [[ -n "$(git -C "$1" status --porcelain 2>/dev/null || echo unreadable)" ]]; then
+     || [[ -n "$(git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null || echo unreadable)" ]]; then
     echo -
   else
     echo "$rkg_commit $rkg_tree"
