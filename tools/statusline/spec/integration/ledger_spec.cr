@@ -16,8 +16,8 @@ describe "Statusline → Ledger integration" do
       parsed["git_branch"].should eq("main")
 
       # Workspace
-      parsed["workspace"]["current_dir"].should eq("/Users/kelly/projects/galaxy")
-      parsed["workspace"]["project_dir"].should eq("/Users/kelly/projects/galaxy")
+      parsed["workspace"]["current_dir"].should eq("/Users/you/projects/galaxy")
+      parsed["workspace"]["project_dir"].should eq("/Users/you/projects/galaxy")
 
       # Model
       parsed["model"]["id"].should eq("claude-sonnet-4-20250514")
