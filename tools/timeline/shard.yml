@@ -2,7 +2,7 @@ name: galaxy-timeline
 version: 0.3.0
 
 authors:
-  - Kelly Redding <kelly@kellyredding.com>
+  - Kelly Redding
 
 targets:
   galaxy-timeline:

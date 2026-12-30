@@ -2,7 +2,7 @@ name: galaxy-agents
 version: 0.2.0
 
 authors:
-  - Kelly Redding <kelly@kellyredding.com>
+  - Kelly Redding
 
 targets:
   galaxy-agents:

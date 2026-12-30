@@ -3,7 +3,7 @@ version: 0.1.2
 description: Open files for the user in Galaxy.app's Files tab
 
 authors:
-  - Kelly Redding <kelly@kellyredding.com>
+  - Kelly Redding
 
 targets:
   galaxy-files:

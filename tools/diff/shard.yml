@@ -2,7 +2,7 @@ name: galaxy-diff
 version: 0.1.2
 
 authors:
-  - Kelly Redding <kelly@kellyredding.com>
+  - Kelly Redding
 
 targets:
   galaxy-diff:
