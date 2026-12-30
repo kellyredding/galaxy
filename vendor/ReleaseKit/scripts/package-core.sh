@@ -843,6 +843,7 @@ for rkp_copy in ${rkp_copies[@]+"${rkp_copies[@]}"}; do rkp_copy_names+=("${rkp_
 rk_check_program_list bin/package "$rkp_stage" ${rkp_copy_names[@]+"${rkp_copy_names[@]}"}
 
 for rkp_artifact in "${rkp_staged[@]}"; do
+  rk_remove_build_paths "$rkp_artifact"
   rk_check_libraries "$rkp_artifact"
   rk_check_archs "$rkp_artifact"
   rk_check_min_macos "$rkp_artifact"
@@ -1052,8 +1053,11 @@ plutil -convert xml1 -o /dev/null -- "$rkp_stage/manifest.json" >/dev/null 2>&1 
 # --- Archive -----------------------------------------------------------------
 
 mkdir -p "$rkp_out"
-# No AppleDouble (._) entries for the artifacts' extended attributes.
-COPYFILE_DISABLE=1 tar -czf "$rkp_out/$RK_ASSET" -C "$rkp_work" "$RK_TOOL"
+# tar records this account's name and number, and each file's attributes and flags
+# as ._ entries or extra records, unless told not to. macOS's own by its path:
+# another on PATH may not take these options.
+COPYFILE_DISABLE=1 /usr/bin/tar --uid 0 --gid 0 --uname root --gname wheel --no-xattrs --no-fflags \
+  -czf "$rkp_out/$RK_ASSET" -C "$rkp_work" "$RK_TOOL"
 (cd "$rkp_out" && shasum -a 256 "$RK_ASSET" > "$RK_ASSET.sha256")
 
 rkp_packaged=true

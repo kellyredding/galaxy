@@ -68,6 +68,9 @@ EOF
 #   ... --history                    every commit, branch and tag of origin's
 #   ... --release                    as with nothing, whatever the environment says
 #   ... --file PATH...               these files' text, tracked or not
+#   ... --archive ARCHIVE.tar.gz     a release's files, and what it records of them,
+#                                    for listed words, home folders and owners alone;
+#                                    with no app's half too
 #
 # A find prints its place and its kind, never the text; a file whose name is
 # itself a find is given by its number. Exit 0 for clean, 1 for a find, 2 for a
@@ -231,8 +234,11 @@ rkd_read() {
       if (how != "message") next
       if (/^#/) print at >(out "/comments")
       spaced($0, at)
+      # A no-break space (\302\240) looks like any other.
+      single = $0; gsub(/([ \t\r\f\v]|\302\240)+/, " ", single)
+      if (single != $0) { write(single, at); spaced(single, at) }
       if ($0 ~ /^[ \t\r]*$/) { unwrap(); next }
-      gsub(/[ \t\r]+/, " "); sub(/^ /, ""); sub(/ $/, "")
+      $0 = single; sub(/^ /, ""); sub(/ $/, "")
       if (!wrapped++) { paragraph = $0; start = at } else paragraph = paragraph " " $0
       next
     }
@@ -495,6 +501,127 @@ rkd_given() {
     || rkd_refuse "$number files were given and $rkd_whole were read, so nothing is proved clean"
 }
 
+# Usage: rkd_archive ARCHIVE.tar.gz: read from tar's own blocks, since unpacking
+# drops what it records of each file, and tar's list shows little of it. An owner
+# or an extra record needs no list to be a find, so "recorded" says those itself.
+rkd_archive() {
+  local entries files
+  [ -f "$1" ] && [ -r "$1" ] || rkd_refuse "the archive given can't be read"
+  gzip -dc -- "$1" 2>/dev/null | /usr/bin/perl -e '
+    use strict;
+    my ($archive, $out) = @ARGV;
+    binmode STDIN; binmode STDOUT;
+    sub take {
+      my ($size, $data) = ($_[0], "");
+      while (length $data < $size) { read(STDIN, $data, $size - length $data, length $data) or exit 1 }
+      return $data;
+    }
+    # In octal, or, with its top bit set, a number too big for that.
+    sub number {
+      my $field = $_[0];
+      if (ord($field) & 0x80) { my $n = ord($field) & 0x7f; $n = $n * 256 + ord for split //, substr($field, 1); return $n }
+      return $field =~ /^\s*([0-7]+)[\s\0]*$/ ? oct $1 : $field =~ /^[\s\0]*$/ ? 0 : exit 1;
+    }
+    sub anyones {
+      my ($user, $group, @numbers) = @_;
+      return $user !~ /^(root)?\z/ || $group !~ /^(wheel)?\z/ || grep { !/^0+\z/ } @numbers;
+    }
+    sub part { print "\002", join("\037", "", @_), "\n" }
+    sub text { my $text = $_[0]; $text =~ tr/\0/\001/; $text =~ s/^/ /mg; print $text, $text =~ /\n\z/ ? "" : "\n" }
+    # gzip keeps a name or a comment of the file it packed, when it is told one.
+    open my $packed, "<:raw", $archive or exit 1;
+    read($packed, my $gzip, 4) == 4 or exit 1;
+    my $named = ord(substr $gzip, 3) & 0x1c;
+    my ($entries, $files, $owned, $extra, $lines, $line, $theirs, %next, %all) = (0, 0, 0, 0, "", "", "");
+    while ((my $head = take(512)) ne "\0" x 512) {
+      my $sum = unpack("%32C*", substr($head, 0, 148) . " " x 8 . substr($head, 156));
+      $sum == number(substr $head, 148, 8) or exit 1;
+      my ($name, $uid, $gid, $size, $type, $link, $magic, $user, $group, $prefix) =
+        unpack("a100 x8 a8 a8 a12 x12 x8 a1 a100 a8 a32 a32 x16 a155", $head);
+      s/\0+\z// for $name, $link, $user, $group, $prefix;
+      $_ = number($_) for $uid, $gid, $size;
+      $name = "$prefix/$name" if $prefix ne "" && $magic =~ /^ustar/;
+      # An extra record has a header of its own, with a name and an owner in it.
+      $theirs ||= anyones($user, $group, $uid, $gid);
+      $line .= join " ", $user, $group, $uid, $gid, $link, "";
+      if ($type =~ /[xg]/) {
+        my ($data, $of) = (take($size), $type eq "g" ? \%all : \%next);
+        take(-$size % 512);
+        while (length $data) {
+          $data =~ s/^(\d+) // or exit 1;
+          my $rest = $1 - length($1) - 1;
+          $rest > 0 && $rest <= length $data or exit 1;
+          my $record = substr($data, 0, $rest, "");
+          $record =~ s/\n\z// && $record =~ /^([^=]+)=(.*)\z/s or exit 1;
+          $of->{$1} = $2;
+        }
+        $line .= "$name ";
+        next;
+      }
+      my %more = (%all, %next); %next = ();
+      if ($type =~ /[LK]/) {
+        my $data = take($size); take(-$size % 512);
+        $data =~ s/\0+\z//;
+        %next = (%more, $type eq "L" ? "path" : "linkpath", $data);
+        next;
+      }
+      $entries++;
+      $size = $more{size} // $size;
+      $line .= "$name " if exists $more{path};
+      $name = $more{path} // $name;
+      $owned++ if $theirs || anyones($more{uname} // "", $more{gname} // "", $more{uid} // 0, $more{gid} // 0);
+      $extra++ if $name =~ m{(^|/)\._[^/]*\z} || grep { !/^(path|linkpath|size|mtime|uname|gname|uid|gid)\z/ } keys %more;
+      $line .= join " ", map { "$_=$more{$_}" } grep { $_ ne "path" } sort keys %more;
+      # As in any name, a dash is only punctuation.
+      $line =~ s/\n/ /g; $lines .= "$line " . ($line =~ tr/-/ /r) . "\n";
+      ($line, $theirs) = ("", "");
+      (my $shown = $name) =~ s/[\n\037\002]/ /g;
+      part("file", $entries, $shown, "name");
+      next unless $type =~ /[0\0]/;
+      $files++;
+      part("file", $entries, $shown, "text");
+      text(take($size)) if $size;
+      take(-$size % 512);
+    }
+    $entries or exit 1;
+    # Nothing follows the end but the zeros that fill the last block.
+    while (read(STDIN, my $rest, 65536)) { $rest =~ /[^\0]/ and exit 1 }
+    part("what is recorded of the entries", 0, "", "text");
+    text($lines);
+    open my $counts, ">", "$out/archived" or exit 1;
+    print $counts "$entries $files\n"; close $counts or exit 1;
+    open my $recorded, ">", "$out/recorded" or exit 1;
+    print $recorded "\n  an owner or a group other than root and wheel, 0 and 0\n    $owned of the archive\x27s $entries entries\n" if $owned;
+    print $recorded "\n  an extra record of a file: its attributes, or a ._ file of them\n    $extra of the archive\x27s $entries entries\n" if $extra;
+    print $recorded "\n  a name or a comment in gzip\x27s own header\n    the archive\n" if $named;
+    close $recorded or exit 1;' "$1" "$rkd_work" | rkd_read || rkd_refuse "the archive given couldn't be read"
+  rkd_counted
+  read -r entries files <"$rkd_work/archived" || rkd_refuse "the archive given couldn't be read"
+  [ "$rkd_refs" = "$entries" ] && [ "$rkd_whole" = "$((files + 1))" ] \
+    || rkd_refuse "the archive holds $entries entries and $rkd_refs were read, so nothing is proved clean"
+  rkd_looked="the archive's $entries entries, $files files, and what it records of them"
+  rkd_lookup="COPYFILE_DISABLE=1 tar -tzf ARCHIVE | sed -n Np"
+}
+
+# In a compiled program an address's or a token's shape turns up by chance, so of
+# the app's kinds only its homes are looked for, or the kit's own where it has none.
+rkd_homes_alone() {
+  local i n=0
+  for ((i = 0; i < ${#rkd_kinds[@]}; i++)); do
+    [ "${rkd_reads[i]}" = home ] || continue
+    rkd_kinds[n]="${rkd_kinds[i]}" rkd_patterns[n]="${rkd_patterns[i]}" rkd_allowed[n]="${rkd_allowed[i]}"
+    n=$((n + 1))
+  done
+  if [ "$n" = 0 ]; then
+    rkd_kinds=() rkd_files=() rkd_patterns=() rkd_allowed=() rkd_reads=()
+    rk_disclosure_homes "home folder" 'me' 'you' 'someone' '[Ee]xample' 'Shared'
+    return 0
+  fi
+  rkd_kinds=("${rkd_kinds[@]:0:n}") rkd_patterns=("${rkd_patterns[@]:0:n}") rkd_allowed=("${rkd_allowed[@]:0:n}")
+  rkd_files=() rkd_reads=()
+  for ((i = 0; i < n; i++)); do rkd_files+=("") rkd_reads+=(home); done
+}
+
 # --- Searching it --------------------------------------------------------------
 
 # rg's own message is dropped: it can quote a term.
@@ -515,7 +642,7 @@ rkd_search() {
 # in terms.N a pattern for each of its words, in numbers.N each one's line.
 rkd_list() {
   local list="${!2:-}" shown="\$$2" start="(?i:"
-  if [ -z "$list" ] || [ "$rkd_mode" = --release ]; then
+  if [ -z "$list" ] || [ "$rkd_mode" = --release ] || [ "$rkd_mode" = --archive ]; then
     list="$3" shown="$3"
     [ "${list:0:1}" != "~" ] || list="$HOME${list:1}"
     if [ ! -e "$list" ] && [ ! -L "$list" ]; then
@@ -834,14 +961,14 @@ rkd_report() {
 }
 
 rkd_usage() {
-  rkd_refuse "usage: check-disclosure.sh [--staged | --message FILE | --commits REVISION... | --push REMOTE | --history | --release | --file PATH...]"
+  rkd_refuse "usage: check-disclosure.sh [--staged | --message FILE | --commits REVISION... | --push REMOTE | --history | --release | --file PATH... | --archive ARCHIVE.tar.gz]"
 }
 
 command -v rg >/dev/null || rkd_refuse "ripgrep (rg) isn't installed, so nothing was searched"
 rkd_mode="${1:-}" rkd_lookup="" rkd_ref_lookup="" rkd_missing="" rkd_notes="" rkd_paths="" rkd_lists=() rkd_list_kinds=()
 [ $# = 0 ] || shift
 case "$rkd_mode:$#" in
-  :0 | --staged:0 | --history:0 | --release:0 | --message:1 | --push:1) ;;
+  :0 | --staged:0 | --history:0 | --release:0 | --message:1 | --push:1 | --archive:1) ;;
   --commits:0 | --file:0) rkd_usage ;;
   --commits:* | --file:*) ;;
   *) rkd_usage ;;
@@ -870,6 +997,7 @@ done
 [ "$rkd_no_list" = "$rkd_waived" ] || rkd_refuse "RK_NO_PRIVATE_LIST is for a machine with no list, and every list is here: unset it"
 case "$rkd_mode" in
   --file | --message) rkd_given "$@" ;;
+  --archive) rkd_archive "$1" ;;
   *)
     rkd_own_repository
     rkd_empty="$(git hash-object -t tree /dev/null)" || rkd_refuse "git couldn't be asked"
@@ -892,16 +1020,19 @@ case "$rkd_mode" in
     ;;
 esac
 
-rk_disclosure_kinds
+if [ "$rkd_mode" != --archive ] || declare -F rk_disclosure_kinds >/dev/null; then rk_disclosure_kinds; fi
+[ "$rkd_mode" != --archive ] || rkd_homes_alone
 [ "${#rkd_kinds[@]}" != 0 ] || [ -n "${RK_PRIVATE_LISTS[*]-}" ] || rkd_refuse "the app's half names no kind and no list to look for"
 rkd_find
 rkd_found="$(rkd_report)"
+[ "$rkd_mode" != --archive ] || [ ! -s "$rkd_work/recorded" ] || rkd_found+="${rkd_found:+$'\n'}$(<"$rkd_work/recorded")"
 echo "private details: looked at $rkd_looked"
 [ -z "$rkd_found" ] || printf '%s\n' "$rkd_found"
 printf '%s' "$rkd_notes"
 if [ -n "$rkd_found" ]; then
   printf '\nFAILED: the places above look private.\n'
-  if declare -F rk_disclosure_advice >/dev/null; then rk_disclosure_advice; fi
+  # The app's advice is about its repository's text, not what a build wrote.
+  if [ "$rkd_mode" != --archive ] && declare -F rk_disclosure_advice >/dev/null; then rk_disclosure_advice; fi
 fi
 if [ -n "$rkd_missing" ]; then
   printf '\nFAILED: %s. Its words were not looked for.\n' "$rkd_missing"

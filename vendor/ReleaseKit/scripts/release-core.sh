@@ -318,6 +318,7 @@ fi
 # after the checks have run for minutes.
 command -v op >/dev/null || rk_die "the 1Password CLI (op) is not installed."
 command -v make >/dev/null || rk_die "'make' is not installed."
+command -v rg >/dev/null || rk_die "ripgrep (rg) is not installed, and every release checks its archive for private details with it. Run: brew install ripgrep"
 # The installer test the release runs on its own archive, once it's signed and
 # verified: the Makefile's, from releasekit.mk, asked for here, before anything
 # is signed.
@@ -428,6 +429,12 @@ rk_say "Verifying the archive"
 rkr_verify="$(mktemp -d "${TMPDIR:-/tmp}/$RK_TOOL-verify.XXXXXX")"
 trap 'rm -rf "${rkr_verify:?}"' EXIT
 (cd "$rkr_dist" && shasum -a 256 -c "$RK_ASSET.sha256" >/dev/null) || rk_die "checksum does not match"
+# Before it is unpacked, and for a dry run's and a reused archive too: by the
+# app's own check, or, for an app with none, the kit's half of it alone.
+rkr_disclosure="$rkr_dir/disclosure-core.sh"
+[[ ! -f scripts/check-disclosure.app.sh ]] || rkr_disclosure=scripts/check-disclosure.sh
+bash "$rkr_disclosure" --archive "$rkr_dist/$RK_ASSET" </dev/null >&2 \
+  || rk_die "the check of the archive for private details didn't pass, so nothing was tagged or published. Put right what it says above, then release again."
 tar -xzf "$rkr_dist/$RK_ASSET" -C "$rkr_verify"
 rkr_pkg="$rkr_verify/$RK_TOOL"
 [[ -f "$rkr_pkg/manifest.json" ]] || rk_die "the archive holds no $RK_TOOL/manifest.json"
