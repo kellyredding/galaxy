@@ -374,6 +374,114 @@ def with_queue_transcript(
   end
 end
 
+# The records Claude Code writes around a queued message and a turn's end, for
+# specs to assemble a transcript from. `at` and `queued_at` are offsets in
+# seconds from one instant a minute back.
+TRANSCRIPT_BASE = Time.utc - 1.minute
+
+def transcript_stamp(at : Number) : String
+  (TRANSCRIPT_BASE + at.seconds).to_s("%Y-%m-%dT%H:%M:%S.%LZ")
+end
+
+def transcript_ms(at : Number) : Int64
+  Time.parse_rfc3339(transcript_stamp(at)).to_unix_ms
+end
+
+# A queue-operation record. With no `content` it has none, as some have not.
+def queue_record(operation : String, at : Number, content : String? = nil, session : String = "spec-session", reason : String? = nil) : String
+  JSON.build do |json|
+    json.object do
+      json.field "type", "queue-operation"
+      json.field "operation", operation
+      json.field "timestamp", transcript_stamp(at)
+      json.field "sessionId", session
+      json.field "content", content if content
+      json.field "reason", reason if reason
+    end
+  end
+end
+
+# A queued message delivered as a prompt of its own.
+def delivered_record(text : String, queued_at : Number, at : Number, meta : Bool = false) : String
+  {
+    "type"         => "user",
+    "timestamp"    => transcript_stamp(at),
+    "promptSource" => "queued",
+    "sentAtMs"     => transcript_ms(queued_at),
+    "isMeta"       => meta,
+    "message"      => {"role" => "user", "content" => text},
+  }.to_json
+end
+
+# A queued message folded into the turn already running.
+def folded_record(text : String, queued_at : Number, at : Number) : String
+  {
+    "type"       => "attachment",
+    "timestamp"  => transcript_stamp(at),
+    "attachment" => {"type" => "queued_command", "prompt" => text, "timestamp" => transcript_stamp(queued_at)},
+  }.to_json
+end
+
+# A prompt sent to an idle agent, which was never queued.
+def typed_record(text : String, at : Number) : String
+  {"type" => "user", "timestamp" => transcript_stamp(at), "message" => {"role" => "user", "content" => text}}.to_json
+end
+
+def reply_record(at : Number, api_error : Bool = false) : String
+  {
+    "type"              => "assistant",
+    "timestamp"         => transcript_stamp(at),
+    "isApiErrorMessage" => api_error,
+    "message"           => {"role" => "assistant", "content" => [{"type" => "text", "text" => "A reply."}]},
+  }.to_json
+end
+
+def turn_end_record(at : Number, subtype : String = "turn_duration") : String
+  {"type" => "system", "subtype" => subtype, "timestamp" => transcript_stamp(at)}.to_json
+end
+
+def with_transcript(lines : Array(String), &)
+  file = File.tempfile("turn-transcript", ".jsonl") do |io|
+    lines.each { |line| io.puts(line) }
+  end
+  begin
+    yield file.path
+  ensure
+    file.delete rescue nil
+  end
+end
+
+# Whether a line of a recorded timeline log is an `event_type` record whose
+# arguments also hold `args`. Another example's late record can land in the same
+# log, so name the example's own turn uuid or ledger session id there.
+def record_of?(line : String, event_type : String, args : String = "") : Bool
+  line.includes?("--event-type #{event_type} ") && line.includes?(args)
+end
+
+# The detail data of the first such record.
+def recorded_detail(log : Path, event_type : String, args : String = "") : JSON::Any
+  lines = File.read(log).lines
+  index = lines.index! { |line| record_of?(line, event_type, args) }
+  JSON.parse(lines[index + 1])
+end
+
+# A hook records without waiting, so its record lands a moment after it exits.
+def wait_for_record(log : Path, event_type : String, args : String = "", timeout : Time::Span = 15.seconds) : JSON::Any
+  deadline = Time.monotonic + timeout
+  until File.read(log).lines.any? { |line| record_of?(line, event_type, args) } || Time.monotonic > deadline
+    sleep 20.milliseconds
+  end
+  recorded_detail(log, event_type, args)
+end
+
+# Put another example's record in the log, as if it had arrived late.
+def plant_late_record(log : Path, event_type : String)
+  File.open(log, "a") do |f|
+    f.puts("record --ledger-session-id 0 --event-type #{event_type} --duration-identifier turn--late --detail-data-stdin")
+    f.puts(%({"follow_up_messages":[{"content":"late","timestamp":""}]}))
+  end
+end
+
 # One transcript line for an API request, as Claude Code writes an assistant
 # record: counts are input, output, cache write and cache read.
 def usage_record(

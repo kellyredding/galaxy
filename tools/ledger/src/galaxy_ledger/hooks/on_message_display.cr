@@ -7,12 +7,8 @@ module GalaxyLedger
     #
     # ### Why this exists
     #
-    # A message submitted while a turn is running is queued by Claude
-    # Code, which fires UserPromptSubmit at once and never again when it
-    # dequeues. That submission is set aside rather than recorded, so
-    # the turn it eventually becomes has no start — and `Stop` does not
-    # fire on an interrupt, so nothing later reclaims it either. Both
-    # were measured. This is the only signal left on that path.
+    # A prompt UserPromptSubmit set aside has no turn start, and `Stop` does
+    # not fire on an interrupt, so this may be all that opens its turn.
     #
     # ### What it reads
     #

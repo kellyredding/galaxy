@@ -61,8 +61,9 @@ module GalaxyLedger
         if tp = @transcript_path
           follow_ups = TranscriptScanner.follow_up_messages(
             tp,
-            state.initiated_at,
             stdin_sid,
+            state.user_message,
+            failed_since: state.initiated_at,
           )
         end
 

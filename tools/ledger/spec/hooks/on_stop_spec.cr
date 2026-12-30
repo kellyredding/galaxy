@@ -959,6 +959,116 @@ describe "OnStop turn state consumption" do
   end
 end
 
+describe "OnStop turns name what they took in" do
+  test_session_id = "stop-follow-ups-#{Random.rand(100000)}"
+  ledger_session_id = 0_i64
+
+  before_each do
+    ledger_session_id = GalaxyLedger::Database.create_session(test_session_id)
+    GalaxyLedger::Hooks::TurnState.delete(test_session_id)
+    GalaxyLedger::Hooks::TurnState.delete_pending(test_session_id)
+    flush_wal
+  end
+
+  after_each do
+    GalaxyLedger::Database.delete_session(test_session_id)
+    GalaxyLedger::Hooks::TurnState.delete(test_session_id)
+    GalaxyLedger::Hooks::TurnState.clear_closed_by_stop(test_session_id)
+  end
+
+  enqueue = ->(at : Int32, content : String?) do
+    queue_record("enqueue", at, content, session: test_session_id)
+  end
+
+  stop = ->(transcript : String) do
+    run_binary(["on-stop"], stdin: {
+      "session_id"             => test_session_id,
+      "transcript_path"        => transcript,
+      "last_assistant_message" => "Done.",
+    }.to_json)
+  end
+
+  # An earlier turn, then this one: one message folded in, one still waiting.
+  lines = ->(opening : String) do
+    [
+      enqueue.call(0, "the last turn's"),
+      delivered_record("the last turn's", 0, 1),
+      reply_record(2),
+      turn_end_record(3, "stop_hook_summary"),
+      turn_end_record(3),
+      typed_record(opening, 4),
+      reply_record(5),
+      enqueue.call(6, nil),
+      enqueue.call(7, "still waiting"),
+      folded_record("taken mid-turn", 6, 8),
+      reply_record(9),
+    ]
+  end
+
+  it "lists them on turn:completed" do
+    GalaxyLedger::Hooks::TurnState.write(test_session_id, "u", "the prompt")
+
+    with_transcript(lines.call("the prompt")) do |t|
+      with_recorded_timeline do |log|
+        stop.call(t)
+
+        detail = wait_for_record(log, "turn:completed")
+        detail.as_h.keys.sort
+          .should eq(["assistant_response", "follow_up_messages", "user_message"])
+        detail["follow_up_messages"].as_a.map(&.["content"].as_s)
+          .should eq(["taken mid-turn"])
+      end
+    end
+  end
+
+  it "doesn't list the queued prompt that started the turn" do
+    GalaxyLedger::Hooks::TurnState.write(test_session_id, "u", "queued prompt")
+
+    with_transcript([
+      enqueue.call(0, "queued prompt"),
+      delivered_record("queued prompt", 0, 1),
+      reply_record(2),
+    ]) do |t|
+      with_recorded_timeline do |log|
+        stop.call(t)
+
+        wait_for_record(log, "turn:completed", "--ledger-session-id #{ledger_session_id} ")["follow_up_messages"]
+          .as_a.should be_empty
+      end
+    end
+  end
+
+  it "lists them on turn:continued, a turn nobody sent" do
+    with_transcript(lines.call("<task-notification>done</task-notification>")) do |t|
+      with_recorded_timeline do |log|
+        plant_late_record(log, "turn:continued")
+        stop.call(t)
+
+        detail = wait_for_record(log, "turn:continued", "--ledger-session-id #{ledger_session_id} ")
+        detail.as_h.keys.sort
+          .should eq(["assistant_response", "follow_up_messages"])
+        follow_up = detail["follow_up_messages"].as_a.first
+        follow_up.as_h.keys.should eq(["content", "timestamp"])
+        follow_up["content"].should eq("taken mid-turn")
+        follow_up["timestamp"].should eq(transcript_stamp(6))
+        detail["follow_up_messages"].as_a.size.should eq(1)
+      end
+    end
+  end
+
+  it "gives turn:continued an empty list when it took nothing in" do
+    with_transcript([reply_record(0)]) do |t|
+      with_recorded_timeline do |log|
+        plant_late_record(log, "turn:continued")
+        stop.call(t)
+
+        wait_for_record(log, "turn:continued", "--ledger-session-id #{ledger_session_id} ")["follow_up_messages"]
+          .as_a.should be_empty
+      end
+    end
+  end
+end
+
 describe "OnStop usage reading" do
   it "counts the turn's tokens from transcript_path" do
     with_transcript_dir do |dir|

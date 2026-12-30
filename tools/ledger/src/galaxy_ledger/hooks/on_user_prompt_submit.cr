@@ -120,12 +120,7 @@ module GalaxyLedger
         # A follow-up typed while Claude works usually
         # belongs to the running turn, which is why no
         # event is recorded here — opening one would
-        # orphan the original turn:initiated. But Claude
-        # Code queues the message and never fires this
-        # hook again when it dequeues, so discarding the
-        # prompt is what leaves the turn it becomes with
-        # no beginning and no text. Whichever path opens
-        # the next turn claims it.
+        # orphan the original turn:initiated.
         if TurnState.exists?(stdin_sid)
           TurnState.write_pending(stdin_sid, prompt)
           return

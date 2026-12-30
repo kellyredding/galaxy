@@ -260,6 +260,16 @@ describe GalaxyTimeline::ConversationReport do
     report.split("## Your latest reply")[1].should contain("with no prompt.\n\n----- your reply")
   end
 
+  it "prints what a turn nobody sent took in" do
+    turn(1, "Build it", "Started.")
+    store("turn:continued", {
+      follow_up_messages: [{content: "use blue", timestamp: "2026-01-01T13:00:00.000Z"}],
+      assistant_response: "Used blue.",
+    }, at: "2026-01-01 13:00:30")
+
+    report.should match(/\*\*The user\*\*, while you worked, \d\d:\d\d:\n> use blue\n\n----- your reply, \d\d:\d\d -----\n\nUsed blue\./)
+  end
+
   it "labels each message with whose it is" do
     id = store("session.input:sent", {message: "Build step 4.", owner: "Atlas lead"})
     turn(1, "Atlas lead sent you a message. Read it with `galaxy-timeline message #{id}`.", "Built.", follow_ups: [

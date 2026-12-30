@@ -1301,13 +1301,7 @@ enum TimelineTooltipFormatter {
     private static func turnContinuedLines(
         _ d: [String: Any]
     ) -> [String] {
-        var lines: [String] = []
-        if let resp = d["assistant_response"]
-            as? String
-        {
-            lines.append(truncate(resp, to: 80))
-        }
-        return lines
+        turnCompletedLines(d)
     }
 
     // MARK: - Artifact Formatters

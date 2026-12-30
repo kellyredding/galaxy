@@ -421,6 +421,32 @@ check("running: the socket message's turn id is read, and may be missing") {
         && envelope("").durationIdentifier == nil
 }
 
+// `Turns` above stands in for `Session`, so the real wiring is read as text.
+func model(_ name: String) throws -> String {
+    let file = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("GalaxyApp/Models/\(name)")
+    return try String(contentsOf: file, encoding: .utf8)
+}
+
+check("running: Session tells the rule each start, and asks it before ending a turn") {
+    var rest = try model("Session.swift")[...]
+    return [
+        "func startTurn(", "runningTurn.started(turnID, whileRunning: isInTurn)",
+        "func endTurn(", "if runningTurn.outlives(source, of: turnID) {",
+        "return\n        }", "isInTurn = false",
+    ].allSatisfy { part in
+        guard let found = rest.range(of: part) else { return false }
+        rest = rest[found.upperBound...]
+        return true
+    }
+}
+
+check("running: EventCoordinator passes a turn's start and end their id") {
+    try model("EventCoordinator.swift")
+        .components(separatedBy: "turnID: envelope.durationIdentifier\n").count == 3
+}
+
 print(
     failures == 0
         ? "\n✅ all turn history checks passed"

@@ -84,8 +84,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Hooks::TurnState.delete(sid.not_nil!) if sid
     end
 
-    # The point of the stash: the prompt was set aside at submit time
-    # precisely so the turn it becomes can carry it.
+    # The point of the stash: the turn a set-aside prompt becomes carries it.
     it "labels the turn with the stashed prompt" do
       sid = "md-claim-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
@@ -161,6 +160,58 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       if s = sid
         GalaxyLedger::Hooks::TurnState.delete(s)
         GalaxyLedger::Hooks::TurnState.delete_pending(s)
+      end
+    end
+  end
+
+  # Two sends of one prompt delivered together, their queue records holding no
+  # text, leave the second set aside. A late hook for the cleared conversation
+  # must not open a turn from it.
+  describe "after a clear, for a prompt already delivered" do
+    it "records no turn" do
+      sid = "md-delivered-#{Random.rand(100000)}"
+      cleared_sid = "#{sid}-cleared"
+      own = "--ledger-session-id #{GalaxyLedger::Database.create_session(sid)} "
+      GalaxyLedger::Hooks::TurnState.write(sid, "uuid", "the pointer")
+      GalaxyLedger::Hooks::TurnState.write_pending(sid, "the pointer")
+      flush_wal_for(sid)
+
+      with_transcript([
+        queue_record("enqueue", 0),
+        queue_record("enqueue", 1),
+        delivered_record("the pointer", 0, 2),
+        delivered_record("the pointer", 1, 2),
+        reply_record(3),
+      ]) do |t|
+        with_recorded_timeline do |log|
+          plant_late_record(log, "turn:initiated")
+          run_binary(["on-stop"], stdin: {
+            "session_id"             => sid,
+            "transcript_path"        => t,
+            "last_assistant_message" => "Done.",
+          }.to_json)
+          wait_for_record(log, "turn:completed", own)
+
+          run_binary(
+            ["on-clear"],
+            stdin: {"session_id" => cleared_sid, "source" => "clear"}.to_json,
+            extra_env: {"CLAUDE_CLI_SESSION_ID" => sid},
+          )
+          run_binary(["on-message-display"], stdin: {"session_id" => sid}.to_json)
+          sleep 300.milliseconds
+
+          GalaxyLedger::Hooks::TurnState.pending?(sid).should be_false
+          GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
+          File.read(log).lines
+            .select { |line| record_of?(line, "turn:initiated", own) }
+            .should be_empty
+        end
+      end
+    ensure
+      if s = sid
+        GalaxyLedger::Hooks::TurnState.delete(s)
+        GalaxyLedger::Hooks::TurnState.delete_pending(s)
+        GalaxyLedger::Hooks::TurnState.clear_closed_by_stop(s)
       end
     end
   end

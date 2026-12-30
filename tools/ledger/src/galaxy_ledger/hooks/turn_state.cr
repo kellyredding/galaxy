@@ -130,12 +130,8 @@ module GalaxyLedger
       # Set aside a prompt that arrived while a turn was already
       # running.
       #
-      # Claude Code queues such a message and fires UserPromptSubmit
-      # at once, then never fires it again when it dequeues. Opening a
-      # turn at submit time would overwrite the running one, so the
-      # prompt waits here and whichever path opens the next turn
-      # claims it. Discarding it is what used to leave the resulting
-      # turn with no beginning and no text.
+      # UserPromptSubmit may fire when a message is queued, or only when
+      # it's delivered, by which time another turn may be open.
       def self.write_pending(
         claude_session_id : String,
         prompt : String,
@@ -200,11 +196,8 @@ module GalaxyLedger
       # Two things must both hold. A prompt is set aside — the only
       # evidence a message is waiting at all — and Claude Code's own
       # queue record still says that message is waiting. The stash
-      # alone is not enough: it is written at submit time, before the
-      # queue has decided whether the message becomes a turn or is
-      # folded into the one already running, and the second outcome is
-      # the more common. Opening on the stash alone means a turn for a
-      # message that was already answered, with nothing coming to close
+      # alone is not enough: opening on it means a turn for a message
+      # that may already have been answered, with nothing coming to close
       # it — and the next real prompt is then set aside behind it,
       # mislabelling every turn that follows.
       #

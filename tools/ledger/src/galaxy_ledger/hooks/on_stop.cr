@@ -125,7 +125,7 @@ module GalaxyLedger
             TurnState.delete(stdin_sid)
             process
           else
-            record_turn_continued(ledger_session_id)
+            record_turn_continued(ledger_session_id, stdin_sid)
           end
 
         return unless TurnState.pending?(stdin_sid)
@@ -156,14 +156,7 @@ module GalaxyLedger
         stdin_sid : String,
         state : TurnState::State,
       ) : Process?
-        follow_ups = [] of TranscriptScanner::FollowUpMessage
-        if tp = @transcript_path
-          follow_ups = TranscriptScanner.follow_up_messages(
-            tp,
-            state.initiated_at,
-            stdin_sid,
-          )
-        end
+        follow_ups = follow_ups_taken(stdin_sid, state.user_message)
 
         detail_data = JSON.build do |json|
           json.object do
@@ -204,11 +197,13 @@ module GalaxyLedger
       # there is no start to pair with.
       private def record_turn_continued(
         ledger_session_id : Int64,
+        stdin_sid : String,
       ) : Process?
         assistant_msg = @last_assistant_message
         return nil unless assistant_msg
 
         detail_data = {
+          "follow_up_messages" => follow_ups_taken(stdin_sid),
           "assistant_response" => assistant_msg,
         }.to_json
 
@@ -229,6 +224,16 @@ module GalaxyLedger
       rescue
         # Best-effort
         nil
+      end
+
+      private def follow_ups_taken(
+        stdin_sid : String,
+        prompt : String? = nil,
+      ) : Array(TranscriptScanner::FollowUpMessage)
+        path = @transcript_path
+        return [] of TranscriptScanner::FollowUpMessage unless path
+
+        TranscriptScanner.follow_up_messages(path, stdin_sid, prompt)
       end
 
       # Build the context indicator when above warning thresholds.

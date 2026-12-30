@@ -56,6 +56,15 @@ describe "OnStopFailure turn state consumption" do
     GalaxyLedger::Hooks::TurnState.clear_closed_by_stop(test_session_id)
   end
 
+  # A turn that began when the transcripts here do, so their errors are its own.
+  open_turn = ->(message : String) do
+    File.write(GalaxyLedger::Hooks::TurnState.state_path(test_session_id), {
+      "uuid"         => "u",
+      "user_message" => message,
+      "initiated_at" => transcript_stamp(0),
+    }.to_json)
+  end
+
   # The failure is displayed like any Stop hook's output, and that display
   # fires MessageDisplay with no turn open.
   it "marks the session closed by Stop, whether or not a turn was open" do
@@ -110,6 +119,87 @@ describe "OnStopFailure turn state consumption" do
     GalaxyLedger::Hooks::TurnState.exists?(
       test_session_id,
     ).should be_false
+  end
+
+  # The API error is already the transcript's last record, and must not be
+  # read as the end of an earlier turn.
+  it "lists on turn:failed what the failed turn took in" do
+    ledger_id = GalaxyLedger::Database.create_session(test_session_id)
+    open_turn.call("the prompt")
+    flush_wal
+
+    with_transcript([
+      turn_end_record(0),
+      typed_record("the prompt", 1),
+      reply_record(2),
+      queue_record("enqueue", 3, session: test_session_id),
+      queue_record("enqueue", 4, "still waiting", session: test_session_id),
+      folded_record("sent mid-turn", 3, 5),
+      reply_record(6, api_error: true),
+    ]) do |t|
+      with_recorded_timeline do |log|
+        plant_late_record(log, "turn:failed")
+        run_binary(["on-stop-failure"], stdin: {
+          "session_id"      => test_session_id,
+          "transcript_path" => t,
+        }.to_json)
+
+        detail = wait_for_record(log, "turn:failed", "--ledger-session-id #{ledger_id} ")
+        detail.as_h.keys.sort
+          .should eq(["error", "follow_up_messages", "user_message"])
+        detail["follow_up_messages"].as_a.map(&.["content"].as_s)
+          .should eq(["sent mid-turn"])
+      end
+    end
+  end
+
+  # Claude Code writes past the API error before this hook reads the file.
+  it "lists only the failed turn's when the next turn is already written" do
+    ledger_id = GalaxyLedger::Database.create_session(test_session_id)
+    open_turn.call("the prompt")
+    flush_wal
+
+    with_transcript([
+      typed_record("the prompt", 0),
+      queue_record("enqueue", 1, "sent mid-turn", session: test_session_id),
+      folded_record("sent mid-turn", 1, 2),
+      queue_record("enqueue", 3, "the next prompt", session: test_session_id),
+      reply_record(4, api_error: true),
+      turn_end_record(5),
+      delivered_record("the next prompt", 3, 6),
+    ]) do |t|
+      with_recorded_timeline do |log|
+        run_binary(["on-stop-failure"], stdin: {
+          "session_id"      => test_session_id,
+          "transcript_path" => t,
+        }.to_json)
+
+        wait_for_record(log, "turn:failed", "--ledger-session-id #{ledger_id} ")["follow_up_messages"]
+          .as_a.map(&.["content"].as_s).should eq(["sent mid-turn"])
+      end
+    end
+  end
+
+  it "doesn't list the queued prompt that started the failed turn" do
+    ledger_id = GalaxyLedger::Database.create_session(test_session_id)
+    open_turn.call("queued prompt")
+    flush_wal
+
+    with_transcript([
+      queue_record("enqueue", 0, "queued prompt", session: test_session_id),
+      delivered_record("queued prompt", 0, 1),
+      reply_record(2, api_error: true),
+    ]) do |t|
+      with_recorded_timeline do |log|
+        run_binary(["on-stop-failure"], stdin: {
+          "session_id"      => test_session_id,
+          "transcript_path" => t,
+        }.to_json)
+
+        wait_for_record(log, "turn:failed", "--ledger-session-id #{ledger_id} ")["follow_up_messages"]
+          .as_a.should be_empty
+      end
+    end
   end
 
   it "runs cleanly when no state file exists" do
