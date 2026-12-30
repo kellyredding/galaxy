@@ -18,6 +18,8 @@ struct EventEnvelope: Codable {
     let ts: Int64
     let ref: String?
     let detailData: [String: AnyCodable]?
+    /// Which turn a turn event is about: `turn--<uuid>`.
+    let durationIdentifier: String?
     /// Set by a client that retries until Galaxy acknowledges the request;
     /// see `RequestAdmission`.
     let ack: Bool?
@@ -32,6 +34,7 @@ struct EventEnvelope: Codable {
         case ts
         case ref
         case detailData = "detail_data"
+        case durationIdentifier = "duration_identifier"
         case ack
         case acceptByMs = "accept_by_ms"
         case requestId = "request_id"
@@ -63,6 +66,7 @@ struct EventEnvelope: Codable {
             [String: AnyCodable].self,
             forKey: .detailData
         )
+        durationIdentifier = try? container.decodeIfPresent(String.self, forKey: .durationIdentifier)
         ack = try? container.decodeIfPresent(Bool.self, forKey: .ack)
         acceptByMs = try? container.decodeIfPresent(Int64.self, forKey: .acceptByMs)
         requestId = try? container.decodeIfPresent(String.self, forKey: .requestId)

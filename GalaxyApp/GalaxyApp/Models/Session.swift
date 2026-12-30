@@ -277,6 +277,9 @@ class Session: Identifiable, ObservableObject {
         LiveAgents(live: runningAgentCount, waiting: waitingAgentCount, tasks: waitingOn)
     }
 
+    /// Which turn `isInTurn` is about. Read only while it is set.
+    private var runningTurn = RunningTurn()
+
     /// When the current turn started (startTurn called).
     /// Used to compute turn duration for notification/unread gates.
     private(set) var turnStartTime: Date?
@@ -1528,17 +1531,18 @@ class Session: Identifiable, ObservableObject {
     /// `galaxy-timeline list --json` rows.
     func startTurn(
         source: String = "unknown",
-        ref: String? = nil
+        ref: String? = nil,
+        turnID: String? = nil
     ) {
         let refTag = ref.map { " ref=\($0)" } ?? ""
+        runningTurn.started(turnID, whileRunning: isInTurn)
         if isInTurn {
-            // Silent bail-out under the old code path;
-            // surfaced now so a stale-busy session that
-            // swallows fresh turn:initiated events leaves
-            // an obvious fingerprint in the log.
+            // Surfaced so a stale-busy session that swallows fresh
+            // turn:initiated events leaves a fingerprint in the log.
             GalaxyLog.events(
                 "[\(sessionRef)] TurnState:"
-                + " startTurn IGNORED (already in turn)"
+                + " startTurn while already in turn"
+                + " turn=\(runningTurn.id ?? "?")"
                 + "\(refTag) source=\(source)"
             )
             return
@@ -1567,7 +1571,8 @@ class Session: Identifiable, ObservableObject {
     /// with the timeline DB.
     func endTurn(
         source: String = "unknown",
-        ref: String? = nil
+        ref: String? = nil,
+        turnID: String? = nil
     ) {
         // Deferred so it runs on the way out of every path, including the one
         // just below that returns without a transition.
@@ -1607,6 +1612,14 @@ class Session: Identifiable, ObservableObject {
                     + "\(refTag) source=\(source)"
                 )
             }
+            return
+        }
+        if runningTurn.outlives(source, of: turnID) {
+            GalaxyLog.events(
+                "[\(sessionRef)] TurnState:"
+                + " endTurn IGNORED (another turn's)"
+                + "\(refTag) source=\(source)"
+            )
             return
         }
         GalaxyLog.events(

@@ -45,6 +45,7 @@ module GalaxyTimeline
       session_identifiers : Array(String),
       ref : String? = nil,
       detail_data : String? = nil,
+      duration_identifier : String? = nil,
     ) : String
       io = IO::Memory.new
       builder = JSON::Builder.new(io)
@@ -61,6 +62,9 @@ module GalaxyTimeline
           builder.field("ts", Time.utc.to_unix)
           if r = ref
             builder.field("ref", r)
+          end
+          if di = duration_identifier
+            builder.field("duration_identifier", di)
           end
           if dd = detail_data
             builder.field("detail_data",
@@ -86,6 +90,7 @@ module GalaxyTimeline
       event : String,
       ref : String? = nil,
       detail_data : String? = nil,
+      duration_identifier : String? = nil,
     ) : Bool
       identifiers = resolve_session_identifiers(ledger_session_id)
 
@@ -95,6 +100,7 @@ module GalaxyTimeline
         session_identifiers: identifiers,
         ref: ref,
         detail_data: detail_data,
+        duration_identifier: duration_identifier,
       )
 
       send_to_socket(envelope).delivered?

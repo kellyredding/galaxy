@@ -339,7 +339,8 @@ final class EventCoordinator {
                 )
                 session.startTurn(
                     source: "socket:\(envelope.event)",
-                    ref: envelope.ref
+                    ref: envelope.ref,
+                    turnID: envelope.durationIdentifier
                 )
             }
             // No enrichment needed for turn start
@@ -362,7 +363,8 @@ final class EventCoordinator {
                 )
                 session.endTurn(
                     source: "socket:\(envelope.event)",
-                    ref: envelope.ref
+                    ref: envelope.ref,
+                    turnID: envelope.durationIdentifier
                 )
             }
             // Also trigger enrichment (context may have changed)

@@ -215,6 +215,8 @@ module GalaxyTimeline
           "timeline.#{event_type}",
           ref: id.to_s,
           detail_data: detail_data,
+          # Galaxy tells one turn's end from another's by it.
+          duration_identifier: (duration_identifier if event_type.starts_with?("turn:")),
         )
         if json_mode
           puts ({id: id}).to_json

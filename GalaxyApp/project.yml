@@ -135,6 +135,9 @@ targets:
       - GalaxyApp/Models/TurnHistory/TimelineEvent.swift
       - GalaxyApp/Models/TurnHistory/TurnPairing.swift
       - GalaxyApp/Models/TurnHistory/TurnSpanMatching.swift
+      # Which ends close a running turn, and the socket message they arrive in.
+      - GalaxyApp/Models/TurnHistory/RunningTurn.swift
+      - GalaxyApp/Models/EventEnvelope.swift
       - TurnHistorySmoke
     settings:
       base:

@@ -341,6 +341,86 @@ check("spans: the result does not depend on the order events arrive in") {
         && a.matched.first?.end.id == first.id
 }
 
+// MARK: - The running turn
+
+// A session's turn as `Session` drives it: every start is told to the rule,
+// and an end closes the turn unless the rule says it is another's.
+struct Turns {
+    var running = RunningTurn()
+    var inTurn = false
+
+    mutating func start(_ id: String?) {
+        running.started(id, whileRunning: inTurn)
+        inTurn = true
+    }
+
+    mutating func end(_ type: String, _ id: String?) {
+        if inTurn, !running.outlives("socket:timeline.\(type)", of: id) {
+            inTurn = false
+        }
+    }
+}
+
+check("running: an older turn's abandonment leaves the newer one going") {
+    var turns = Turns()
+    turns.start("turn--a")
+    turns.start("turn--b")
+    turns.end("turn:abandoned", "turn--a")
+    guard turns.inTurn else { return false }
+    turns.end("turn:completed", "turn--b")
+    return !turns.inTurn
+}
+
+check("running: the running turn's own abandonment ends it") {
+    var turns = Turns()
+    turns.start("turn--a")
+    turns.end("turn:abandoned", "turn--a")
+    return !turns.inTurn
+}
+
+// The start may have been lost, so holding these to the id would leave the
+// session busy for good.
+check("running: a completion, failure or interruption with another id ends it") {
+    ["turn:completed", "turn:failed", "turn:interrupted"].allSatisfy { type in
+        var turns = Turns()
+        turns.start("turn--a")
+        turns.end(type, "turn--other")
+        return !turns.inTurn
+    }
+}
+
+check("running: an abandonment with no id, or over a turn with none, ends it") {
+    var unnamedEnd = Turns()
+    unnamedEnd.start("turn--a")
+    unnamedEnd.end("turn:abandoned", nil)
+    var unnamedTurn = Turns()
+    unnamedTurn.start(nil)
+    unnamedTurn.end("turn:abandoned", "turn--a")
+    return !unnamedEnd.inTurn && !unnamedTurn.inTurn
+}
+
+check("running: a start with no id keeps a running turn's, not a finished one's") {
+    var turns = Turns()
+    turns.start("turn--a")
+    turns.start(nil)
+    guard turns.running.id == "turn--a" else { return false }
+    turns.end("turn:completed", nil)
+    turns.start(nil)
+    return turns.running.id == nil
+}
+
+check("running: the socket message's turn id is read, and may be missing") {
+    func envelope(_ extra: String) throws -> EventEnvelope {
+        let json = """
+            {"v":1,"event":"timeline.turn:abandoned","ledger_session_id":1,\
+            "session_identifiers":[],"ts":0\(extra)}
+            """
+        return try JSONDecoder().decode(EventEnvelope.self, from: Data(json.utf8))
+    }
+    return try envelope(#","duration_identifier":"turn--a""#).durationIdentifier == "turn--a"
+        && envelope("").durationIdentifier == nil
+}
+
 print(
     failures == 0
         ? "\n✅ all turn history checks passed"

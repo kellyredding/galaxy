@@ -100,6 +100,50 @@ describe GalaxyTimeline::EventPublisher do
     end
   end
 
+  describe "a turn event's socket message", tags: "integration" do
+    # What `record` sends Galaxy for one event.
+    published = ->(event_type : String) do
+      FakeGalaxy.serve do |galaxy|
+        Dir.mkdir_p(SPEC_GALAXY_DIR)
+        socket = (SPEC_GALAXY_DIR / "galaxy.sock").to_s
+        File.delete?(socket)
+        File.symlink(galaxy.path, socket)
+        begin
+          run_binary([
+            "record", "--ledger-session-id", "42",
+            "--event-type", event_type, "--source", "spec",
+            "--duration-identifier", "turn--abc",
+          ])[:status].should eq(0)
+          JSON.parse(galaxy.lines.receive)
+        ensure
+          File.delete?(socket)
+        end
+      end
+    end
+
+    it "carries the turn's id" do
+      ["turn:initiated", "turn:completed", "turn:abandoned"].each do |type|
+        published.call(type)["duration_identifier"]?.try(&.as_s)
+          .should eq("turn--abc")
+      end
+    end
+
+    it "leaves every other event's message as it was" do
+      published.call("agent:started").as_h.keys
+        .should eq(["v", "event", "ledger_session_id", "session_identifiers", "ts", "ref"])
+    end
+
+    it "omits the field from a turn event with no id" do
+      envelope = GalaxyTimeline::EventPublisher.build_envelope(
+        event: "timeline.turn:continued",
+        ledger_session_id: 42_i64,
+        session_identifiers: [] of String,
+      )
+
+      JSON.parse(envelope)["duration_identifier"]?.should be_nil
+    end
+  end
+
   describe ".send_to_socket" do
     it "is not written for nonexistent socket path" do
       result = GalaxyTimeline::EventPublisher

@@ -71,7 +71,9 @@ during one), so a stall never holds them up (`DrivenReads`). A request that
 changes a session or the sidebar copies again before it replies, so an agent
 always reads its own change back. An event reaches subscribers only after
 Galaxy has acted on it and the copy agrees on whether a turn is running, so a
-status read on hearing a turn end finds the turn over (`WatchRelay`).
+status read on hearing a turn end finds that turn over (`WatchRelay`). A newer
+turn can still be running: a `turn:abandoned` closing an older one leaves it
+so (`RunningTurn`).
 
 **A request is never run twice by a retry.** The CLI sends each request with
 `"ack": true`, a deadline 5 s out (`accept_by_ms`) and a `request_id`. Galaxy
