@@ -354,10 +354,15 @@ tp_check "stops when a compile writes nothing over an earlier build's files" \
   eval 'test "$status" != 0 && tp_says "bin/package: files-build failed; nothing was packaged or signed." &&
     tp_not_called smoke-release && tp_stopped_before_staging'
 
-tp_package two TP_FAIL=diff-build TP_BARRIER="$builds"
+tp_package over one
+tp_check "builds every program ahead of the failed build" eval 'test "$status" = 0 && tp_ships one'
+
+# The app's build fails here: it leaves the earlier app, where a tool's build
+# removes its own program first, so a failure passed over would ship old code.
+tp_package over two TP_FAIL=app-release TP_BARRIER="$builds"
 tp_check "stops when a build fails, naming it" \
-  eval 'test "$status" != 0 && tp_says "bin/package: diff-build failed; nothing was packaged or signed."'
-tp_check "stops when a build fails: the others stopped as they ran" tp_others_stopped diff-build
+  eval 'test "$status" != 0 && tp_says "bin/package: app-release failed; nothing was packaged or signed."'
+tp_check "stops when a build fails: the others stopped as they ran" tp_others_stopped app-release
 tp_check "stops when a build fails: before the smoke checks, staging or signing" \
   eval 'tp_not_called smoke-release && tp_stopped_before_staging'
 
