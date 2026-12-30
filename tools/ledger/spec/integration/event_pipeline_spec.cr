@@ -12,45 +12,16 @@ require "../spec_helper"
 #   the on_resume / on_startup hook has completed and the
 #   prompt is imminent. ref disambiguates resume vs startup.
 #
-# Uses a logging timeline stub that records invocations
-# to a temp file, and a UNIXServer on the socket path
-# to capture any direct publishes.
-
-# Build a timeline stub script that logs its args to a
-# file. Returns {stub_path, log_path}.
-private def build_timeline_logging_stub : {Path, Path}
-  log_path = SPEC_GALAXY_DIR / "timeline_invocations.log"
-  stub_path = SPEC_GALAXY_DIR / "bin" / "galaxy-timeline"
-
-  File.write(stub_path, <<-BASH)
-  #!/bin/bash
-  echo "$@" >> "#{log_path}"
-  # Echo a valid JSON response for --json calls
-  if echo "$@" | grep -q '\\-\\-json'; then
-    echo '{"id": 1}'
-  fi
-  exit 0
-  BASH
-  File.chmod(stub_path, 0o755)
-
-  {stub_path, log_path}
-end
-
-# Read timeline invocation log lines. Each line is the
-# full argument string from one galaxy-timeline call.
-private def read_timeline_log(
-  log_path : Path,
-) : Array(String)
-  return [] of String unless File.exists?(log_path)
-  File.read_lines(log_path).reject(&.empty?)
-end
+# Uses with_recorded_timeline to log the timeline calls,
+# and a UNIXServer on the socket path to capture any
+# direct publishes.
 
 # The hook's galaxy-timeline runs detached, so its line lands after the hook
 # exits: waits for one holding `event`, up to a guard against a hang.
 private def await_timeline(log_path : Path, event : String, guard = 1.minute) : Array(String)
   deadline = Time.monotonic + guard
   loop do
-    lines = read_timeline_log(log_path)
+    lines = File.read_lines(log_path)
     return lines if lines.any?(&.includes?(event))
     raise "no #{event} came to the timeline log within #{guard}" if Time.monotonic > deadline
     sleep 10.milliseconds
@@ -93,22 +64,19 @@ end
 describe "Event pipeline: hooks use timeline, not direct socket" do
   describe "on-startup" do
     it "records session:started via timeline" do
-      _, log_path = build_timeline_logging_stub
-      File.delete(log_path) if File.exists?(log_path)
-
       session_id = "evpipe-startup-#{Random.rand(100000)}"
       hook_input = {"session_id" => session_id}.to_json
 
-      result = run_binary(["on-startup"], stdin: hook_input)
-      result[:status].should eq(0)
+      with_recorded_timeline do |log_path|
+        result = run_binary(["on-startup"], stdin: hook_input)
+        result[:status].should eq(0)
 
-      lines = await_timeline(log_path, "session:started")
-      matching = lines.select(&.includes?("session:started"))
-      matching.size.should be >= 1
-      matching.first.should contain("--event-type")
-      matching.first.should contain("--source")
-    ensure
-      File.delete(log_path) if log_path && File.exists?(log_path)
+        lines = await_timeline(log_path, "session:started")
+        matching = lines.select(&.includes?("session:started"))
+        matching.size.should be >= 1
+        matching.first.should contain("--event-type")
+        matching.first.should contain("--source")
+      end
     end
 
     it "does not publish session.startup directly to the socket" do
@@ -164,25 +132,22 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
 
   describe "on-resume" do
     it "records session:resumed via timeline" do
-      _, log_path = build_timeline_logging_stub
-      File.delete(log_path) if File.exists?(log_path)
-
       session_id = "evpipe-resume-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
       flush_wal
 
       hook_input = {"session_id" => session_id}.to_json
 
-      result = run_binary(["on-resume"], stdin: hook_input)
-      result[:status].should eq(0)
+      with_recorded_timeline do |log_path|
+        result = run_binary(["on-resume"], stdin: hook_input)
+        result[:status].should eq(0)
 
-      lines = await_timeline(log_path, "session:resumed")
-      matching = lines.select(&.includes?("session:resumed"))
-      matching.size.should be >= 1
-      matching.first.should contain("--event-type")
-      matching.first.should contain("--source")
-    ensure
-      File.delete(log_path) if log_path && File.exists?(log_path)
+        lines = await_timeline(log_path, "session:resumed")
+        matching = lines.select(&.includes?("session:resumed"))
+        matching.size.should be >= 1
+        matching.first.should contain("--event-type")
+        matching.first.should contain("--source")
+      end
     end
 
     it "does not publish session.resume directly to the socket" do
@@ -272,9 +237,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
 
   describe "on-clear" do
     it "records context:cleared via timeline" do
-      _, log_path = build_timeline_logging_stub
-      File.delete(log_path) if File.exists?(log_path)
-
       session_id = "evpipe-clear-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(
         session_id, claude_pid: Process.pid.to_i64)
@@ -285,15 +247,15 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
         "source"     => "clear",
       }.to_json
 
-      result = run_binary(["on-clear"], stdin: hook_input)
-      result[:status].should eq(0)
+      with_recorded_timeline do |log_path|
+        result = run_binary(["on-clear"], stdin: hook_input)
+        result[:status].should eq(0)
 
-      lines = await_timeline(log_path, "context:cleared")
-      matching = lines.select(&.includes?("context:cleared"))
-      matching.size.should be >= 1
-      matching.first.should contain("--event-type")
-    ensure
-      File.delete(log_path) if log_path && File.exists?(log_path)
+        lines = await_timeline(log_path, "context:cleared")
+        matching = lines.select(&.includes?("context:cleared"))
+        matching.size.should be >= 1
+        matching.first.should contain("--event-type")
+      end
     end
 
     it "does not publish session.clear directly to the socket" do
@@ -330,9 +292,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
 
   describe "on-compact" do
     it "records context:compacted via timeline" do
-      _, log_path = build_timeline_logging_stub
-      File.delete(log_path) if File.exists?(log_path)
-
       session_id = "evpipe-compact-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(
         session_id, claude_pid: Process.pid.to_i64)
@@ -343,15 +302,15 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
         "source"     => "compact",
       }.to_json
 
-      result = run_binary(["on-compact"], stdin: hook_input)
-      result[:status].should eq(0)
+      with_recorded_timeline do |log_path|
+        result = run_binary(["on-compact"], stdin: hook_input)
+        result[:status].should eq(0)
 
-      lines = await_timeline(log_path, "context:compacted")
-      matching = lines.select(&.includes?("context:compacted"))
-      matching.size.should be >= 1
-      matching.first.should contain("--event-type")
-    ensure
-      File.delete(log_path) if log_path && File.exists?(log_path)
+        lines = await_timeline(log_path, "context:compacted")
+        matching = lines.select(&.includes?("context:compacted"))
+        matching.size.should be >= 1
+        matching.first.should contain("--event-type")
+      end
     end
 
     it "does not publish session.compact directly to the socket" do

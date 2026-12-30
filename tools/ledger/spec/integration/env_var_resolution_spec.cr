@@ -598,7 +598,6 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
             "session:started", "context:cleared", "session:ended",
             "turn:initiated", "turn:initiated", "turn:completed", "turn:completed",
           ])
-          # Filtered, as a hook left running by an earlier spec may record too.
           events.select { |(id, _)| id == root }.should be_empty
           types = events.select { |(id, _)| id == nested }.map(&.[1])
           ["session:started", "context:cleared", "session:ended"].each { |type| types.should contain(type) }

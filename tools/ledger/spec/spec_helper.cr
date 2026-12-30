@@ -452,8 +452,7 @@ def with_transcript(lines : Array(String), &)
 end
 
 # Whether a line of a recorded timeline log is an `event_type` record whose
-# arguments also hold `args`. Another example's late record can land in the same
-# log, so name the example's own turn uuid or ledger session id there.
+# arguments also hold `args`, such as the ledger session it should be on.
 def record_of?(line : String, event_type : String, args : String = "") : Bool
   line.includes?("--event-type #{event_type} ") && line.includes?(args)
 end
@@ -473,14 +472,6 @@ def wait_for_record(log : Path, event_type : String, args : String = "", timeout
     sleep 20.milliseconds
   end
   recorded_detail(log, event_type, args)
-end
-
-# Put another example's record in the log, as if it had arrived late.
-def plant_late_record(log : Path, event_type : String)
-  File.open(log, "a") do |f|
-    f.puts("record --ledger-session-id 0 --event-type #{event_type} --duration-identifier turn--late --detail-data-stdin")
-    f.puts(%({"follow_up_messages":[{"content":"late","timestamp":""}]}))
-  end
 end
 
 # One transcript line for an API request, as Claude Code writes an assistant
@@ -557,17 +548,22 @@ end
 # subprocesses. Restored afterwards, since every other spec depends on
 # the no-op staying silent.
 #
-# Hooks record without waiting, so several copies can run at once: each
-# reads its input first, then appends its whole record under a lock, so no
-# record lands inside another's.
+# Hooks record without waiting, so one an earlier example started can run this
+# script too: only one that inherited this block's log in its environment is
+# logged. Its session id can't rule it out, as each new database starts at 1.
+#
+# Several copies can also run at once: each reads its input first, then appends
+# its whole record under a lock, so no record lands inside another's.
 def with_recorded_timeline(&)
   log = Path.new(Dir.tempdir) /
         "galaxy-ledger-timeline-#{Random.rand(100000)}.log"
   lock = "#{log}.lock"
   File.write(log, "")
+  ENV["GALAXY_SPEC_TIMELINE_LOG"] = log.to_s
 
   File.write(SPEC_TIMELINE_NOOP, <<-SH)
   #!/bin/sh
+  [ "$GALAXY_SPEC_TIMELINE_LOG" = "#{log}" ] || exit 0
   body=$(cat)
   n=0
   until mkdir "#{lock}" 2>/dev/null || [ $((n += 1)) -gt 6000 ]; do sleep 0.01; done
@@ -580,6 +576,7 @@ def with_recorded_timeline(&)
   begin
     yield log
   ensure
+    ENV.delete("GALAXY_SPEC_TIMELINE_LOG")
     File.write(SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n")
     File.chmod(SPEC_TIMELINE_NOOP, 0o755)
     File.delete(log) if File.exists?(log)

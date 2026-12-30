@@ -184,7 +184,6 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
         reply_record(3),
       ]) do |t|
         with_recorded_timeline do |log|
-          plant_late_record(log, "turn:initiated")
           run_binary(["on-stop"], stdin: {
             "session_id"             => sid,
             "transcript_path"        => t,
@@ -203,7 +202,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
           GalaxyLedger::Hooks::TurnState.pending?(sid).should be_false
           GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
           File.read(log).lines
-            .select { |line| record_of?(line, "turn:initiated", own) }
+            .select { |line| record_of?(line, "turn:initiated") }
             .should be_empty
         end
       end

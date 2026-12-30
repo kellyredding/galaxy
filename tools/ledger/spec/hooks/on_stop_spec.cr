@@ -848,9 +848,8 @@ describe "OnStop turn state consumption" do
         run_binary(["on-stop"], stdin: hook_input)
 
         recorded = File.read(log)
-        own = "--ledger-session-id #{ledger_session_id} --event-type"
-        completed = recorded.index("#{own} turn:completed ")
-        initiated = recorded.index("#{own} turn:initiated ")
+        completed = recorded.index("turn:completed")
+        initiated = recorded.index("turn:initiated")
         completed.should_not be_nil
         initiated.should_not be_nil
         completed.not_nil!.should be < initiated.not_nil!
@@ -1011,7 +1010,6 @@ describe "OnStop turns name what they took in" do
 
     with_transcript(lines.call("the prompt")) do |t|
       with_recorded_timeline do |log|
-        plant_late_record(log, "turn:completed")
         stop.call(t)
 
         detail = wait_for_record(log, "turn:completed", "--ledger-session-id #{ledger_session_id} ")
@@ -1043,7 +1041,6 @@ describe "OnStop turns name what they took in" do
   it "lists them on turn:continued, a turn nobody sent" do
     with_transcript(lines.call("<task-notification>done</task-notification>")) do |t|
       with_recorded_timeline do |log|
-        plant_late_record(log, "turn:continued")
         stop.call(t)
 
         detail = wait_for_record(log, "turn:continued", "--ledger-session-id #{ledger_session_id} ")
@@ -1061,7 +1058,6 @@ describe "OnStop turns name what they took in" do
   it "gives turn:continued an empty list when it took nothing in" do
     with_transcript([reply_record(0)]) do |t|
       with_recorded_timeline do |log|
-        plant_late_record(log, "turn:continued")
         stop.call(t)
 
         wait_for_record(log, "turn:continued", "--ledger-session-id #{ledger_session_id} ")["follow_up_messages"]

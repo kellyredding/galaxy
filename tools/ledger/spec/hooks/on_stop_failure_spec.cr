@@ -138,7 +138,6 @@ describe "OnStopFailure turn state consumption" do
       reply_record(6, api_error: true),
     ]) do |t|
       with_recorded_timeline do |log|
-        plant_late_record(log, "turn:failed")
         run_binary(["on-stop-failure"], stdin: {
           "session_id"      => test_session_id,
           "transcript_path" => t,

@@ -471,9 +471,8 @@ describe GalaxyLedger::Hooks::TurnState do
             open_sid, 42_i64, source: "galaxy-app/interrupt",
             transcript_path: t)
 
-          source = "--source galaxy-app/interrupt "
-          File.read(log).should contain("--ledger-session-id 42 --event-type turn:initiated #{source}")
-          recorded_detail(log, "turn:initiated", source)["user_message"]
+          File.read(log).should contain("--ledger-session-id 42 --event-type turn:initiated --source galaxy-app/interrupt ")
+          recorded_detail(log, "turn:initiated")["user_message"]
             .should eq("queued prompt")
         end
       end
