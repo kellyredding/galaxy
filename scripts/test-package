@@ -323,6 +323,9 @@ tp_check "runs the smoke checks built as the app ships, alone, after every build
 tp_check "shows the canary's report" tp_says "  canary: the stand-in's report"
 tp_check "says what it packages and how it signs" tp_says "==> Packaging Galaxy 1.2.3 ("
 tp_check "says what it signs" tp_says "==> Signing Galaxy.app and the tools (adhoc)"
+tp_check "reaches no 1Password and no signing key when told ad hoc" \
+  eval 'tp_not_called "op " && grep -q "^codesign .* --sign - " "$tmp/d/calls" &&
+    ! grep "^codesign .* --sign [^-]" "$tmp/d/calls"'
 tp_check "records each other tool's version from its shard" \
   grep -qF '"galaxy-files": "1.0.0"' "$tmp/shipped/galaxy/manifest.json"
 
