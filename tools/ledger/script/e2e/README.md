@@ -43,14 +43,20 @@ upgrading Claude Code.
   holds it for a turn of its own, that turn must open when the Stop hook runs,
   recorded after the previous turn's end; if Claude Code folds it into the
   running turn, nothing may open
+- `taken-mid-turn` — a message typed while a tool call is held open. Taken into
+  that turn, it must be in the `follow_up_messages` of the turn's end, once and
+  in its own words, and open no turn. A turn that ends as `turn:continued` is
+  not covered: on Claude Code 2.1.358 the turn a background task's notice starts
+  is opened like any prompt's, and ends as `turn:completed`
 - `queued-interrupt` — a message queued before an Escape must open its own
   turn, using the same sequence as `SessionManager.recordEscapeInterrupt`;
   reports how far ahead of Claude Code's pickup the keystroke time was taken
-- `batched` — two background tasks timed to finish on the same instant, whose
+- `batched` — two background tasks released to finish on the same instant, whose
   notifications Claude Code delivers as one turn; the second must not open a
   turn of its own
-- `idle-backstop` — a stale turn planted in the sandbox must be closed as
-  `turn:abandoned` when the idle notification's hook runs
+- `idle-backstop` — runs a short turn, plants a stale one behind it in the
+  sandbox, and expects it closed as `turn:abandoned` when the idle notification
+  that follows the short turn runs its hook
 - `nested-oneshot` — the session runs `claude -p` through its Bash tool, the
   shape a plugin hook's one-shot has. Nothing of the child may reach the
   session: no `session:started` or `session:ended`, no `turn:abandoned` of the
@@ -58,12 +64,39 @@ upgrading Claude Code.
   session's own `CLAUDE_CLI_SESSION_ID` explicitly, since the harness strips it
   and a real session's children inherit it — without it the case never arises
 
+## Timing
+
+A busy machine makes a run longer and should not change its result. The script
+waits on what happened: a prompt counts as taken when the transcript or the
+ledger's own hook shows it, a tool call lasts until the script releases it, and
+a turn is over when its end is recorded. Claude Code has been seen to take a
+prompt and write nothing about it for 14 seconds, and to queue one without its
+text.
+
+The limit on each wait, `GIVE_UP`, is for something that never comes. Raising
+it can't fix a slow run; one that reaches it has something to explain.
+
+A scenario starts only once the session is at rest, so one that goes wrong
+can't become the next one's failure: the last turn over, nothing queued, no
+background task running, every prompt's own hook heard from, and no turn state
+left behind.
+
+The two `queued` scenarios can still fail now and then, because the hooks
+themselves race: display hooks from the reply that just ended or was
+interrupted can open the waiting message's turn before Stop or Galaxy's
+command does. The FAIL then names `galaxy-ledger/message-display`.
+
 ## Isolation
 
 Each run gets a fresh sandbox under the system temp directory. `GALAXY_DIR`,
 both database paths and the ledger config point into it. Every inherited
 `CLAUDE*` variable is removed: a child of a Galaxy session would otherwise inherit `CLAUDE_CLI_SESSION_ID`, and the ledger
 would attribute the child's hooks to the parent session.
+
+The session also gets two hooks of the script's own, which only add a line to a
+file in the sandbox: one for each idle notification, which the transcript never
+shows, and one when reply text is displayed, since a reply's records can reach
+the transcript only once the reply is over.
 
 With `LEDGER` set, the session loads the installed hooks rewritten to that
 binary and skips user settings, so the installed hooks do not run as well. The
@@ -76,12 +109,17 @@ deletes the sandbox and the session's transcript.
 
 ## Reading the result
 
-Each scenario prints PASS, FAIL or INCONCLUSIVE. INCONCLUSIVE means Claude
-Code took the other branch — delivered the notifications separately, or
+Each scenario prints PASS, FAIL, INCONCLUSIVE or NOT RUN. INCONCLUSIVE means
+Claude Code took the other branch — delivered the notifications separately, or
 finished before the interrupt landed — so the case under test never happened;
 rerun it.
 
-A FAIL keeps the sandbox and the transcript and prints both paths. The
+NOT RUN means the session never came to rest, so the scenario wasn't started,
+and says what was still going on. Look at the scenario before it. It isn't
+counted as a failure, but the run still exits 1, because something went
+unchecked.
+
+A FAIL or a NOT RUN keeps the sandbox and the transcript and prints both paths. The
 transcript's `queue-operation` records and the sandbox timeline together show
 what happened:
 
