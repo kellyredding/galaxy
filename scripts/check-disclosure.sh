@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assembled from scripts/check-disclosure.app.sh and ReleaseKit main's
+# Assembled from scripts/check-disclosure.app.sh and ReleaseKit v0.11.0's
 # disclosure-core.sh (vendor/ReleaseKit/scripts). Edit the first, then run
 # vendor/ReleaseKit/bin/assemble; vendor/ReleaseKit/bin/check refuses any
 # other edit.

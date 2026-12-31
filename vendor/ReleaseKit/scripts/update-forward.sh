@@ -28,7 +28,7 @@
 # This forwarder's release, the README status line's, handed to the helper
 # alone as RK_FORWARD_RELEASE: releasekit-update ignores it, and
 # test/forwarder's stand-in requires it, so a copy or another release's fails.
-rkuf_release=0.10.0
+rkuf_release=0.11.0
 
 # The one line every app's update says when there is no releasekit-update
 # beside it, the same word for word whatever the program is written in.
