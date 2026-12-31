@@ -617,7 +617,10 @@ rkd_list() {
       fine = sub(/^allowed:([ \t]|\302\240)*/, "")
       word = $0
       gsub(/[][\\.*^$+?(){}|#&~-]/, "\\\\&", word)
-      if (fine) { if (word != "") print "\\b{start-half}" word "\\b{end-half}" >>allowed; next }
+      # MEASURED (rg 15.1): beside a byte that is not UTF-8 a half never matches; a whole
+      # does, where the text itself starts or ends in a letter, a digit or "_". But before
+      # the text, \x80 to \xBF pass for part of a letter where an ASCII one is before them.
+      if (fine) { if (word != "") print "(?:\\b{start-half}|\\b{start}|(?-u:[0-9A-Za-z_][\\x80-\\xBF]{1,3}))" word "(?:\\b{end-half}|\\b{end})" >>allowed; next }
       print start (form == "patterns" ? "(?:" $0 ")|" : "") word ")" >terms
       print NR >numbers
     }' "$list" || rkd_refuse "the list of private words, $shown, can't be read"
@@ -982,7 +985,7 @@ if [ -n "$rkd_found" ]; then
 fi
 if [ -n "$rkd_missing" ]; then
   printf '\nFAILED: %s. Its words were not looked for.\n' "$rkd_missing"
-  [ -z "$rkd_may_waive" ] || printf 'On a machine that has no such list, for this one run: RK_NO_PRIVATE_LIST=1\n'
+  [ -z "$rkd_may_waive" ] || printf "On a machine that has no such list, for one run by hand (a landing doesn't take it): RK_NO_PRIVATE_LIST=1\n"
 fi
 rkd_ended=1
 [ -z "$rkd_found" ] || exit 1

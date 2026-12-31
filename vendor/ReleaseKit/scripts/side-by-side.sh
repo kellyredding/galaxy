@@ -157,6 +157,7 @@ rk_side_by_side() {
   fi
   for rk_sbs_name in "${RK_FAILED[@]}"; do
     rk_sbs_show "$rk_sbs_name" "$rk_sbs_logdir/$rk_sbs_name.log"
+    rk_sbs_metal_moved "$rk_sbs_logdir/$rk_sbs_name.log"
   done
   echo ""
   printf '%s of %s failed side by side in %s s: %s' "${#RK_FAILED[@]}" "$(rk_sbs_count "${#rk_sbs_names[@]}")" \
@@ -365,6 +366,30 @@ rk_sbs_show() {
   fi
   echo "--- the last 60 lines of $1's log:"
   tail -n 60 "$2"
+}
+
+# Usage: rk_sbs_metal_moved LOG. When a build in LOG couldn't start one of
+# Xcode's Metal tools, names each saved build plan of this checkout's to
+# delete, unless the end of LOG, shown already, says it (a run nested in a job).
+rk_sbs_metal_moved() {
+  local rk_sbs_says="Xcode's Metal tools have moved since the last build."
+  local rk_sbs_root rk_sbs_plan rk_sbs_up rk_sbs_plans=() rk_sbs_these="this folder"
+  grep -q 'unable to spawn process.*MetalToolchain' "$1" 2>/dev/null || return 0
+  if tail -n 40 "$1" | grep -F -- "$rk_sbs_says" >/dev/null; then return 0; fi
+  if rk_sbs_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    while IFS= read -r -d '' rk_sbs_plan; do
+      # A checkout inside this one (a worktree, a package's clone) has a .git of its own.
+      rk_sbs_up="${rk_sbs_plan%/*}"
+      while [ "$rk_sbs_up" != "$rk_sbs_root" ] && [ ! -e "$rk_sbs_up/.git" ]; do rk_sbs_up="${rk_sbs_up%/*}"; done
+      [ "$rk_sbs_up" != "$rk_sbs_root" ] || rk_sbs_plans+=("$rk_sbs_plan")
+    done < <(find "$rk_sbs_root" -name .git -prune -o \
+      -type d -path '*/Build/Intermediates.noindex/XCBuildData' -prune -print0 2>/dev/null)
+  fi
+  [ "${#rk_sbs_plans[@]}" -le 1 ] || rk_sbs_these="these folders"
+  [ "${#rk_sbs_plans[@]}" -gt 0 ] \
+    || rk_sbs_plans=("Build/Intermediates.noindex/XCBuildData in the app's build folder")
+  printf '\n--- %s Delete %s, and nothing else, then run it again:\n' "$rk_sbs_says" "$rk_sbs_these"
+  printf '    %s\n' "${rk_sbs_plans[@]}"
 }
 
 rk_sbs_count() { if [ "$1" = 1 ]; then echo "1 job"; else echo "$1 jobs"; fi; }

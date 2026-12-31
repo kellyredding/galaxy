@@ -561,6 +561,7 @@ rk_run_logged() {
   local log="$RK_LOG_DIR/$name.log"
   if ! "$@" > "$log" 2>&1; then
     tail -40 "$log" >&2
+    rk_sbs_metal_moved "$log" >&2
     rk_die "$name failed; nothing was packaged or signed. Full log: $log"
   fi
 }
@@ -770,6 +771,7 @@ if declare -F rk_after_build >/dev/null; then
   set -e
   if (( rkp_after_status != 0 )); then
     tail -40 "$rkp_after_log" >&2
+    rk_sbs_metal_moved "$rkp_after_log" >&2
     echo "bin/package: the app's own step after the build failed; nothing was packaged or signed. Its log: $rkp_after_log" >&2
     exit "$rkp_after_status"
   fi
