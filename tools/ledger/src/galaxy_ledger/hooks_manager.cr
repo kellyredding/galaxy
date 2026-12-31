@@ -203,23 +203,18 @@ module GalaxyLedger
     # Install ledger hooks into settings.json
     def self.install : Bool
       settings = load_settings
-      hooks = settings["hooks"]?.try(&.as_h?) || {} of String => JSON::Any
+      current = settings["hooks"]?.try(&.as_h?) || {} of String => JSON::Any
+      hooks = current.dup
 
       LEDGER_HOOKS.each do |event_name, event_hooks|
-        existing = hooks[event_name]?.try(&.as_a?) || [] of JSON::Any
+        existing = current[event_name]?.try(&.as_a?) || [] of JSON::Any
+        own_groups = event_hooks.map { |group| JSON.parse(group.to_json) }
 
-        # Remove any existing ledger hooks first to avoid duplicates
-        filtered = existing.reject do |hook|
-          is_ledger_hook?(hook)
-        end
-
-        # Add our hooks
-        event_hooks.each do |new_hook|
-          filtered << JSON.parse(new_hook.to_json)
-        end
-
-        hooks[event_name] = JSON.parse(filtered.to_json)
+        hooks[event_name] = JSON::Any.new(replace_ledger_hooks(existing, own_groups))
       end
+
+      # Any write reformats the whole file, which people keep under version control.
+      return true if hooks == current
 
       settings_hash = settings.as_h
       settings_hash["hooks"] = JSON.parse(hooks.to_json)
@@ -244,9 +239,7 @@ module GalaxyLedger
         event_hooks = event_hooks_json.as_a? || [] of JSON::Any
 
         # Remove ledger hooks
-        filtered = event_hooks.reject do |hook|
-          is_ledger_hook?(hook)
-        end
+        filtered = replace_ledger_hooks(event_hooks, [] of JSON::Any)
 
         # Only include if there are remaining hooks
         unless filtered.empty?
@@ -289,15 +282,53 @@ module GalaxyLedger
       )
     end
 
+    # An event's groups with its ledger hooks swapped for `own_groups`, each where
+    # its old one stood and the rest at the end. Another tool's hook always stays.
+    private def self.replace_ledger_hooks(existing : Array(JSON::Any), own_groups : Array(JSON::Any)) : Array(JSON::Any)
+      unplaced = own_groups.to_h do |group|
+        {ledger_subcommand(group["hooks"][0]).to_s, group}
+      end
+      groups = [] of JSON::Any
+
+      existing.each do |group|
+        hooks = group["hooks"]?.try(&.as_a?) || [] of JSON::Any
+        subcommands = hooks.compact_map { |hook| ledger_subcommand(hook) }
+
+        if subcommands.empty?
+          groups << group
+          next
+        end
+
+        others = hooks.reject { |hook| ledger_subcommand(hook) }
+        unless others.empty?
+          shared = group.as_h.dup
+          shared["hooks"] = JSON::Any.new(others)
+          groups << JSON::Any.new(shared)
+        end
+
+        # A duplicate or a retired subcommand finds nothing here, and so goes.
+        subcommands.each do |subcommand|
+          unplaced.delete(subcommand).try { |own| groups << own }
+        end
+      end
+
+      groups.concat(unplaced.values)
+    end
+
     # Check if a hook is a ledger hook (by checking command path)
     private def self.is_ledger_hook?(hook : JSON::Any) : Bool
       hooks_array = hook["hooks"]?.try(&.as_a?)
       return false unless hooks_array
 
-      hooks_array.any? do |h|
-        command = h["command"]?.try(&.as_s?)
-        command && command.includes?(LEDGER_MARKER)
-      end
+      hooks_array.any? { |h| ledger_subcommand(h) }
+    end
+
+    # The subcommand a single hook runs the ledger with; nil for another tool's.
+    private def self.ledger_subcommand(hook : JSON::Any) : String?
+      command = hook["command"]?.try(&.as_s?)
+      return unless command && command.includes?(LEDGER_MARKER)
+
+      command[/#{LEDGER_MARKER}\S*\s+([\w-]+)/, 1]? || ""
     end
 
     private def self.load_settings : JSON::Any

@@ -1,5 +1,69 @@
 require "./spec_helper"
 
+private LONG_AGO = Time.utc(2001, 2, 3, 4, 5, 6)
+
+private def other_hook(name : String) : JSON::Any
+  JSON.parse({"type" => "command", "command" => "/opt/made-up/#{name}"}.to_json)
+end
+
+private def ledger_hook(subcommand : String, timeout : Int32 = 10, async : Bool = false) : JSON::Any
+  hook = {} of String => String | Int32 | Bool
+  hook["type"] = "command"
+  hook["command"] = "~/.claude/galaxy/bin/galaxy-ledger #{subcommand}"
+  hook["timeout"] = timeout
+  hook["async"] = true if async
+  JSON.parse(hook.to_json)
+end
+
+private def group_of(matcher : String, hooks : Array(JSON::Any)) : JSON::Any
+  JSON.parse({"matcher" => matcher, "hooks" => hooks}.to_json)
+end
+
+private def other_group(name : String) : JSON::Any
+  group_of(name, [other_hook(name)])
+end
+
+private def own_groups(event : String) : Array(JSON::Any)
+  GalaxyLedger::HooksManager::LEDGER_HOOKS[event].map { |group| JSON.parse(group.to_json) }
+end
+
+# Every ledger hook right, with another tool's either side in two events.
+private def right_hooks : Hash(String, Array(JSON::Any))
+  events = GalaxyLedger::HooksManager::LEDGER_HOOKS.keys.to_h do |event|
+    {event, own_groups(event)}
+  end
+  ["PostToolUse", "SessionStart"].each do |event|
+    events[event] = [other_group("before")] + events[event] + [other_group("after")]
+  end
+  events
+end
+
+private def keys_reversed(value : JSON::Any) : JSON::Any
+  case raw = value.raw
+  when Hash
+    JSON::Any.new(raw.to_a.reverse!.to_h.transform_values { |v| keys_reversed(v) })
+  when Array
+    JSON::Any.new(raw.map { |v| keys_reversed(v) })
+  else
+    value
+  end
+end
+
+# Right hooks as the ledger would not write them: tabs, keys backwards and no
+# last newline.
+private def hand_formatted_settings : String
+  settings = JSON.parse({"model" => "made-up", "hooks" => right_hooks}.to_json)
+  keys_reversed(settings).to_pretty_json(indent: "\t")
+end
+
+private def write_hooks(events : Hash(String, Array(JSON::Any)))
+  File.write(GalaxyLedger::SETTINGS_FILE, {"hooks" => events}.to_json)
+end
+
+private def read_groups(event : String) : Array(JSON::Any)
+  JSON.parse(File.read(GalaxyLedger::SETTINGS_FILE))["hooks"][event].as_a
+end
+
 describe GalaxyLedger::HooksManager do
   describe ".install" do
     it "creates hooks section in empty settings.json" do
@@ -116,6 +180,203 @@ describe GalaxyLedger::HooksManager do
 
       File.exists?(GalaxyLedger::SETTINGS_FILE).should be_true
     end
+
+    it "leaves a file whose hooks are right byte for byte, and unwritten" do
+      text = hand_formatted_settings
+      File.write(GalaxyLedger::SETTINGS_FILE, text)
+      File.touch(GalaxyLedger::SETTINGS_FILE, LONG_AGO)
+
+      GalaxyLedger::HooksManager.install.should be_true
+
+      File.read(GalaxyLedger::SETTINGS_FILE).should eq(text)
+      File.info(GalaxyLedger::SETTINGS_FILE).modification_time.should eq(LONG_AGO)
+    end
+
+    it "updates outdated groups where they stand" do
+      session = own_groups("SessionStart")
+      write_hooks({
+        "PostToolUse" => [
+          other_group("before"),
+          group_of("Edit|Write", [ledger_hook("on-post-tool-use", timeout: 99)]),
+          other_group("after"),
+        ],
+        "SessionStart" => [
+          other_group("before"),
+          group_of("startup|resume", [ledger_hook("on-startup")]),
+          group_of("resume", [ledger_hook("on-resume", timeout: 99)]),
+          other_group("between"),
+          group_of("clear", [ledger_hook("on-clear", timeout: 30, async: true)]),
+          session[3],
+          session[4],
+          other_group("after"),
+        ],
+      })
+
+      GalaxyLedger::HooksManager.install.should be_true
+
+      read_groups("PostToolUse").should eq(
+        [other_group("before")] + own_groups("PostToolUse") + [other_group("after")],
+      )
+      read_groups("SessionStart").should eq([
+        other_group("before"),
+        session[0],
+        session[1],
+        other_group("between"),
+        session[2],
+        session[3],
+        session[4],
+        other_group("after"),
+      ])
+    end
+
+    it "writes for a change to the matcher, the timeout or async alone" do
+      matcher = "Edit|Write|Read|Grep|Glob"
+      [
+        group_of("Edit", [ledger_hook("on-post-tool-use", async: true)]),
+        group_of(matcher, [ledger_hook("on-post-tool-use", timeout: 99, async: true)]),
+        group_of(matcher, [ledger_hook("on-post-tool-use")]),
+      ].each do |outdated|
+        events = right_hooks
+        events["PostToolUse"] = [other_group("before"), outdated, other_group("after")]
+        write_hooks(events)
+
+        GalaxyLedger::HooksManager.install.should be_true
+
+        read_groups("PostToolUse").should eq(right_hooks["PostToolUse"])
+      end
+    end
+
+    it "adds a missing group at the end of its event, and a missing event" do
+      session = own_groups("SessionStart")
+      write_hooks({
+        "PostToolUse"  => [other_group("before"), other_group("after")],
+        "SessionStart" => [other_group("before"), session[1], other_group("after")],
+      })
+
+      GalaxyLedger::HooksManager.install.should be_true
+
+      read_groups("PostToolUse").should eq(
+        [other_group("before"), other_group("after")] + own_groups("PostToolUse"),
+      )
+      read_groups("SessionStart").should eq([
+        other_group("before"),
+        session[1],
+        other_group("after"),
+        session[0],
+        session[2],
+        session[3],
+        session[4],
+      ])
+      read_groups("Stop").should eq(own_groups("Stop"))
+    end
+
+    it "takes out duplicates and retired subcommands, in the events it names only" do
+      post = own_groups("PostToolUse")
+      session = own_groups("SessionStart")
+      retired = group_of("old", [ledger_hook("on-retired")])
+      write_hooks({
+        "PostToolUse" => [other_group("before"), retired] + post +
+                         [other_group("between")] + post + [other_group("after")],
+        "SessionStart" => [other_group("before")] + session +
+                          [retired, session[2], other_group("after")],
+        "PreCompact" => [retired],
+      })
+
+      GalaxyLedger::HooksManager.install.should be_true
+
+      read_groups("PostToolUse").should eq(
+        [other_group("before")] + post + [other_group("between"), other_group("after")],
+      )
+      read_groups("SessionStart").should eq(
+        [other_group("before")] + session + [other_group("after")],
+      )
+      read_groups("PreCompact").should eq([retired])
+    end
+
+    it "takes only its own hook out of a group shared with another tool" do
+      linter = other_hook("linter")
+      notifier = other_hook("notifier")
+      session = own_groups("SessionStart")
+      write_hooks({
+        "PostToolUse" => [
+          other_group("before"),
+          group_of("Bash", [linter, ledger_hook("on-post-tool-use"), notifier]),
+          group_of("Read", [ledger_hook("on-retired"), linter]),
+          group_of("Write", [notifier, ledger_hook("on-post-tool-use")]),
+          other_group("after"),
+        ],
+        "SessionStart" => [
+          other_group("before"),
+          session[0],
+          session[1],
+          group_of("clear", [ledger_hook("on-clear"), notifier]),
+          session[3],
+          session[4],
+          other_group("after"),
+        ],
+      })
+
+      GalaxyLedger::HooksManager.install.should be_true
+
+      read_groups("PostToolUse").should eq(
+        [other_group("before"), group_of("Bash", [linter, notifier])] +
+        own_groups("PostToolUse") +
+        [group_of("Read", [linter]), group_of("Write", [notifier]), other_group("after")],
+      )
+      read_groups("SessionStart").should eq([
+        other_group("before"),
+        session[0],
+        session[1],
+        group_of("clear", [notifier]),
+        session[2],
+        session[3],
+        session[4],
+        other_group("after"),
+      ])
+    end
+
+    it "changes nothing when run again straight after any first install" do
+      untidy = {
+        "hooks" => {
+          "PostToolUse" => [
+            other_group("before"),
+            group_of("Bash", [other_hook("linter"), ledger_hook("on-post-tool-use")]),
+            group_of("old", [ledger_hook("on-retired")]),
+            other_group("after"),
+          ],
+          "SessionStart" => [
+            other_group("before"),
+            group_of("clear", [ledger_hook("on-clear", timeout: 99)]),
+            group_of("clear", [ledger_hook("on-clear"), other_hook("notifier")]),
+            other_group("after"),
+          ],
+        },
+      }.to_json
+
+      # nil stands for no settings file at all.
+      [nil, "{}", hand_formatted_settings, untidy].each do |start|
+        File.delete(GalaxyLedger::SETTINGS_FILE) if File.exists?(GalaxyLedger::SETTINGS_FILE)
+        File.write(GalaxyLedger::SETTINGS_FILE, start) if start
+
+        GalaxyLedger::HooksManager.install.should be_true
+        first = File.read(GalaxyLedger::SETTINGS_FILE)
+        File.touch(GalaxyLedger::SETTINGS_FILE, LONG_AGO)
+        GalaxyLedger::HooksManager.install.should be_true
+
+        File.read(GalaxyLedger::SETTINGS_FILE).should eq(first)
+        File.info(GalaxyLedger::SETTINGS_FILE).modification_time.should eq(LONG_AGO)
+      end
+    end
+
+    it "writes a first install into an empty file in the order the hooks are listed" do
+      File.write(GalaxyLedger::SETTINGS_FILE, "{}")
+
+      GalaxyLedger::HooksManager.install.should be_true
+
+      File.read(GalaxyLedger::SETTINGS_FILE).should eq(
+        {"hooks" => GalaxyLedger::HooksManager::LEDGER_HOOKS}.to_pretty_json + "\n",
+      )
+    end
   end
 
   describe ".uninstall" do
@@ -163,6 +424,32 @@ describe GalaxyLedger::HooksManager do
       # Custom hook should remain
       stop_hooks.size.should eq(1)
       stop_hooks.first["hooks"].as_a.first["command"].as_s.should eq("my-custom-hook")
+    end
+
+    it "takes only ledger hooks out, from any event, keeping another tool's in place" do
+      linter = other_hook("linter")
+      notifier = other_hook("notifier")
+      write_hooks({
+        "PostToolUse" => [
+          other_group("before"),
+          group_of("Bash", [linter, ledger_hook("on-post-tool-use"), notifier]),
+          group_of("Edit", [ledger_hook("on-post-tool-use")]),
+          other_group("after"),
+        ],
+        "PreCompact" => [group_of("old", [ledger_hook("on-retired")])],
+        "PreToolUse" => [group_of("Write", [ledger_hook("on-retired"), linter])],
+      })
+
+      GalaxyLedger::HooksManager.uninstall.should be_true
+
+      hooks = JSON.parse(File.read(GalaxyLedger::SETTINGS_FILE))["hooks"].as_h
+      hooks.keys.should eq(["PostToolUse", "PreToolUse"])
+      read_groups("PostToolUse").should eq([
+        other_group("before"),
+        group_of("Bash", [linter, notifier]),
+        other_group("after"),
+      ])
+      read_groups("PreToolUse").should eq([group_of("Write", [linter])])
     end
 
     it "removes empty hooks section" do
@@ -244,6 +531,19 @@ describe GalaxyLedger::HooksManager do
       status.hook_events.should eq(["Stop"])
     end
 
+    it "counts a ledger hook that shares a group, is retired or names no subcommand" do
+      bare = JSON.parse(%({"type": "command", "command": "galaxy-ledger"}))
+      write_hooks({
+        "PostToolUse" => [group_of("Bash", [other_hook("linter"), ledger_hook("on-post-tool-use")])],
+        "Stop"        => [group_of("", [ledger_hook("on-retired")])],
+        "StopFailure" => [other_group("before")],
+        "SessionEnd"  => [group_of("", [bare])],
+      })
+
+      status = GalaxyLedger::HooksManager.status
+      status.hook_events.should eq(["PostToolUse", "Stop", "SessionEnd"])
+    end
+
     it "returns correct settings path" do
       File.write(GalaxyLedger::SETTINGS_FILE, "{}")
 
@@ -271,6 +571,19 @@ describe "CLI install commands" do
       result[:output].should contain("Hooks installed successfully")
       result[:output].should contain("Skills installed successfully")
       result[:output].should contain("handoff")
+    end
+
+    it "leaves settings that already hold its hooks byte for byte" do
+      File.write(GalaxyLedger::SETTINGS_FILE, "{}")
+      writing = run_binary(["install"])
+
+      text = hand_formatted_settings
+      File.write(GalaxyLedger::SETTINGS_FILE, text)
+      result = run_binary(["install"])
+
+      result[:status].should eq(0)
+      result[:output].should eq(writing[:output])
+      File.read(GalaxyLedger::SETTINGS_FILE).should eq(text)
     end
   end
 
