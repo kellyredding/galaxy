@@ -777,7 +777,7 @@ describe "galaxy session" do
       code.should eq(6)
       JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true,"input_ready":false})))
       err.should contain("the resume started no turn")
-      err.should contain("Galaxy holds its inbox until a turn starts or Kelly takes it over")
+      err.should contain("Galaxy holds its inbox until a turn starts or the user takes it over")
     ensure
       fake.try(&.close)
       watch.try(&.close)

@@ -461,7 +461,7 @@ check("the renamed row names the driver and the name it replaced") {
         && detail["initiated_by"] as? String == "driver"
 }
 
-// A rename of either kind, Kelly's in the sidebar or a driver's, reaches
+// A rename of either kind, the user's in the sidebar or a driver's, reaches
 // `RenameMarker` from `Session.rename`; what is asserted here is what it makes.
 
 check("a rename makes one marker named for the new name, as the marker command writes it") {
@@ -485,7 +485,7 @@ check("a driver's rename of a session showing its suggested name makes a marker"
         .detail["title"] as? String == "Step 1: plan"
 }
 
-check("Kelly's rename of a session a driver named makes a marker") {
+check("the user's rename of a session a driver named makes a marker") {
     RenameMarker.event(shown: "Step 1: plan", renamedTo: "Mine")?.detail["title"] as? String == "Mine"
 }
 
@@ -2398,7 +2398,7 @@ check("a session's waiting work is aged when the read is answered, not when it w
 
 check("list keeps driven sessions, by owner when asked, and dismissed ones only when asked") {
     let mine = liveFacts(name: "Mine"), theirs = liveFacts(name: "Theirs", owner: "Other lead")
-    let undriven = liveFacts(name: "Kelly's", owner: nil)
+    let undriven = liveFacts(name: "The user's", owner: nil)
     let old = dismissedFacts(givenName: "Old"), oldTheirs = dismissedFacts(givenName: "Old theirs", owner: "Other lead")
     let snapshot = SessionsSnapshot(
         live: [mine, undriven, theirs], dismissed: [old, oldTheirs, dismissedFacts(owner: nil)], sidebar: [])

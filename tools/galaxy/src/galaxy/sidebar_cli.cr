@@ -5,13 +5,13 @@ module Galaxy
   # `galaxy session layout`, `galaxy session move` and `galaxy marker`: read
   # Galaxy's sidebar and arrange it. Open to every agent, with a speed bump:
   # an item the caller didn't make or doesn't drive needs --force, which the
-  # refusal says to use only once Kelly has said yes.
+  # refusal says to use only once the user has said yes.
   #
   # CONTRACT with Galaxy.app, on galaxy.sock like `galaxy session`:
   #   sidebar.layout        {as?}                    -> {ok, items:[item]}
   #     item: {kind:"marker", id, name, emoji, created_by, yours}
   #         | {kind:"session", id, name, owner, marker_id, yours}
-  #     created_by/owner null = Kelly's; marker_id null = above every marker;
+  #     created_by/owner null = the user's; marker_id null = above every marker;
   #     yours = owner equals `as` (a hint; only a token decides).
   #   sidebar.marker.create {owner, name?, emoji?, placement?}
   #                         -> {ok, id, token, name, emoji, created_by, index, after_id}
@@ -27,12 +27,12 @@ module Galaxy
   #   placement: {"at":"first"|"last"} | {"after":"<id>"}
   #            | {"under":"<marker id>","at"?:"first"|"last"} (at defaults to last)
   #   A refusal for want of --force: {ok:false, error, error_type:"not_yours"};
-  #   while Kelly drags in the sidebar for over 2s: error_type "sidebar_busy".
+  #   while the user drags in the sidebar for over 2s: error_type "sidebar_busy".
   module SidebarCLI
     GUIDANCE = <<-TEXT
       Read `galaxy session layout` before moving anything in the sidebar. Ask
-      Kelly before a sweeping change (several moves, or rearranging sections you
-      didn't make) and before any --force.
+      the user before a sweeping change (several moves, or rearranging sections
+      you didn't make) and before any --force.
       TEXT
 
     # Looks up short ids among the sidebar's items, asking Galaxy at most once.
@@ -74,7 +74,7 @@ module Galaxy
 
       def on(p : OptionParser, env : String)
         p.on("--token=TOKEN", "The item's token (or #{env})") { |v| @token = v }
-        p.on("--force", "Change it although it isn't yours: only once Kelly has said yes") { @force = true }
+        p.on("--force", "Change it although it isn't yours: only once the user has said yes") { @force = true }
         p.on("--as=NAME", "Your name, for the record") { |v| @as_name = v }
       end
 
@@ -152,11 +152,11 @@ module Galaxy
             label = [item["emoji"]?.try(&.as_s?), item["name"]?.try(&.as_s?)].compact.reject(&.empty?).join(" ")
             label = "(unnamed)" if label.empty?
             maker = item["created_by"]?.try(&.as_s?)
-            whose = maker ? "made by #{maker}" : "Kelly's"
+            whose = maker ? "made by #{maker}" : "the user's"
             io << "── " << label << " ──  marker " << short << " · " << whose << yours << '\n'
           else
             owner = item["owner"]?.try(&.as_s?)
-            whose = owner ? "driven by #{owner}" : "Kelly's"
+            whose = owner ? "driven by #{owner}" : "the user's"
             io << "   " << (item["name"]?.try(&.as_s?) || "") << "  session " << short << " · " << whose << yours << '\n'
           end
         end
@@ -297,11 +297,11 @@ module Galaxy
         one of them. --emoji takes one emoji.
 
       ANOTHER'S MARKER:
-        A marker Kelly made in Galaxy, or another agent made, isn't yours.
+        A marker the user made in Galaxy, or another agent made, isn't yours.
         Changing it is refused with exit #{SessionCLI::EXIT_NOT_YOURS}:
-          Error: marker "🔧 Fixes" (1A2B3C4D, Kelly's) isn't yours: ask Kelly first, then run it again with --force
-        Ask Kelly. Once he says yes, run it again with --force; --as NAME puts
-        your name on the record.
+          Error: marker "🔧 Fixes" (1A2B3C4D, the user's) isn't yours: ask the user first, then run it again with --force
+        Ask the user. Once they say yes, run it again with --force; --as NAME
+        puts your name on the record.
 
       MOVE AND REMOVE:
         move moves the marker row alone: the sessions below it stay where they
@@ -320,7 +320,7 @@ module Galaxy
         head or tail of one, at least #{SessionCLI::MIN_SHORT_ID} characters.
 
       EVENTS:
-        Every change, an agent's or Kelly's in the window, is
+        Every change, an agent's or the user's in the window, is
         sidebar:marker-created, -renamed, -moved or -removed, with
         {"marker_id","name","emoji","created_by","initiated_by","forced","by"}
         and the change's own fields. Follow them with
@@ -328,7 +328,7 @@ module Galaxy
 
       OUTPUT:
         Every command prints JSON. Errors go to stderr as "Error: ..." with
-        exit status 1; #{SessionCLI::EXIT_NOT_YOURS} when --force is needed, #{SessionCLI::EXIT_BUSY} when Kelly is
+        exit status 1; #{SessionCLI::EXIT_NOT_YOURS} when --force is needed, #{SessionCLI::EXIT_BUSY} when the user is
         mid-drag in the sidebar (try again in a moment).
       HELP
     end

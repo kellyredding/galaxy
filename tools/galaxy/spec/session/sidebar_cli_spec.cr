@@ -62,8 +62,8 @@ private def galaxy(args : Array(String), env = {} of String => String) : {Int32,
 end
 
 private GUIDANCE = "Read `galaxy session layout` before moving anything in the sidebar. Ask\n" \
-                   "Kelly before a sweeping change (several moves, or rearranging sections you\n" \
-                   "didn't make) and before any --force."
+                   "the user before a sweeping change (several moves, or rearranging sections\n" \
+                   "you didn't make) and before any --force."
 
 describe "galaxy session's sidebar commands" do
   describe "help" do
@@ -80,7 +80,7 @@ describe "galaxy session's sidebar commands" do
       _, stdout, _ = galaxy(["marker", "--help"])
       stdout.lines[2..4].join("\n").should eq(GUIDANCE)
       stdout.should contain("galaxy marker new    --as OWNER")
-      stdout.should contain("ask Kelly first, then run it again with --force")
+      stdout.should contain("ask the user first, then run it again with --force")
     end
 
     it "lists marker in galaxy's own help" do
@@ -100,14 +100,14 @@ describe "galaxy session's sidebar commands" do
       fake.try(&.close)
     end
 
-    it "prints an outline by default, markers then their sessions, Kelly's named" do
+    it "prints an outline by default, markers then their sessions, the user's named" do
       fake = FakeSidebar.new
       code, stdout, _ = galaxy(["session", "layout"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
       stdout.should eq(<<-TEXT)
         ── 🔧 Fixes ──  marker DEF00000 · made by lead · yours
            Worker  session ABC00000 · driven by lead · yours
-           notes  session 12300000 · Kelly's
+           notes  session 12300000 · the user's
 
         TEXT
 
@@ -160,7 +160,7 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "exits 4 when Galaxy says it isn't yours, with Galaxy's words" do
-      refusal = %(session "notes" (12300000, Kelly's) isn't yours: ask Kelly first, then run it again with --force)
+      refusal = %(session "notes" (12300000, the user's) isn't yours: ask the user first, then run it again with --force)
       fake = FakeSidebar.new({"ok" => false, "error" => refusal, "error_type" => "not_yours"}.to_json)
       code, stdout, err = galaxy(["session", "move", OTHER, "--first"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(4)
@@ -170,8 +170,8 @@ describe "galaxy session's sidebar commands" do
       fake.try(&.close)
     end
 
-    it "exits 5 while Kelly is dragging" do
-      fake = FakeSidebar.new(%({"ok":false,"error":"Kelly is dragging in the sidebar; try again in a moment","error_type":"sidebar_busy"}))
+    it "exits 5 while the user is dragging" do
+      fake = FakeSidebar.new(%({"ok":false,"error":"The user is dragging in the sidebar; try again in a moment","error_type":"sidebar_busy"}))
       code, _, err = galaxy(["session", "move", SESSION, "--first", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(5)
       err.should contain("try again in a moment")
@@ -292,10 +292,10 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "exits 4 when the marker isn't the caller's" do
-      fake = FakeSidebar.new(%({"ok":false,"error":"marker \\"Later\\" (DEF00000, Kelly's) isn't yours: ask Kelly first, then run it again with --force","error_type":"not_yours"}))
+      fake = FakeSidebar.new(%({"ok":false,"error":"marker \\"Later\\" (DEF00000, the user's) isn't yours: ask the user first, then run it again with --force","error_type":"not_yours"}))
       code, _, err = galaxy(["marker", "remove", MARKER], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(4)
-      err.should contain("isn't yours: ask Kelly first, then run it again with --force")
+      err.should contain("isn't yours: ask the user first, then run it again with --force")
     ensure
       fake.try(&.close)
     end

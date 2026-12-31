@@ -657,9 +657,10 @@ module Galaxy
       by its own entry; inside a git repo, by its top level or a trusted
       folder between; outside one, by a trusted folder above it but below ~,
       unless it holds .mcp.json or .claude/settings*.json.
-      Kelly can force the lock open from Galaxy's Ledger tab; lock again with
-      the same token afterwards. lock on a session you already hold answers
-      the same and records nothing. --token may come from GALAXY_SESSION_TOKEN.
+      The user can force the lock open from Galaxy's Ledger tab; lock again
+      with the same token afterwards. lock on a session you already hold
+      answers the same and records nothing. --token may come from
+      GALAXY_SESSION_TOKEN.
       <id> is the full id `new` printed, or a unique head or tail of it of
       at least #{MIN_SHORT_ID} characters, such as the 8 A+ shows; one that matches
       several sessions is refused.
@@ -727,8 +728,8 @@ module Galaxy
         id: the old one only answers "duplicate". Messages sent since still go
         out.
 
-        An unconfirmed message stays in the session's inbox, where Kelly can't
-        delete it while you hold the lock. Take it out yourself:
+        An unconfirmed message stays in the session's inbox, where the user
+        can't delete it while you hold the lock. Take it out yourself:
           galaxy session discard <id> --token T --input <input_id>
         Only a message you sent, and only once it's unconfirmed: one still
         waiting to go out is refused. So is one that turned out to be taken,
@@ -804,28 +805,28 @@ module Galaxy
         archive, keeping its owner, lock and token; stop it first. restore
         brings it back, stopped and still locked, without taking focus; then
         resume it. Both answer {"id","dismissed"} and are safe to repeat.
-        A dismissal, yours or Kelly's from the menu, is reported as
+        A dismissal, yours or the user's from the menu, is reported as
         session:dismissed with {"initiated_by"}: watch prints it and exits 0,
         wait exits #{EXIT_DISMISSED} unless it was waiting for that event.
         status and list --include-dismissed still report a dismissed session.
 
       RENAME:
-        rename sets the name Galaxy shows for the session, as Kelly can by
+        rename sets the name Galaxy shows for the session, as the user can by
         hand, so it can say what the session is working on now. Free text,
         emoji included; surrounding space is trimmed. It needs the token but
-        not the lock, so it works after Kelly has taken the session over, and
-        his own renames keep working too. Answers {"id","name"}; recorded as
-        session:renamed with {"name","previous_name","initiated_by":"driver"}.
+        not the lock, so it works after the user has taken the session over,
+        and their own renames keep working too. Answers {"id","name"}; recorded
+        as session:renamed with {"name","previous_name","initiated_by":"driver"}.
         Renaming it to the name it already has changes and records nothing.
 
       THE SIDEBAR:
         layout prints the sidebar in order: each marker, then the sessions
-        under it, with ids, owners and makers (Kelly's when there is none).
+        under it, with ids, owners and makers (the user's when there is none).
         --as NAME marks the items NAME owns as yours; it's a hint, and only a
         token decides. --json prints
           {"items":[{"kind":"marker","id","name","emoji","created_by","yours"},
                     {"kind":"session","id","name","owner","marker_id","yours"}]}
-        with created_by, owner and marker_id null for Kelly's, Kelly's and
+        with created_by, owner and marker_id null for the user's, the user's and
         above every marker. Markers themselves: galaxy marker --help.
 
         move puts one session somewhere else, in one step: --under MARKER at
@@ -833,10 +834,10 @@ module Galaxy
         ITEM straight after a session or marker, or --first/--last alone at
         the top or bottom of the sidebar. Your own driven session moves with
         its token (--token or GALAXY_SESSION_TOKEN), lock or no lock. Any
-        other session, another agent's or Kelly's, is refused with exit #{EXIT_NOT_YOURS}:
-          Error: session "notes" (1A2B3C4D, Kelly's) isn't yours: ask Kelly first, then run it again with --force
-        Ask Kelly. Once he says yes, run it again with --force; --as NAME puts
-        your name on the record. It answers
+        other session, another agent's or the user's, is refused with exit #{EXIT_NOT_YOURS}:
+          Error: session "notes" (1A2B3C4D, the user's) isn't yours: ask the user first, then run it again with --force
+        Ask the user. Once they say yes, run it again with --force; --as NAME
+        puts your name on the record. It answers
           {"id","moved","index","marker_id","after_id","forced"}
         moved false when it was already there. <id>, MARKER and ITEM are ids
         from layout, or a unique head or tail of one.
@@ -844,15 +845,15 @@ module Galaxy
         new --under MARKER files the new session at the end of that marker's
         section as it's made, and adds "marker_id" to the reply.
 
-        Every move, an agent's or Kelly's drag (recorded once, where it
+        Every move, an agent's or the user's drag (recorded once, where it
         ended), is session:moved in the session's timeline, with
         {"session_id","name","owner","marker_id","previous_marker_id",
          "after_id","index","previous_index","initiated_by","forced","by"}.
         initiated_by is "driver" or "user"; by is the name the change is
-        recorded under, null for Kelly's. watch sidebar prints every sidebar
+        recorded under, null for the user's. watch sidebar prints every sidebar
         change, session moves and marker changes alike, live only, each line
-        with "session_id":"sidebar" and its facts in "detail". While Kelly is
-        dragging in the sidebar a change waits up to 2s, then exits #{EXIT_BUSY}; try
+        with "session_id":"sidebar" and its facts in "detail". While the user
+        is dragging in the sidebar a change waits up to 2s, then exits #{EXIT_BUSY}; try
         again in a moment.
 
       WHOAMI:
@@ -887,7 +888,7 @@ module Galaxy
       OUTPUT:
         Every command prints JSON, except layout without --json. Errors go to
         stderr as "Error: ..." with exit status 1; #{EXIT_NOT_YOURS} when --force is needed,
-        #{EXIT_BUSY} when Kelly is mid-drag in the sidebar.
+        #{EXIT_BUSY} when the user is mid-drag in the sidebar.
         #{EXIT_NOT_TAKEN} when Galaxy didn't take the request, after trying three times
         a second apart: nothing was done, so running the same command again is
         safe. #{EXIT_NOT_ANSWERED} when Galaxy took it but hasn't answered in 60s: it will

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#
+# check-author-name: fails when a tracked file names Galaxy's author, where help,
+# errors and guides mean whoever uses Galaxy. It reads files alone, never a
+# commit's message or author. Part of make audit, so make check and every
+# landing run it.
+#
+# The name may stay in the three LICENSE files, on the author's line of
+# tools/*/shard.yml, and in release-notes/ and vendor/. kellyredding, in an
+# address or an identifier, is another word.
+#
+# Exit 0 clean; 1 the name was found; 2 the files couldn't be searched.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# A letter in brackets keeps a pattern from being a find in this file.
+name='kel[l]y'
+author_line="^tools/[^/]+/shard[.]yml:[0-9]+:  - Kel[l]y Redding\$"
+
+status=0
+found="$(git grep -n -i -w -e "$name" -- . ':!vendor' ':!release-notes' \
+  ':!LICENSE' ':!tools/galaxy/LICENSE' ':!tools/statusline/LICENSE')" || status=$?
+if [ "$status" -gt 1 ]; then
+  echo "check-author-name: git grep failed, so nothing is proved clean" >&2
+  exit 2
+fi
+
+found="$(awk -v author="$author_line" '$0 != "" && $0 !~ author' <<<"$found")"
+if [ -z "$found" ]; then
+  echo "author's name: clean"
+  exit 0
+fi
+
+printf '%s\n' "$found"
+cat <<'EOF'
+
+FAILED: the lines above name Galaxy's author. Write "the user" for whoever uses
+Galaxy, "the user's" for what is theirs, and "they", "their" or "them" after
+that. Where the repository's owner is meant, write "the owner".
+EOF
+exit 1

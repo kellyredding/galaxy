@@ -56,7 +56,7 @@ enum SidebarPlanner {
     // MARK: - Markers
 
     /// A new marker at `placement`. A driver's gets `token`, whose digest is
-    /// all the sidebar keeps; Kelly's, made in the window, gets none.
+    /// all the sidebar keeps; the user's, made in the window, gets none.
     static func createMarker(
         name: String,
         emoji: String,
@@ -198,7 +198,7 @@ enum SidebarPlanner {
         }
     }
 
-    // MARK: - Kelly's drags
+    // MARK: - The user's drags
 
     /// The net move of one drag, from the sidebar as it stood when the drag
     /// began: nothing when the item ended where it started.

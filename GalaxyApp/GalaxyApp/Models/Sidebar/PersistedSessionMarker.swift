@@ -3,8 +3,8 @@ import Foundation
 /// Codable representation of a session marker for disk persistence.
 /// Lightweight — markers are pure metadata. Every field after `name` is
 /// optional, so a marker written before it existed decodes with nil: `emoji`
-/// resolves to empty, and a marker with no `createdBy` or `tokenDigest` is
-/// Kelly's. No schema version bump needed — `decodeIfPresent` is the migration.
+/// resolves to empty, and a marker with no `createdBy` or `tokenDigest` is the
+/// user's. No schema version bump needed — `decodeIfPresent` is the migration.
 struct PersistedSessionMarker: Codable, Equatable {
     let id: UUID
     let name: String

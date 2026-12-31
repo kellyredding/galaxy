@@ -2048,7 +2048,7 @@ class SessionManager: ObservableObject {
         if case .success(let change) = change { _ = applySidebar(change) }
     }
 
-    /// Kelly's edit in the window: name and emoji together.
+    /// The user's edit in the window: name and emoji together.
     func renameMarker(markerId: UUID, name: String, emoji: String) {
         let change = SidebarPlanner.renameMarker(
             markerId, name: name.trimmingCharacters(in: .whitespacesAndNewlines), emoji: emoji,

@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+#
+# test-author-name: runs scripts/check-author-name in a scratch repository, with
+# the name planted and without it, and in each place that may keep it.
+# Everything lives in one temp folder, removed on exit. Run by make check.
+# shellcheck disable=SC2016 # each eval'd check is expanded when it runs
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+an_cleanup() { rm -rf "${tmp:?}"; }
+trap an_cleanup EXIT
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+# Put together here, so the check finds no name in this file.
+name="$(printf 'Kel%s' ly)"
+lower="$(printf 'kel%s' ly)"
+upper="$(printf 'KEL%s' LY)"
+
+passed=0
+failed=0
+an_check() {
+  local title="$1"
+  shift
+  if "$@"; then
+    passed=$((passed + 1))
+    echo "  ok    $title"
+  else
+    failed=$((failed + 1))
+    echo "  FAIL  $title" >&2
+  fi
+}
+
+# The last output names what it wanted, or is shown.
+an_says() {
+  grep -qF -- "$1" "$tmp/out" || {
+    sed 's/^/        /' "$tmp/out" >&2
+    return 1
+  }
+}
+
+r="$tmp/r"
+git init --quiet "$r"
+mkdir -p "$r/scripts"
+cp "$root/scripts/check-author-name" "$r/scripts/"
+echo "ask the user first" >"$r/help.txt"
+git -C "$r" add -A
+
+status=0
+an_run() {
+  status=0
+  "$r/scripts/check-author-name" >"$tmp/out" 2>&1 || status=$?
+}
+
+# Usage: an_planted FILE TEXT: runs the check with FILE, tracked, holding TEXT,
+# then takes the file out again.
+an_planted() {
+  mkdir -p "$r/$(dirname "$1")"
+  printf '%s\n' "$2" >"$r/$1"
+  git -C "$r" add "$1"
+  an_run
+  git -C "$r" rm --quiet --force "$1"
+}
+
+echo "author's name"
+
+an_run
+an_check "passes without the name, the check's own file tracked" test "$status" = 0
+
+an_planted docs/guide.md "$(printf 'A guide.\nAsk %s first.' "$name")"
+an_check "fails on a planted name" test "$status" = 1
+an_check "...giving the file and line" an_says "docs/guide.md:2:Ask $name first."
+an_check "...and what to write instead" \
+  eval 'an_says "Write \"the user\"" && an_says "write \"the owner\""'
+
+an_planted src/help.cr "$lower's own"
+an_check "fails on the name in small letters, with 's" test "$status" = 1
+an_planted src/help.cr "# MARK: $upper"
+an_check "fails on the name in capitals" test "$status" = 1
+
+for kept in LICENSE tools/galaxy/LICENSE tools/statusline/LICENSE \
+  vendor/Kit/README.md release-notes/v9.9.9.md; do
+  an_planted "$kept" "Copyright (c) $name Redding"
+  an_check "passes the name in $kept" test "$status" = 0
+done
+
+an_planted tools/files/shard.yml "$(printf 'authors:\n  - %s Redding' "$name")"
+an_check "passes the author's line in a tool's shard.yml" test "$status" = 0
+an_planted tools/files/shard.yml "description: $name's files"
+an_check "fails on the name anywhere else in a shard.yml" test "$status" = 1
+an_planted docs/LICENSE "Copyright (c) $name Redding"
+an_check "fails on the name in any other LICENSE" test "$status" = 1
+
+an_planted docs/clone.md "git clone git@github.com:${lower}redding/galaxy.git"
+an_check "passes ${lower}redding, in an address or an identifier" test "$status" = 0
+
+echo "ask $name first" >"$r/untracked.txt"
+an_run
+an_check "passes over a file git doesn't track" test "$status" = 0
+rm -f "${r:?}/untracked.txt"
+
+mkdir -p "$tmp/loose/scripts"
+cp "$root/scripts/check-author-name" "$tmp/loose/scripts/"
+status=0
+GIT_CEILING_DIRECTORIES="$tmp" "$tmp/loose/scripts/check-author-name" >"$tmp/out" 2>&1 || status=$?
+an_check "fails where it can't search" \
+  eval 'test "$status" = 2 && an_says "nothing is proved clean"'
+
+# make check depends on audit, and scripts/land runs it for every landing.
+env -u MAKEFLAGS -u MFLAGS make --no-print-directory -n -C "$root" audit >"$tmp/out" 2>&1
+an_check "make audit runs it" an_says "./scripts/check-author-name"
+
+echo "author's name: $passed passed, $failed failed"
+[ "$failed" = 0 ]

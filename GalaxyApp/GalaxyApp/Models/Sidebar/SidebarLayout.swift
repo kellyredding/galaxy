@@ -14,7 +14,7 @@ struct SidebarEntry {
     /// A marker's emoji; empty for a session.
     var emoji: String
     /// A driven session's owner, or the name of the agent that made a marker.
-    /// Nil is Kelly's own.
+    /// Nil is the user's own.
     var owner: String?
     /// What a caller's token is checked against.
     var key: SidebarKey
@@ -48,7 +48,7 @@ struct SidebarEntry {
 
 /// What opens an item for a caller.
 enum SidebarKey {
-    /// Kelly's: no token opens it.
+    /// The user's: no token opens it.
     case none
     /// A driven session's token, which the session keeps readable.
     case token(String)

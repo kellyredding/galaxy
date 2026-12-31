@@ -1,6 +1,6 @@
 import Foundation
 
-/// Keeps a program's change to the sidebar out of the middle of Kelly's drag.
+/// Keeps a program's change to the sidebar out of the middle of the user's drag.
 ///
 /// A drag reorders by index, one swap per row crossed, against the order it
 /// saw when it began; a move landing between two swaps would shift the rows
@@ -56,6 +56,6 @@ final class SidebarDragGate {
     }
 
     static var refusal: DrivenFailure {
-        .init(message: "Kelly is dragging in the sidebar; try again in a moment", errorType: busy)
+        .init(message: "The user is dragging in the sidebar; try again in a moment", errorType: busy)
     }
 }

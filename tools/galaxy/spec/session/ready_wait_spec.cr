@@ -23,7 +23,7 @@ describe Galaxy::ReadyWait do
     result = Galaxy::ReadyWait.decide("session:input-held", detail)
     result.should eq(Galaxy::ReadyWait::NotReady.new(
       "the resume started no turn, so the session may be showing a prompt; " \
-      "Galaxy holds its inbox until a turn starts or Kelly takes it over", 6))
+      "Galaxy holds its inbox until a turn starts or the user takes it over", 6))
   end
 
   it "waits for input-held as well as input-ready and exited" do

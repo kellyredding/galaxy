@@ -306,7 +306,7 @@ module GalaxyArtifacts
       if driven?
         STDERR.puts(
           "galaxy-artifacts: not saved: this session is driven by A+, " \
-          "where Galaxy keeps no artifacts (send files to Kelly as " \
+          "where Galaxy keeps no artifacts (send files to the user as " \
           "decision attachments)",
         )
         exit(1)

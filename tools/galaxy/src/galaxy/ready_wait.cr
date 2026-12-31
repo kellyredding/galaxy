@@ -22,7 +22,7 @@ module Galaxy
       when INPUT_HELD
         NotReady.new(
           "the resume started no turn, so the session may be showing a prompt; " \
-          "Galaxy holds its inbox until a turn starts or Kelly takes it over", EXIT_HELD)
+          "Galaxy holds its inbox until a turn starts or the user takes it over", EXIT_HELD)
       when EXITED
         facts = [] of String
         fields["exit_code"]?.try(&.as_i?).try { |code| facts << "exit code #{code}" }

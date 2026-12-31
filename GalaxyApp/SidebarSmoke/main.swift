@@ -30,11 +30,11 @@ func id(_ n: Int) -> UUID {
 }
 
 // The sidebar every check starts from:
-//   0 s1        Kelly's, above every marker
+//   0 s1        the user's, above every marker
 //   1 m1 Fixes  made by the lead, its token "m1-token"
 //   2 s2        driven by the lead, token "s2-token"
-//   3 s3        Kelly's
-//   4 m2 Later  Kelly's
+//   3 s3        the user's
+//   4 m2 Later  the user's
 //   5 s4        driven by another lead, token "s4-token"
 let lead = "a-plus-lead:gx"
 let rows: [SidebarEntry] = [
@@ -66,7 +66,7 @@ func under(_ marker: UUID, first: Bool = false) -> [String: Any] {
     first ? ["under": marker.uuidString, "at": "first"] : ["under": marker.uuidString]
 }
 
-let refusalAdvice = "isn't yours: ask Kelly first, then run it again with --force"
+let refusalAdvice = "isn't yours: ask the user first, then run it again with --force"
 
 // MARK: - Placement
 
@@ -131,7 +131,7 @@ check("a driven session's own token moves it, without force") {
     SidebarAuthority.authorize(rows[2], by: .driver(token: "s2-token", force: false, by: nil)) == .success(false)
 }
 
-check("another session is refused without --force, naming it and saying to ask Kelly first") {
+check("another session is refused without --force, naming it and saying to ask the user first") {
     guard case .failure(let refusal) = SidebarAuthority.authorize(
         rows[5], by: .driver(token: "s2-token", force: false, by: nil))
     else { return false }
@@ -139,11 +139,11 @@ check("another session is refused without --force, naming it and saying to ask K
         && refusal.message == "session \"s4\" (00000000, driven by a-plus-lead:other) \(refusalAdvice)"
 }
 
-check("Kelly's own session is refused without --force, and says it is his") {
+check("the user's own session is refused without --force, and says it is theirs") {
     guard case .failure(let refusal) = SidebarAuthority.authorize(
         rows[0], by: .driver(token: nil, force: false, by: nil))
     else { return false }
-    return refusal.message.contains("(00000000, Kelly's)") && refusal.message.hasSuffix(refusalAdvice)
+    return refusal.message.contains("(00000000, the user's)") && refusal.message.hasSuffix(refusalAdvice)
 }
 
 check("--force allows what isn't the caller's, and says it was forced") {
@@ -161,14 +161,14 @@ check("a marker's token opens it through its digest; any other doesn't") {
         && !rows[1].key.opens(with: nil) && !rows[1].key.opens(with: "")
 }
 
-check("a marker made in the window is Kelly's: no token opens it") {
+check("a marker made in the window is the user's: no token opens it") {
     guard case .failure(let refusal) = SidebarAuthority.authorize(
         rows[4], by: .driver(token: "m1-token", force: false, by: nil))
     else { return false }
-    return refusal.message == "marker \"Later\" (00000000, Kelly's) \(refusalAdvice)"
+    return refusal.message == "marker \"Later\" (00000000, the user's) \(refusalAdvice)"
 }
 
-check("Kelly in the window may change anything") {
+check("the user in the window may change anything") {
     rows.allSatisfy { SidebarAuthority.authorize($0, by: .user) == .success(false) }
 }
 
@@ -184,7 +184,7 @@ check("the layout lists every item in order, with each session's marker") {
         && items[1]["emoji"] as? String == "🔧"
 }
 
-check("the layout names owners, with Kelly's as null, and yours by the name given") {
+check("the layout names owners, with the user's as null, and yours by the name given") {
     let items = SidebarPlanner.layout(rows, as: lead)["items"] as? [[String: Any]] ?? []
     let anonymous = SidebarPlanner.layout(rows, as: nil)["items"] as? [[String: Any]] ?? []
     return items[1]["created_by"] as? String == lead && items[1]["yours"] as? Bool == true
@@ -262,7 +262,7 @@ check("a marker's token renames it, recording the previous name") {
         && event.detail["previous_emoji"] as? String == "🔧" && event.detail["by"] as? String == lead
 }
 
-check("renaming Kelly's marker is refused without --force, and recorded as forced with it") {
+check("renaming the user's marker is refused without --force, and recorded as forced with it") {
     let refused = failure(change("sidebar.marker.rename", ["id": id(12).uuidString, "name": "Soon"]))
     guard let forced = succeeded(change(
         "sidebar.marker.rename",
@@ -352,7 +352,7 @@ check("removing the top marker leaves its sessions above every marker") {
         && removed.reply["now_under"] is NSNull && removed.reply["forced"] as? Bool == false
 }
 
-check("removing Kelly's marker is refused without --force, and a session isn't a marker") {
+check("removing the user's marker is refused without --force, and a session isn't a marker") {
     failure(change("sidebar.marker.remove", ["id": id(12).uuidString]))?.errorType == "not_yours"
         && failure(change("sidebar.marker.remove", ["id": id(3).uuidString, "force": true]))?
             .message.contains("move a session with galaxy session move") == true
@@ -403,16 +403,16 @@ check("a session's move records session:moved on its own timeline, from where to
         && event.detail["initiated_by"] as? String == "driver" && event.detail["forced"] as? Bool == false
 }
 
-check("moving Kelly's session, or another driver's, is refused without --force") {
-    let kellys = failure(change(
+check("moving the user's session, or another driver's, is refused without --force") {
+    let users = failure(change(
         "sidebar.session.move", ["id": id(3).uuidString, "token": "s2-token", "placement": ["at": "first"]]))
     let others = failure(change(
         "sidebar.session.move", ["id": id(4).uuidString, "token": "s2-token", "placement": ["at": "first"]]))
-    return kellys?.errorType == "not_yours" && kellys?.message.contains("session \"s3\"") == true
+    return users?.errorType == "not_yours" && users?.message.contains("session \"s3\"") == true
         && others?.errorType == "not_yours"
 }
 
-check("a forced move of Kelly's session is recorded as forced, under the name given") {
+check("a forced move of the user's session is recorded as forced, under the name given") {
     guard let moved = succeeded(change(
         "sidebar.session.move",
         ["id": id(3).uuidString, "force": true, "as": lead, "placement": ["at": "first"]])),
@@ -461,7 +461,7 @@ check("a new session's place is checked before it is made") {
         && session.message.contains("is a session, not a marker")
 }
 
-// MARK: - Kelly's drags
+// MARK: - The user's drags
 
 check("a drag records its net move once, whatever it crossed on the way") {
     var dragged = rows
@@ -483,7 +483,7 @@ check("a drag that ends where it began records nothing") {
     return SidebarPlanner.dragged(id(2), before: rows, after: there).isEmpty
 }
 
-check("a marker's drag records sidebar:marker-moved as Kelly's") {
+check("a marker's drag records sidebar:marker-moved as the user's") {
     var dragged = rows
     dragged.swapAt(4, 3)
     let events = SidebarPlanner.dragged(id(12), before: rows, after: dragged)
@@ -491,7 +491,7 @@ check("a marker's drag records sidebar:marker-moved as Kelly's") {
         && events[0].detail["initiated_by"] as? String == "user"
 }
 
-check("Kelly's own renames and removals are recorded as his") {
+check("the user's own renames and removals are recorded as theirs") {
     guard case .success(let renamed) = SidebarPlanner.renameMarker(
         id(11), name: "Bugs", emoji: nil, by: .user, in: rows),
         case .success(let removed) = SidebarPlanner.removeMarker(id(11), by: .user, in: rows),
@@ -506,7 +506,7 @@ check("Kelly's own renames and removals are recorded as his") {
 
 // MARK: - Persistence
 
-check("a marker written before ownership existed decodes as Kelly's") {
+check("a marker written before ownership existed decodes as the user's") {
     let old = #"{"id":"00000000-0000-4000-8000-000000000011","name":"Fixes","emoji":"🔧"}"#
     let marker = try JSONDecoder().decode(PersistedSessionMarker.self, from: Data(old.utf8))
     let entry = marker.entry

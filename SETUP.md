@@ -211,13 +211,13 @@ Releases are made from `main` after it catches up with `development`:
    bin/release             # tag vX.Y.Z and publish the GitHub release
    ```
 
-A release is Kelly's. Galaxy names no approval source: a signer with one
+A release is the owner's. Galaxy names no approval source: a signer with one
 exports `RK_APPROVAL_SOURCE_PATH` in their own shell profile, and its options
 are then in `bin/release --help` (ReleaseKit's README, "An installed approval
 source"). Without one, a real release goes on only when the person running it
 types `yes` at their own terminal, and an agent's shell is refused
 (ReleaseKit's README, "Who may release"). `--dry-run` needs neither, so any
-agent may run it and show him what it prints.
+agent may run it and show them what it prints.
 
 `bin/package` and `bin/release` are built over ReleaseKit's cores, vendored at
 a ReleaseKit commit (named in `vendor/ReleaseKit/VERSION`) in

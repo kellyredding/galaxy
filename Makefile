@@ -1,4 +1,4 @@
-.PHONY: all clean audit hooks hooks-test land-test package-test release-test signing-test wiring-check scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
+.PHONY: all clean audit author-name-test hooks hooks-testland-test package-test release-test signing-test wiring-check scripts-check check statusline-build statusline-dev statusline-test statusline-check statusline-install statusline-clean ledger-build ledger-dev ledger-test ledger-check ledger-install ledger-clean artifacts-build artifacts-dev artifacts-test artifacts-check artifacts-install artifacts-clean timeline-build timeline-dev timeline-test timeline-check timeline-install timeline-clean agents-build agents-dev agents-test agents-check agents-install agents-clean diff-build diff-dev diff-test diff-check diff-install diff-clean files-build files-dev files-test files-check files-install files-clean galaxy-build galaxy-dev galaxy-test galaxy-check galaxy-install galaxy-clean app-build app-smoke app-sweep app-check app-release app-clean forwarder-galaxy
 
 # ReleaseKit's test marker, for every target: an install a test reaches goes
 # only into a sandboxed HOME, or is refused. tools/build.mk sets it too, for a
@@ -201,8 +201,15 @@ clean: statusline-clean ledger-clean artifacts-clean timeline-clean agents-clean
 #
 # A leak cannot be undone by a later commit, so the only useful time to catch
 # one is before it is committed. Run this before committing, not after.
+#
+# It refuses too a tracked file that names Galaxy's author for its user.
 audit:
 	./scripts/check-disclosure.sh
+	./scripts/check-author-name
+
+# scripts/check-author-name against a scratch repository.
+author-name-test:
+	./scripts/test-author-name
 
 # --- Commit hooks ---
 
@@ -275,7 +282,7 @@ RK_GATE_VARIABLES = SPEC_SPLIT BUILDDIR CRYSTAL_OPTS
 
 # The tests of the repository's own scripts, in make check, which scripts/land
 # runs whenever a landing touches anything outside one tool or the app.
-SCRIPT_TESTS = hooks-test land-test releasekit-check wiring-check package-test release-test signing-test
+SCRIPT_TESTS = hooks-test land-test author-name-test releasekit-check wiring-check package-test release-test signing-test
 scripts-check: $(SCRIPT_TESTS)
 
 TOOLS = statusline ledger artifacts timeline agents diff files galaxy

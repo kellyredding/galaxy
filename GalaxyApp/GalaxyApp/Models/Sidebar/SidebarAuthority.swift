@@ -11,9 +11,9 @@ enum MarkerToken {
 
 /// Who is changing the sidebar.
 enum SidebarActor {
-    /// Kelly, in Galaxy's window. Everything there is his to change.
+    /// The user, in Galaxy's window. Everything there is theirs to change.
     case user
-    /// A program, holding perhaps a token. `force` is its word that Kelly
+    /// A program, holding perhaps a token. `force` is its word that the user
     /// agreed to a change of something not its own; `by` is the name it
     /// gives for the record.
     case driver(token: String?, force: Bool, by: String?)
@@ -28,7 +28,7 @@ enum SidebarActor {
 
 /// Open access with a speed bump: an agent changes what it made or drives
 /// with its token, and anything else only with `--force`, which it is told
-/// to use only once Kelly has said yes.
+/// to use only once the user has said yes.
 enum SidebarAuthority {
     /// The `error_type` of a change refused for want of `--force`.
     static let notYours = "not_yours"
@@ -48,7 +48,7 @@ enum SidebarAuthority {
     static func refusal(for entry: SidebarEntry) -> DrivenFailure {
         .init(
             message: "\(entry.kind.rawValue) \"\(entry.label)\" (\(entry.shortID), \(whose(entry)))"
-                + " isn't yours: ask Kelly first, then run it again with --force",
+                + " isn't yours: ask the user first, then run it again with --force",
             errorType: notYours)
     }
 
@@ -61,7 +61,7 @@ enum SidebarAuthority {
     }
 
     private static func whose(_ entry: SidebarEntry) -> String {
-        guard let owner = entry.owner else { return "Kelly's" }
+        guard let owner = entry.owner else { return "the user's" }
         return entry.kind == .session ? "driven by \(owner)" : "made by \(owner)"
     }
 }

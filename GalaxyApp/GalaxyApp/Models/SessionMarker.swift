@@ -22,7 +22,7 @@ class SessionMarker: Identifiable, ObservableObject {
     @Published var emoji: String
 
     /// The agent that made it with `galaxy marker new`, and the digest of the
-    /// token it was given. Both nil for a marker made in the window: Kelly's.
+    /// token it was given. Both nil for a marker made in the window: the user's.
     let createdBy: String?
     let tokenDigest: String?
 

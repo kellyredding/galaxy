@@ -3,7 +3,7 @@ import Foundation
 /// What a program may change in the sidebar: make and change markers, and
 /// move sessions (reading it is `DrivenReads`'). Each change is decided by `SidebarRequest` against a
 /// snapshot and applied in the same main-actor turn, so nothing can land
-/// between the decision and the change; a drag of Kelly's in progress is
+/// between the decision and the change; a drag of the user's in progress is
 /// waited out first (`SidebarDragGate`).
 @MainActor
 final class SidebarService {
@@ -13,7 +13,7 @@ final class SidebarService {
 
     private var manager: SessionManager { SessionManager.shared }
 
-    /// The sidebar as it stood when Kelly's drag began, for its net move.
+    /// The sidebar as it stood when the user's drag began, for its net move.
     private var beforeDrag: [SidebarEntry]?
 
     func answer(event: String, detail: [String: Any]) async -> DrivenReply {
@@ -22,7 +22,7 @@ final class SidebarService {
             .flatMap { change in manager.applySidebar(change).map { change.reply } }
     }
 
-    // MARK: - Kelly's drags
+    // MARK: - The user's drags
 
     func dragBegan() {
         dragGate.begin()
