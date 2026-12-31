@@ -128,8 +128,9 @@ it quits, it deletes the running one's sockets, and that one then hears nothing
 from its sessions until it's restarted.
 
 Run `make check` before committing. `make audit` on its own is quick: this
-repository is public, and it refuses employer- and deployment-specific details.
-It also looks for the words on a private list, and refuses where there is none:
+repository is public, and it refuses employer- and deployment-specific details,
+and the author's name where a text means the user. It also looks for the words
+on a private list, and refuses where there is none:
 `RK_NO_PRIVATE_LIST=1 make check`, or `make full-check`, goes on without one
 ([CONTRIBUTING.md](CONTRIBUTING.md#this-repository-is-public)).
 `make check` runs ReleaseKit's forwarder test, which needs `cc` from Xcode's

@@ -64,11 +64,13 @@ make check  # Runs lint + build + test
 
 ### This repository is public
 
-It is a personal toolkit, so it names its own author and its own paths freely,
-but a full home folder only as the table's placeholder. It must not name an
-employer, their repositories, or their infrastructure — and those arrive through
-example output and spec fixtures rather than through anything deliberate,
-because the easiest example to write is whatever happened to be on screen.
+It is a personal toolkit, so its licences and each tool's `shard.yml` name its
+author. Everywhere else, whoever uses Galaxy is "the user", never a name. It
+names its own paths freely, but a full home folder only as the table's
+placeholder. It must not name an employer, their repositories, or their
+infrastructure — and those arrive through example output and spec fixtures
+rather than through anything deliberate, because the easiest example to write is
+whatever happened to be on screen.
 
 Use placeholders instead:
 
@@ -79,16 +81,17 @@ Use placeholders instead:
 | a home directory in example output | `/Users/you` |
 
 `make audit` enforces this from the repository root and runs as part of
-`make check`. It has two layers: structural patterns, which describe the
-*shape* of a leak and so catch cases nobody anticipated; and a literal denylist
-kept deliberately outside the repository, since a committed list of forbidden
-strings would be the disclosure it prevents. Keep it at
-`~/.claude/galaxy/denylist.txt` — sharing one file with the other public repos
-rather than keeping copies that drift — or point one run at another with
-`GALAXY_DENYLIST`, which a release and `scripts/land` ignore. It has a ripgrep
-pattern a line, in any case; blank lines and lines starting with `#` don't
-count, and `allowed: TEXT` lets that very text stand. A find prints its place
-and its kind, never the text.
+`make check`. `scripts/check-author-name` keeps the author's name to those
+places. `scripts/check-disclosure.sh` looks for the rest, in two layers:
+structural patterns, which describe the *shape* of a leak and so catch cases
+nobody anticipated; and a literal denylist kept deliberately outside the
+repository, since a committed list of forbidden strings would be the disclosure
+it prevents. Keep it at `~/.claude/galaxy/denylist.txt` — sharing one file with
+the other public repos rather than keeping copies that drift — or point one run
+at another with `GALAXY_DENYLIST`, which a release and `scripts/land` ignore. It
+has a ripgrep pattern a line, in any case; blank lines and lines starting with
+`#` don't count, and `allowed: TEXT` lets that very text stand. A find prints
+its place and its kind, never the text.
 
 `scripts/check-disclosure.sh` is assembled from Galaxy's patterns and the
 values that are fine, in `scripts/check-disclosure.app.sh`, and ReleaseKit's
