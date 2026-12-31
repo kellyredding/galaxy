@@ -8,7 +8,7 @@ options:
 packages:
   Galactic:
     url: https://github.com/kellyredding/Galactic.git
-    revision: beaeb8ce10f0da257fe74370f616ee41e8932d9f
+    exactVersion: 0.19.0
   Markdown:
     url: https://github.com/swiftlang/swift-markdown.git
     from: 0.5.0
