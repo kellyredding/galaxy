@@ -438,35 +438,32 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleGalaxyURL(_ url: URL) {
         guard url.scheme == "galaxy" else { return }
 
-        GalaxyLog.url("received \(url.absoluteString)")
+        GalaxyLog.url(NewSessionLink.arrival(of: url))
 
         switch url.host {
-        case "new-session":
-            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  let pathItem = components.queryItems?.first(where: { $0.name == "path" }),
-                  let path = pathItem.value else {
-                GalaxyLog.url("new-session link has no path; ignored")
-                return
-            }
-
-            // Parse optional persona parameters
-            let persona = components.queryItems?.first(where: { $0.name == "persona" })?.value
-            let vibe = components.queryItems?.first(where: { $0.name == "vibe" })?.value == "true"
-            let resume = components.queryItems?.first(where: { $0.name == "resume" })?.value
-
-            GalaxyLog.url(
-                "creating a session in \(path) (persona: \(persona ?? "none"), vibe: \(vibe), resume: \(resume ?? "none"))")
-
-            SessionManager.shared.createSession(
-                workingDirectory: path,
-                personaName: persona,
-                isVibe: vibe,
-                resumeSessionId: resume
-            )
+        case NewSessionLink.host:
+            openNewSession(url)
         case SessionLink.host:
             openLinkedSession(url)
         default:
             GalaxyLog.url("unknown galaxy link action \(url.host ?? "none"); ignored")
+        }
+    }
+
+    private func openNewSession(_ url: URL) {
+        switch NewSessionLink.take(url, from: GalaxyPaths.linkTokensDir) {
+        case .refused(let reason):
+            GalaxyLog.url("new-session link ignored: \(reason)")
+        case .start(let request):
+            GalaxyLog.url(
+                "creating a session in \(request.path) (persona: \(request.persona ?? "none"), vibe: \(request.vibe), resume: \(request.resume ?? "none"))")
+
+            SessionManager.shared.createSession(
+                workingDirectory: request.path,
+                personaName: request.persona,
+                isVibe: request.vibe,
+                resumeSessionId: request.resume
+            )
         }
     }
 

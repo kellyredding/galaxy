@@ -51,8 +51,10 @@ galaxy
 The CLI opens Galaxy.app via URL scheme, passing the current directory:
 
 ```
-galaxy://new-session?path=/Users/you/projects/my-app
+galaxy://new-session?path=/Users/you/projects/my-app&token=<32 hex characters>
 ```
+
+These links are the command's own. Before it opens one, it writes the session to a one-use file, `~/.claude/galaxy/link-tokens/<token>` (in your home folder, whatever `GALAXY_DIR` says), and Galaxy starts the session that file describes. Any other `new-session` link starts nothing and is logged to `~/.claude/galaxy/galaxy.log` as `[Galaxy/url]`.
 
 If Galaxy.app isn't running, macOS launches it. If it's already running, a new session is created in the specified directory.
 

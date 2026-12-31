@@ -5,6 +5,21 @@ claude-persona replaces itself with `claude`, so no wrapper sits between them.
 forkpty makes that child lead its own process group, so the group is `claude`
 and whatever it started: tool subprocesses and MCP servers.
 
+## Starting from a link
+
+`galaxy://new-session` links are the `galaxy` command's own. For each launch
+the command writes a one-use file, `~/.claude/galaxy/link-tokens/<token>`,
+holding the folder, persona, vibe and resume, and opens a link ending in
+`&token=<token>`. Galaxy deletes the file and starts the session it describes,
+whatever else the link says: the link's other values are there for a Galaxy
+not yet restarted since an update.
+
+Any other `new-session` link starts nothing and is logged on the `url` channel
+of `~/.claude/galaxy/galaxy.log`.
+
+A file has no time limit, so a slow start of Galaxy loses nothing. The command
+clears files over an hour old the next time it starts a session.
+
 ## What Stop does
 
 Stop signals the child's whole process group: SIGHUP, then SIGTERM, then

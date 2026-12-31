@@ -2446,6 +2446,172 @@ check("a session leaving the sidebar reads as dismissed to a watcher until the n
     return before && closing && store.isOpen(liveID) && !store.isDismissed(liveID)
 }
 
+// MARK: - New-session links
+
+/// A scratch folder holding one session's file, as the `galaxy` command leaves it.
+struct LinkFixture {
+    static let token = "0123456789abcdef0123456789abcdef"
+    static let session = #"{"path":"/work/a&b=c d","persona":"builder","vibe":true,"resume":"abc-123"}"#
+    static let request = NewSessionLink.Request(
+        path: "/work/a&b=c d", persona: "builder", vibe: true, resume: "abc-123")
+
+    let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("lock-smoke-link-\(UUID().uuidString)/link-tokens")
+
+    init(_ contents: String = LinkFixture.session) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try write(contents, as: Self.token)
+    }
+
+    func write(_ contents: String, as name: String) throws {
+        try Data(contents.utf8).write(to: folder.appendingPathComponent(name))
+    }
+
+    func holds(_ name: String = LinkFixture.token) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
+    }
+
+    /// A link whose own values differ from the file's.
+    func link(_ token: String? = LinkFixture.token) -> URL {
+        var link = "galaxy://new-session?path=/link/folder&persona=link-persona&vibe=true&resume=link-resume"
+        if let token {
+            link += "&token=\(token.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)"
+        }
+        return URL(string: link)!
+    }
+
+    func take(_ token: String? = LinkFixture.token) -> NewSessionLink.Outcome {
+        NewSessionLink.take(link(token), from: folder)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+}
+
+let notHex = NewSessionLink.Outcome.refused("the token is not 32 hex characters")
+
+check("the file's session is what starts, whatever the link's own values say") {
+    let full = try LinkFixture()
+    let plain = try LinkFixture(#"{"path":"/work/b","persona":null,"vibe":false,"resume":null}"#)
+    defer { full.remove(); plain.remove() }
+    return full.take() == .start(LinkFixture.request)
+        && plain.take() == .start(.init(path: "/work/b", persona: nil, vibe: false, resume: nil))
+}
+
+check("the same token a second time starts nothing") {
+    let fixture = try LinkFixture()
+    defer { fixture.remove() }
+    let first = fixture.take()
+    return first == .start(LinkFixture.request) && !fixture.holds()
+        && fixture.take() == .refused("no file for its token")
+}
+
+check("a new-session link with no token starts nothing") {
+    let fixture = try LinkFixture()
+    defer { fixture.remove() }
+    return fixture.take(nil) == .refused("no token") && fixture.holds()
+}
+
+check("a token that isn't 32 hex characters starts nothing, with a file by its name") {
+    let fixture = try LinkFixture()
+    defer { fixture.remove() }
+    let thirtyOne = String(repeating: "a", count: 31)
+    let names = [thirtyOne, thirtyOne + "aa", thirtyOne + "g", thirtyOne + "Ａ"]
+    for name in names { try fixture.write(LinkFixture.session, as: name) }
+    return names.allSatisfy { fixture.take($0) == notHex && fixture.holds($0) }
+        && fixture.take("") == notHex
+}
+
+check("a token with a path in it starts nothing") {
+    let fixture = try LinkFixture()
+    defer { fixture.remove() }
+    // 32 characters, so only the hex check stands between it and the file.
+    let outside = String(repeating: "a", count: 29)
+    try fixture.write(LinkFixture.session, as: "../" + outside)
+    return fixture.take("../" + outside) == notHex && fixture.holds("../" + outside)
+}
+
+check("a broken file starts nothing, and is removed") {
+    try ["", "{", #"{"vibe":false}"#, #"{"path":"/work/a","vibe":"yes"}"#].allSatisfy { contents in
+        let fixture = try LinkFixture(contents)
+        defer { fixture.remove() }
+        return fixture.take() == .refused("its file can't be read") && !fixture.holds()
+    }
+}
+
+check("a file that can't be deleted starts nothing") {
+    let fixture = try LinkFixture()
+    func setMode(_ mode: Int) throws {
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: fixture.folder.path)
+    }
+    try setMode(0o500)
+    defer {
+        try? setMode(0o700)
+        fixture.remove()
+    }
+    return fixture.take() == .refused("its file can't be deleted") && fixture.holds()
+}
+
+check("there is no time limit: a file a day old still starts its session") {
+    let fixture = try LinkFixture()
+    defer { fixture.remove() }
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSinceNow: -86_400)],
+        ofItemAtPath: fixture.folder.appendingPathComponent(LinkFixture.token).path)
+    return fixture.take() == .start(LinkFixture.request)
+}
+
+check("the app looks for the file in the home folder, where the command leaves it") {
+    GalaxyPaths.linkTokensDir.path == NSHomeDirectory() + "/.claude/galaxy/link-tokens"
+}
+
+check("the app starts a new session only from what was taken, never from the link") {
+    let app = try repoFile("GalaxyApp/GalaxyApp/GalaxyApp.swift")
+    return inOrder(app, [
+        "case NewSessionLink.host:\n            openNewSession(url)\n",
+        "private func openNewSession(",
+        "switch NewSessionLink.take(url, from: GalaxyPaths.linkTokensDir) {",
+        "case .refused(let reason):", "case .start(let request):",
+        "workingDirectory: request.path", "personaName: request.persona",
+        "isVibe: request.vibe", "resumeSessionId: request.resume",
+    ])
+        && app.components(separatedBy: "createSession(").count == 2
+        && !app.contains("queryItems")
+}
+
+check("a galaxy://session link is logged whole and opens its session") {
+    let url = URL(string: "galaxy://session?id=6F9619FF-8B86-D011-B42D-00C04FC964FF")!
+    let app = try repoFile("GalaxyApp/GalaxyApp/GalaxyApp.swift")
+    return NewSessionLink.arrival(of: url)
+        == "received galaxy://session?id=6F9619FF-8B86-D011-B42D-00C04FC964FF"
+        && app.contains("case SessionLink.host:\n            openLinkedSession(url)\n")
+}
+
+check("what is logged of a refused link holds no token and none of its text") {
+    let broken = try LinkFixture("file-text")
+    defer { broken.remove() }
+    let token = LinkFixture.token
+    let attempts: [(url: URL, outcome: NewSessionLink.Outcome)] = [
+        (broken.link(), broken.take()),
+        (broken.link(), broken.take()),
+        (broken.link(nil), broken.take(nil)),
+        (broken.link("secret-token"), broken.take("secret-token")),
+    ]
+    let logged = attempts.flatMap { attempt -> [String] in
+        guard case .refused(let reason) = attempt.outcome else { return [token] }
+        return [NewSessionLink.arrival(of: attempt.url), reason]
+    } + [NewSessionLink.arrival(of: URL(string: "galaxy://other?token=\(token)")!)]
+    let app = try repoFile("GalaxyApp/GalaxyApp/GalaxyApp.swift")
+    return logged.first == "received a link, action new-session"
+        && logged.allSatisfy { line in
+            [token, "link/", "/link", "link-persona", "link-resume", "secret", "file-text", "?"]
+                .allSatisfy { !line.contains($0) }
+        }
+        && app.contains("GalaxyLog.url(NewSessionLink.arrival(of: url))")
+        && app.contains(#"GalaxyLog.url("new-session link ignored: \(reason)")"#)
+        && !app.contains("url.absoluteString")
+        && !app.contains(#"\(url)"#)
+}
+
 // MARK: - Result
 
 // MARK: - Opening a file in another app

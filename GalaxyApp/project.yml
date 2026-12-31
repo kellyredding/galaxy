@@ -209,6 +209,9 @@ targets:
       - GalaxyApp/Models/Sidebar/PersistedSessionMarker.swift
       # The link a driver's own UI opens a worker with.
       - GalaxyApp/Models/SessionLink.swift
+      # The `galaxy` command's link, and the folder its one-use files are in.
+      - GalaxyApp/Models/NewSessionLink.swift
+      - GalaxyApp/Models/GalaxyPaths.swift
       - GalaxyApp/Models/OpeningWait.swift
       # Neither is only a driven session's, and each is too small for a target
       # of its own.

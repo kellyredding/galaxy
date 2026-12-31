@@ -234,16 +234,20 @@ module Galaxy
         return
       end
 
+      token = write_link_token(path, persona, vibe, resume)
+
       stderr = IO::Memory.new
       status = Process.run(
         "open",
-        args: [url],
+        args: ["#{url}&token=#{token}"],
         output: Process::Redirect::Close,
         error: stderr
       )
 
       unless status.success?
-        error_output = stderr.to_s
+        LinkToken.remove(token)
+        # `open` can name the link in what it says.
+        error_output = stderr.to_s.gsub(token, "...")
         unless error_output.empty?
           STDERR.puts error_output
         end
@@ -251,6 +255,16 @@ module Galaxy
         STDERR.puts "Make sure Galaxy.app is installed"
         exit(1)
       end
+    end
+
+    # The system's reason only: the error's own message would name the file,
+    # and so the token.
+    private def self.write_link_token(path, persona, vibe, resume) : String
+      LinkToken.write(path, persona, vibe, resume)
+    rescue ex : IO::Error
+      STDERR.puts "Error: Couldn't write the session's file in #{LinkToken.dir}: #{ex.os_error.try(&.message)}"
+      STDERR.puts "Galaxy.app was not opened"
+      exit(1)
     end
 
     # Delegate a command to claude-persona with inherited I/O

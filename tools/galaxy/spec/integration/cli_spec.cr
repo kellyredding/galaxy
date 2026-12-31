@@ -93,6 +93,243 @@ module CLITestHelper
       output: Process::Redirect::Close,
       error: Process::Redirect::Close).success?
   end
+
+  # A scratch HOME, a folder to launch from and a stand-in `open` that keeps the
+  # link it is given and exits with the `open_exit` argument.
+  record Launcher, root : Path do
+    def home : Path
+      root / "home"
+    end
+
+    def token_dir : Path
+      home / ".claude" / "galaxy" / "link-tokens"
+    end
+
+    def tokens : Array(String)
+      Dir.exists?(token_dir) ? Dir.children(token_dir) : [] of String
+    end
+
+    def session(token : String) : JSON::Any
+      JSON.parse(File.read(token_dir / token))
+    end
+
+    def links : Array(String)
+      log = root / "open-calls.log"
+      File.exists?(log) ? File.read_lines(log) : [] of String
+    end
+
+    # The folder launched from, made if need be, by its real path.
+    def folder(name = "project") : String
+      Dir.mkdir_p(root / name)
+      File.realpath(root / name)
+    end
+
+    def launch(args = [] of String, from = folder) : {Int32, String, String}
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+      env = {
+        "HOME"               => home.to_s,
+        "PATH"               => "#{root / "bin"}:/usr/bin:/bin",
+        "GALAXY_DIR"         => (root / "elsewhere").to_s,
+        "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s,
+      }
+      status = Process.run(BINARY_PATH, args,
+        env: env, clear_env: true, chdir: from, output: stdout, error: stderr)
+      {status.exit_code, stdout.to_s, stderr.to_s}
+    end
+  end
+
+  def self.with_launcher(open_exit = 0, &)
+    with_helper_dir do |root|
+      Dir.mkdir_p(root / "home")
+      Dir.mkdir_p(root / "elsewhere")
+      Dir.mkdir_p(root / "bin")
+      write_script(root / "bin" / "open",
+        %(echo "$1" >> "#{root / "open-calls.log"}"\necho "can't open $1" >&2\nexit #{open_exit}))
+      # A persona launch only checks that claude-persona is there.
+      write_script(root / "bin" / "claude-persona", "exit 0")
+      yield Launcher.new(root)
+    end
+  end
+end
+
+describe "a launch's link and its one-use file" do
+  it "holds the folder, persona, vibe and resume as JSON, in HOME wherever GALAXY_DIR is" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      launcher.launch(["test-basic", "--vibe", "--resume", "abc-123"])
+
+      launcher.session(launcher.tokens.first).should eq(JSON.parse(
+        {path: launcher.folder, persona: "test-basic", vibe: true, resume: "abc-123"}.to_json))
+      Dir.children(launcher.root / "elsewhere").should be_empty
+    end
+
+    CLITestHelper.with_launcher do |launcher|
+      launcher.launch
+
+      launcher.session(launcher.tokens.first).should eq(JSON.parse(
+        {path: launcher.folder, persona: nil, vibe: false, resume: nil}.to_json))
+    end
+  end
+
+  it "makes the folder 0700 and the file 0600" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      launcher.launch
+
+      File.info(launcher.token_dir).permissions.value.should eq(0o700)
+      File.info(launcher.token_dir / launcher.tokens.first).permissions.value.should eq(0o600)
+
+      File.chmod(launcher.token_dir, 0o755)
+      launcher.launch
+
+      File.info(launcher.token_dir).permissions.value.should eq(0o700)
+    end
+  end
+
+  it "keeps the folder, persona, vibe and resume in the link, and adds the token that names the file" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      launcher.launch(["test-basic", "--vibe", "--resume", "abc 123"])
+      token = launcher.tokens.first
+
+      token.should match(/\A[0-9a-f]{32}\z/)
+      launcher.links.should eq(["galaxy://new-session?path=#{URI.encode_path(launcher.folder)}" \
+                                "&persona=test-basic&vibe=true&resume=abc%20123&token=#{token}"])
+    end
+  end
+
+  it "opens a folder named with `&`, `=`, a space and a line break as itself" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      folder = launcher.folder("a&b=c d\ne")
+      launcher.launch(from: folder)
+      link = launcher.links.first
+
+      launcher.session(launcher.tokens.first)["path"].as_s.should eq(folder)
+      link.should contain("/a%26b%3Dc%20d%0Ae&token=")
+      URI.parse(link).query_params["path"].should eq(folder)
+    end
+  end
+
+  it "writes nothing and shows no token with --dry-run" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      exit_code, stdout, stderr = launcher.launch(["--vibe", "--dry-run"])
+
+      exit_code.should eq(0)
+      stdout.should eq("open galaxy://new-session?path=#{URI.encode_path(launcher.folder)}&vibe=true\n")
+      stderr.should be_empty
+      Dir.children(launcher.home).should be_empty
+      launcher.links.should be_empty
+    end
+  end
+
+  it "says so, opens nothing and exits 1 when the file can't be written" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      refused = -> do
+        exit_code, stdout, stderr = launcher.launch
+
+        exit_code.should eq(1)
+        stderr.should contain("Error: Couldn't write the session's file in #{launcher.token_dir}: Permission denied")
+        (stdout + stderr).should_not match(/[0-9a-f]{32}/)
+        launcher.links.should be_empty
+        launcher.tokens.should be_empty
+      end
+
+      # The folder can't be made.
+      parent = launcher.token_dir.parent
+      Dir.mkdir_p(parent)
+      File.chmod(parent, 0o500)
+      begin
+        refused.call
+      ensure
+        File.chmod(parent, 0o700)
+      end
+
+      # The folder takes no new file: an ACL, which setting its mode leaves be.
+      Dir.mkdir_p(launcher.token_dir)
+      Process.run("/bin/chmod", ["+a", "everyone deny add_file", launcher.token_dir.to_s]).success?.should be_true
+      begin
+        refused.call
+      ensure
+        Process.run("/bin/chmod", ["-N", launcher.token_dir.to_s])
+      end
+    end
+  end
+
+  it "removes the file and shows no token when `open` fails" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher(open_exit: 1) do |launcher|
+      exit_code, stdout, stderr = launcher.launch
+      token = launcher.links.first.split("&token=").last
+
+      exit_code.should eq(1)
+      token.size.should eq(32)
+      launcher.tokens.should be_empty
+      stderr.should contain("can't open galaxy://new-session?")
+      stderr.should contain("Error: Failed to open Galaxy.app")
+      (stdout + stderr).should_not contain(token)
+    end
+  end
+
+  it "clears files over an hour old and keeps newer ones" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      Dir.mkdir_p(launcher.token_dir)
+      old = launcher.token_dir / ("a" * 32)
+      recent = launcher.token_dir / ("b" * 32)
+      {old => 61.minutes, recent => 59.minutes}.each do |file, age|
+        File.write(file, "{}")
+        File.touch(file, Time.utc - age)
+      end
+
+      launcher.launch
+
+      File.exists?(old).should be_false
+      File.exists?(recent).should be_true
+      launcher.tokens.size.should eq(2)
+    end
+  end
+
+  it "launches and clears the rest when an old entry can't be cleared" do
+    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
+
+    CLITestHelper.with_launcher do |launcher|
+      # A folder, which deleting a file can't remove, among several old files.
+      stuck = launcher.token_dir / "stuck"
+      Dir.mkdir_p(stuck)
+      old = (0..7).map { |i| launcher.token_dir / (i.to_s * 32) }
+      old.each { |file| File.write(file, "{}") }
+      (old + [stuck]).each { |entry| File.touch(entry, Time.utc - 61.minutes) }
+
+      exit_code, _, _ = launcher.launch
+
+      exit_code.should eq(0)
+      launcher.links.size.should eq(1)
+      token = launcher.links.first.split("&token=").last
+      launcher.tokens.sort.should eq([token, "stuck"].sort)
+    end
+  end
+
+  it "makes the file new, never writing over one" do
+    with_helper_dir do |dir|
+      file = dir / "token"
+      Galaxy::LinkToken.create(file, "first")
+
+      expect_raises(File::AlreadyExistsError) { Galaxy::LinkToken.create(file, "second") }
+      File.read(file).should eq("first")
+    end
+  end
 end
 
 describe "galaxy CLI" do
@@ -413,7 +650,9 @@ describe "galaxy CLI" do
       pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
 
       CLITestHelper.with_fake_open do |path, log|
-        exit_code, _, _ = CLITestHelper.run_cli_with_env(["--vibe"], {"PATH" => path})
+        # A launch writes its file under HOME, so this one gets a scratch one.
+        env = {"PATH" => path, "HOME" => File.dirname(log)}
+        exit_code, _, _ = CLITestHelper.run_cli_with_env(["--vibe"], env)
 
         exit_code.should eq(0)
         File.read(log).should contain("galaxy://new-session?")

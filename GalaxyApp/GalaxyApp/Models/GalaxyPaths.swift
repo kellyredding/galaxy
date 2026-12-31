@@ -20,4 +20,9 @@ enum GalaxyPaths {
     static var sourceThemeDir: URL {
         root.appendingPathComponent("source", isDirectory: true)
     }
+
+    /// The `galaxy` command's one-use files, one for each new-session link.
+    static var linkTokensDir: URL {
+        root.appendingPathComponent("link-tokens", isDirectory: true)
+    }
 }
