@@ -180,6 +180,15 @@ class Process
   def self.executable_path : String?
     hook_here? ? "/nonexistent/galaxy-ledger" : previous_def
   end
+
+  # Given the pid of each program these specs are about to wait for, so a
+  # stand-in can hold until the hook run_here runs is seen to wait on it.
+  class_property on_wait : Proc(Int64, Nil)?
+
+  def wait : Process::Status
+    Process.on_wait.try &.call(pid)
+    previous_def
+  end
 end
 
 private def as_hook(&)

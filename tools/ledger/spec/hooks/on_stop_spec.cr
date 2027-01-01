@@ -35,7 +35,7 @@ end
 private def with_held_transcript(&)
   pipe = File.tempname("stop-transcript", ".pipe")
   reading = "#{pipe}.reading"
-  Process.run("mkfifo", [pipe]).success?.should be_true
+  LibC.mkfifo(pipe, 0o600).should eq(0)
   writer = Process.new("/bin/dash", ["-c", %(exec 3>"$0"; : > "$1"; exec sleep 600), pipe, reading])
   begin
     yield pipe, reading
@@ -49,8 +49,6 @@ end
 
 describe "OnStop GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-
     test_session_id = "skip-hooks-test-#{Random.rand(10000)}"
 
     # Ensure session record exists for FK constraints
@@ -68,14 +66,13 @@ describe "OnStop GALAXY_SKIP_HOOKS" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input, extra_env: {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
+    result[:output].should be_empty
 
     # Clean up
     File.delete(transcript_file.path)
     GalaxyLedger::Database.delete_session(test_session_id)
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
   end
 end
 
@@ -191,7 +188,7 @@ describe "OnStop JSON output format" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     json = JSON.parse(result[:output])
@@ -1014,7 +1011,7 @@ describe "OnStop turn state consumption" do
       flush_wal
 
       stop_with_display_in_gap(test_session_id, t)
-      run_binary(["on-user-prompt-submit"], stdin: {
+      run_here(["on-user-prompt-submit"], stdin: {
         "session_id" => test_session_id,
         "prompt"     => "still waiting",
       }.to_json)
@@ -1232,6 +1229,22 @@ describe "OnStop turns name what they took in" do
   end
 end
 
+# Runs the program and returns once everything it started has ended too, which
+# a hook doesn't wait for: each inherits the write end of this pipe.
+private def run_binary_to_the_last_child(args : Array(String), stdin : String)
+  reader, writer = IO.pipe
+  writer.close_on_exec = false
+  begin
+    result = run_binary(args, stdin: stdin)
+    writer.close
+    reader.gets_to_end
+    result
+  ensure
+    writer.close
+    reader.close
+  end
+end
+
 describe "OnStop usage reading" do
   it "counts the turn's tokens from transcript_path" do
     with_transcript_dir do |dir|
@@ -1241,10 +1254,10 @@ describe "OnStop usage reading" do
       path = (dir / "#{sid}.jsonl").to_s
       File.write(path, usage_record("req-1", Time.local - 1.minute, [1, 2, 3, 4], session: sid) + "\n")
 
-      result = run_binary(["on-stop"], stdin: {"session_id" => sid, "transcript_path" => path}.to_json)
+      result = run_binary_to_the_last_child(["on-stop"], {"session_id" => sid, "transcript_path" => path}.to_json)
 
       result[:status].should eq(0)
-      wait_for_transcript_tokens(lid).should eq([1, 2, 3, 4])
+      transcript_tokens(lid).should eq([1, 2, 3, 4])
     end
   end
 
@@ -1253,8 +1266,8 @@ describe "OnStop usage reading" do
     lid = GalaxyLedger::Database.create_session(sid)
     flush_wal
 
-    run_binary(["on-stop"], stdin: {"session_id" => sid}.to_json)[:status].should eq(0)
-    wait_for_transcript_tokens(lid, 300.milliseconds).should eq([0, 0, 0, 0])
+    run_binary_to_the_last_child(["on-stop"], {"session_id" => sid}.to_json)[:status].should eq(0)
+    transcript_tokens(lid).should eq([0, 0, 0, 0])
   end
 end
 
@@ -1264,12 +1277,13 @@ describe "OnStop after a SessionStart hook that never finished" do
     env = {"CLAUDE_CLI_SESSION_ID" => old_sid}
 
     with_recorded_timeline do |log|
+      # As a program: taking the new id rests on the parent it reads.
       run_binary(["on-user-prompt-submit"],
         stdin: {"session_id" => new_sid, "prompt" => "after the clear"}.to_json, extra_env: env)
       current_identifier_of(lid).should eq(new_sid)
       GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_true
 
-      run_binary(["on-stop"],
+      run_here(["on-stop"],
         stdin: {"session_id" => new_sid, "last_assistant_message" => "Done."}.to_json, extra_env: env)
       GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
 
@@ -1284,10 +1298,11 @@ describe "OnStop after a SessionStart hook that never finished" do
     env = {"CLAUDE_CLI_SESSION_ID" => old_sid}
 
     with_recorded_timeline do |log|
-      run_binary(["on-message-display"], stdin: {"session_id" => new_sid}.to_json, extra_env: env)
+      run_here(["on-message-display"], stdin: {"session_id" => new_sid}.to_json, extra_env: env)
       GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_true
       current_identifier_of(lid).should eq(old_sid)
 
+      # As a program: taking the new id rests on the parent it reads.
       run_binary(["on-stop"],
         stdin: {"session_id" => new_sid, "last_assistant_message" => "Done."}.to_json, extra_env: env)
       current_identifier_of(lid).should eq(new_sid)
@@ -1305,7 +1320,7 @@ describe "OnStop after a SessionStart hook that never finished" do
     GalaxyLedger::Hooks::TurnState.write(old_sid, "u", "before the clear")
     flush_wal
 
-    run_binary(["on-stop"], stdin: {"session_id" => old_sid, "last_assistant_message" => "Late."}.to_json)
+    run_here(["on-stop"], stdin: {"session_id" => old_sid, "last_assistant_message" => "Late."}.to_json)
 
     current_identifier_of(lid).should eq(new_sid)
     GalaxyLedger::Hooks::TurnState.exists?(old_sid).should be_true
@@ -1320,9 +1335,9 @@ describe "OnStop after a SessionStart hook that never finished" do
     flush_wal
     env = {"CLAUDE_CLI_SESSION_ID" => sid}
 
-    run_binary(["on-user-prompt-submit"],
+    run_here(["on-user-prompt-submit"],
       stdin: {"session_id" => one_shot, "prompt" => "a one-shot's prompt"}.to_json, extra_env: env)
-    run_binary(["on-stop"],
+    run_here(["on-stop"],
       stdin: {"session_id" => one_shot, "last_assistant_message" => "Done."}.to_json, extra_env: env)
 
     GalaxyLedger::Database.resolve_session_identifier(one_shot).should eq(lid)
@@ -1341,9 +1356,9 @@ describe "OnStop after a SessionStart hook that never finished" do
     env = {"CLAUDE_CLI_SESSION_ID" => outer_sid}
 
     with_recorded_timeline do |log|
-      run_binary(["on-user-prompt-submit"],
+      run_here(["on-user-prompt-submit"],
         stdin: {"session_id" => inner_new, "prompt" => "the nested prompt"}.to_json, extra_env: env)
-      run_binary(["on-stop"],
+      run_here(["on-stop"],
         stdin: {"session_id" => inner_new, "last_assistant_message" => "Done."}.to_json, extra_env: env)
 
       current_identifier_of(inner).should eq(inner_new)
@@ -1430,18 +1445,24 @@ describe "OnStop with a message queued behind the turn" do
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "the queued prompt")
 
       with_transcript_dir do |dir|
-        timeline = dir / "timeline"
-        File.write(timeline, <<-SH)
+        # The ended turn's record is held until the hook waits on it, so a hook
+        # that goes on without waiting records the next turn first.
+        timeline = <<-SH
         #!/bin/dash
-        case "$*" in *"--event-type #{ended} "*) sleep 1 ;; esac
+        case "$*" in *"--event-type #{ended} "*)
+          while [ ! -e "#{dir}/waited-for-$$" ]; do [ -d "#{dir}" ] || exit 0; sleep 0.01; done
+        esac
         echo "$*" >> "#{dir}/recorded"
         SH
-        File.chmod(timeline, 0o755)
 
-        with_queue_transcript([{"enqueue", "the queued prompt"}]) do |t|
-          run_binary(["on-stop"],
-            stdin: {"session_id" => sid, "transcript_path" => t, "last_assistant_message" => "Done."}.to_json,
-            extra_env: {"GALAXY_TIMELINE_BIN" => timeline.to_s})
+        with_stand_in(SPEC_TIMELINE_NOOP, timeline) do
+          with_queue_transcript([{"enqueue", "the queued prompt"}]) do |t|
+            Process.on_wait = ->(pid : Int64) { File.touch((dir / "waited-for-#{pid}").to_s) }
+            run_here(["on-stop"],
+              stdin: {"session_id" => sid, "transcript_path" => t, "last_assistant_message" => "Done."}.to_json)
+          ensure
+            Process.on_wait = nil
+          end
         end
 
         File.read_lines(dir / "recorded").map { |line| line[/--event-type (\S+)/, 1] }
