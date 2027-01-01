@@ -28,6 +28,29 @@ private def saved_columns(ledger_session_id : Int64) : Hash(String, String)
   columns
 end
 
+# The first line Galaxy's socket is sent: one from the block, or else the marker
+# sent after it, as a listener takes connections in the order they were made.
+private def first_line_sent(&) : String?
+  sock_path = (SPEC_GALAXY_DIR / "galaxy.sock").to_s
+  server = UNIXServer.new(sock_path)
+  lines = Channel(String?).new(8)
+  spawn do
+    while client = server.accept?
+      lines.send(client.gets)
+      client.close
+    end
+  end
+
+  begin
+    yield
+    UNIXSocket.open(sock_path, &.puts("nothing sent"))
+    lines.receive
+  ensure
+    server.close
+    File.delete?(sock_path)
+  end
+end
+
 describe "CLI artifact commands", tags: "integration" do
   describe "save" do
     it "saves an artifact from a file" do
@@ -434,24 +457,7 @@ describe "CLI artifact commands", tags: "integration" do
         "save-silent.csv", "data",
       )
 
-      sock_path = SPEC_GALAXY_DIR / "galaxy.sock"
-      received = Channel(String?).new(1)
-
-      server = UNIXServer.new(sock_path.to_s)
-      spawn do
-        begin
-          client = server.accept
-          line = client.gets
-          received.send(line)
-          client.close
-        rescue
-          received.send(nil)
-        end
-      end
-
-      begin
-        sleep 10.milliseconds
-
+      first_line_sent do
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -466,25 +472,7 @@ describe "CLI artifact commands", tags: "integration" do
           },
         )
         result[:status].should eq(0)
-
-        # Expect NO artifact.show. Short timeout; any
-        # event received means the --skip-event gate
-        # leaked.
-        select
-        when line = received.receive
-          if json_line = line
-            parsed = JSON.parse(json_line)
-            parsed["event"].as_s
-              .should_not eq("artifact.show")
-          end
-        when timeout(500.milliseconds)
-          # Expected — no event arrives.
-        end
-      ensure
-        server.close rescue nil
-        File.delete(sock_path.to_s) \
-          if File.exists?(sock_path.to_s)
-      end
+      end.should eq("nothing sent")
     end
 
     it "publishes artifact.show socket event (stdin)" do
@@ -541,24 +529,7 @@ describe "CLI artifact commands", tags: "integration" do
     end
 
     it "skips artifact.show with --skip-event (stdin)" do
-      sock_path = SPEC_GALAXY_DIR / "galaxy.sock"
-      received = Channel(String?).new(1)
-
-      server = UNIXServer.new(sock_path.to_s)
-      spawn do
-        begin
-          client = server.accept
-          line = client.gets
-          received.send(line)
-          client.close
-        rescue
-          received.send(nil)
-        end
-      end
-
-      begin
-        sleep 10.milliseconds
-
+      first_line_sent do
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -572,22 +543,7 @@ describe "CLI artifact commands", tags: "integration" do
           },
         )
         result[:status].should eq(0)
-
-        select
-        when line = received.receive
-          if json_line = line
-            parsed = JSON.parse(json_line)
-            parsed["event"].as_s
-              .should_not eq("artifact.show")
-          end
-        when timeout(500.milliseconds)
-          # Expected — no event arrives.
-        end
-      ensure
-        server.close rescue nil
-        File.delete(sock_path.to_s) \
-          if File.exists?(sock_path.to_s)
-      end
+      end.should eq("nothing sent")
     end
   end
 
@@ -812,26 +768,7 @@ describe "CLI artifact commands", tags: "integration" do
 
       seed_artifact(source, "No socket test", "csv", "text/csv")
 
-      # Set up a socket listener to verify no
-      # event arrives when --skip-event is used
-      sock_path = SPEC_GALAXY_DIR / "galaxy.sock"
-      received = Channel(String?).new(1)
-
-      server = UNIXServer.new(sock_path.to_s)
-      spawn do
-        begin
-          client = server.accept
-          line = client.gets
-          received.send(line)
-          client.close
-        rescue
-          received.send(nil)
-        end
-      end
-
-      begin
-        sleep 10.milliseconds
-
+      first_line_sent do
         result = run_binary([
           "refresh", "--ledger-session-id", "1",
           "--skip-event", "1",
@@ -840,27 +777,7 @@ describe "CLI artifact commands", tags: "integration" do
         parsed = JSON.parse(result[:output])
         parsed["number"].as_i.should eq(1)
         parsed["resaved"].as_bool.should be_true
-
-        # Give a brief window for any stray event
-        sleep 50.milliseconds
-
-        # Close the server — if nothing connected,
-        # the accept fiber will error and send nil
-        server.close
-
-        select
-        when line = received.receive
-          # nil means no connection was made (good)
-          # non-nil means an event was sent (bad)
-          line.should be_nil
-        when timeout(200.milliseconds)
-          # Timeout means no connection — expected
-        end
-      ensure
-        server.close rescue nil
-        File.delete(sock_path.to_s) \
-          if File.exists?(sock_path.to_s)
-      end
+      end.should eq("nothing sent")
     end
 
     it "publishes socket event without --skip-event" do
