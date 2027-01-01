@@ -117,7 +117,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
 
       hook_input = {"session_id" => hook_id}.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-startup"],
         stdin: hook_input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -139,7 +139,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       hook_id = "env-noenv-#{rand(100000)}"
       hook_input = {"session_id" => hook_id}.to_json
 
-      result = run_binary(["on-startup"], stdin: hook_input)
+      result = run_here(["on-startup"], stdin: hook_input)
       result[:status].should eq(0)
 
       session = GalaxyLedger::Database.get_session(hook_id)
@@ -168,7 +168,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         "source"     => "clear",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-clear"],
         stdin: hook_input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -201,7 +201,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         "source"     => "compact",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-compact"],
         stdin: hook_input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -230,7 +230,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       new_hook_id = "env-resume-new-#{rand(100000)}"
       hook_input = {"session_id" => new_hook_id}.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-resume"],
         stdin: hook_input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -268,7 +268,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         "tool_response" => "file contents",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-post-tool-use"],
         stdin: input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -303,7 +303,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         "stop_hook_active" => false,
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-stop"],
         stdin: hook_input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -331,7 +331,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
         "prompt"     => "Please implement the authentication feature with JWT tokens",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-user-prompt-submit"],
         stdin: input,
         extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},

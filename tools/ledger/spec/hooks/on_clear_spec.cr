@@ -39,7 +39,7 @@ describe "OnClear JSON output" do
 
   before_each do
     GalaxyLedger::Database.delete_session(test_session_id)
-    # Pass spec runner PID so the binary's Process.ppid resolves to this
+    # Pass spec runner PID so the hook's Process.ppid resolves to this
     # session via PID (tier 2), preventing stale PID mappings from a
     # previous test from resolving to the wrong session.
     ledger_session_id = GalaxyLedger::Database.create_session(
@@ -72,7 +72,7 @@ describe "OnClear JSON output" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     result[:status].should eq(0)
 
     # The entire stdout should be a single JSON object
@@ -105,7 +105,7 @@ describe "OnClear systemMessage" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("1 session file")
@@ -117,7 +117,7 @@ describe "OnClear systemMessage" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     # Exchange snippet is no longer included — agent reads
@@ -139,7 +139,7 @@ describe "OnClear systemMessage" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("1 guideline")
@@ -171,7 +171,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("## Session Context Handoff")
@@ -184,7 +184,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("--pid")
@@ -202,7 +202,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("Your context was just reset")
@@ -220,7 +220,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     pid = ctx.match!(/\*\*Ledger PID\*\*: `(\d+)`/)[1]
@@ -234,7 +234,7 @@ describe "OnClear additionalContext" do
   it "gives the conversation command even when nothing else was recorded" do
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     ctx = JSON.parse(result[:output])["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("galaxy-timeline conversation --pid")
   end
@@ -253,7 +253,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("### Required Reading")
@@ -273,11 +273,11 @@ describe "OnClear additionalContext" do
         "tool_input"      => {"file_path" => File.join(guides, name)},
         "hook_event_name" => "PostToolUse",
       }.merge(extra)
-      run_binary(["on-post-tool-use"], stdin: input.to_json)
+      run_here(["on-post-tool-use"], stdin: input.to_json)
     end
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
-    output = JSON.parse(run_binary(["on-clear"], stdin: hook_input)[:output])
+    output = JSON.parse(run_here(["on-clear"], stdin: hook_input)[:output])
 
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     required = ctx.split("### Recent Conversation").first
@@ -303,14 +303,14 @@ describe "OnClear additionalContext" do
           "tool_input"      => {"file_path" => path},
           "hook_event_name" => "PostToolUse",
         }
-        run_binary(["on-post-tool-use"], stdin: input.to_json)
+        run_here(["on-post-tool-use"], stdin: input.to_json)
       end
       GalaxyLedger::Database.open do |db|
         db.exec("UPDATE ledger_session_files SET last_seen_at = '2026-01-01 00:00:00' WHERE file_path = ?", real)
       end
 
       hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
       output = JSON.parse(result[:output])
 
@@ -320,7 +320,7 @@ describe "OnClear additionalContext" do
       required.should contain("1 guideline file this session had open no longer exists")
       # The one-line message counts the records, not the list.
       output["systemMessage"].as_s.should contain("3 guidelines \u2502 3 session files")
-      run_binary(["list-files", "--session", test_session_id])[:output].should contain(gone)
+      run_here(["list-files", "--session", test_session_id])[:output].should contain(gone)
     ensure
       FileUtils.rm_rf(root)
     end
@@ -335,11 +335,11 @@ describe "OnClear additionalContext" do
         "tool_input"      => {"pattern" => "## Rules", "path" => File.join(guides, name)},
         "hook_event_name" => "PostToolUse",
       }.merge(extra)
-      run_binary(["on-post-tool-use"], stdin: input.to_json)
+      run_here(["on-post-tool-use"], stdin: input.to_json)
     end
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
-    output = JSON.parse(run_binary(["on-clear"], stdin: hook_input)[:output])
+    output = JSON.parse(run_here(["on-clear"], stdin: hook_input)[:output])
 
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     required = ctx.split("### Recent Conversation").first
@@ -352,7 +352,7 @@ describe "OnClear additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    output = run_binary(["on-clear"], stdin: hook_input)[:output]
+    output = run_here(["on-clear"], stdin: hook_input)[:output]
     output.should contain("1 session file")
     output.should_not contain("Key Decisions")
     output.should_not contain("Recent Learnings")
@@ -368,7 +368,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("### Session File Manifest")
@@ -389,7 +389,7 @@ describe "OnClear additionalContext" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("### Artifact Capture")
@@ -418,7 +418,7 @@ describe "OnClear additionalContext" do
         "source"     => "clear",
       }.to_json
 
-      driven = run_binary(["on-clear"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => "1"})
+      driven = run_here(["on-clear"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => "1"})
       output = JSON.parse(driven[:output])
       ctx = output["hookSpecificOutput"]["additionalContext"].as_s
       ctx.should_not contain("Artifact")
@@ -426,7 +426,7 @@ describe "OnClear additionalContext" do
       output["systemMessage"].as_s.should_not contain("artifact")
       File.exists?(log).should be_false
 
-      plain = run_binary(["on-clear"], stdin: hook_input)
+      plain = run_here(["on-clear"], stdin: hook_input)
       ctx = JSON.parse(plain[:output])["hookSpecificOutput"]["additionalContext"].as_s
       ctx.should contain("### Session Artifacts (1 saved)")
       ctx.should contain("### Artifact Capture")
@@ -455,7 +455,7 @@ describe "OnClear additionalContext" do
         "source"     => "clear",
       }.to_json
 
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       output = JSON.parse(result[:output])
       ctx = output["hookSpecificOutput"]["additionalContext"].as_s
       ctx.should_not contain("Snapshot")
@@ -477,7 +477,7 @@ describe "OnClear cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**: `~/projects/my-app`")
@@ -499,7 +499,7 @@ describe "OnClear cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     # Should show the PREVIOUS cwd (where user was working), not the current
@@ -517,7 +517,7 @@ describe "OnClear cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Git branch**: `kr/feature-branch`")
@@ -531,7 +531,7 @@ describe "OnClear cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should_not contain("**Working directory**:")
@@ -551,7 +551,7 @@ describe "OnClear cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "clear"}.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**: `~/projects/galaxy`")
@@ -566,21 +566,21 @@ describe "OnClear edge cases" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     result[:status].should eq(0)
     output = JSON.parse(result[:output])
     output["hookSpecificOutput"].should_not be_nil
   end
 
   it "handles empty stdin gracefully" do
-    result = run_binary(["on-clear"], stdin: "")
+    result = run_here(["on-clear"], stdin: "")
     result[:status].should eq(0)
     output = JSON.parse(result[:output])
     output["hookSpecificOutput"].should_not be_nil
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(["on-clear"], stdin: "not valid json {{{")
+    result = run_here(["on-clear"], stdin: "not valid json {{{")
     result[:status].should eq(0)
     output = JSON.parse(result[:output])
     output["hookSpecificOutput"].should_not be_nil
@@ -636,7 +636,7 @@ describe "OnClear cwd reset timing regression" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 
       hook_input = {"session_id" => session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -659,7 +659,7 @@ describe "OnClear cwd reset timing regression" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 
       hook_input = {"session_id" => session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -699,7 +699,7 @@ describe "OnClear last_stop_cwd handoff preference" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 
       hook_input = {"session_id" => session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -729,7 +729,7 @@ describe "OnClear last_stop_cwd handoff preference" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 
       hook_input = {"session_id" => session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -787,7 +787,7 @@ describe "OnClear last_stop_cwd handoff preference" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 
       hook_input = {"session_id" => session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -844,7 +844,7 @@ describe "OnClear last_stop_cwd handoff preference" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/tmp/test.cr", :read)
 
       hook_input = {"session_id" => session_id, "source" => "clear"}.to_json
-      result = run_binary(["on-clear"], stdin: hook_input)
+      result = run_here(["on-clear"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -871,7 +871,7 @@ describe "OnClear timeline recording" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -894,7 +894,7 @@ describe "OnClear timeline recording" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -927,7 +927,7 @@ describe "OnClear orphan turn cleanup" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     result[:status].should eq(0)
 
     # The orphaned turn state file should be cleaned up
@@ -950,7 +950,7 @@ describe "OnClear orphan turn cleanup" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])

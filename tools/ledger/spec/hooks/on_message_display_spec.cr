@@ -90,7 +90,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write(sid, "original-uuid", "original")
 
-      run_binary(
+      run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -108,7 +108,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Hooks::TurnState.write(sid, "uuid", "running")
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "still waiting")
 
-      run_binary(
+      run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -145,7 +145,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "queued prompt")
 
-      run_binary(
+      run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -164,7 +164,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       sid = "md-nostashopen-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
 
-      run_binary(
+      run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -185,7 +185,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.mark_closed_by_stop(sid)
 
-      run_binary(
+      run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -203,7 +203,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Hooks::TurnState.mark_closed_by_stop(sid)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "queued prompt")
 
-      run_binary(
+      run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -353,7 +353,6 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       own = "--ledger-session-id #{GalaxyLedger::Database.create_session(sid)} "
       GalaxyLedger::Hooks::TurnState.write(sid, "uuid", "the pointer")
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "the pointer")
-      flush_wal_for(sid)
 
       with_transcript([
         queue_record("enqueue", 0),
@@ -363,19 +362,19 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
         reply_record(3),
       ]) do |t|
         with_recorded_timeline do |log|
-          run_binary(["on-stop"], stdin: {
+          run_here(["on-stop"], stdin: {
             "session_id"             => sid,
             "transcript_path"        => t,
             "last_assistant_message" => "Done.",
           }.to_json)
           wait_for_record(log, "turn:completed", own)
 
-          run_binary(
+          run_here(
             ["on-clear"],
             stdin: {"session_id" => cleared_sid, "source" => "clear"}.to_json,
             extra_env: {"CLAUDE_CLI_SESSION_ID" => sid},
           )
-          run_binary(["on-message-display"], stdin: {"session_id" => sid}.to_json)
+          run_here(["on-message-display"], stdin: {"session_id" => sid}.to_json)
           sleep 300.milliseconds
 
           GalaxyLedger::Hooks::TurnState.pending?(sid).should be_false
@@ -401,7 +400,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     it "records nothing" do
       sid = "md-unknown-#{Random.rand(100000)}"
 
-      result = run_binary(
+      result = run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
@@ -413,7 +412,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
 
   describe "malformed input" do
     it "exits cleanly with no session_id" do
-      result = run_binary(
+      result = run_here(
         ["on-message-display"],
         stdin: {"hook_event_name" => "MessageDisplay"}.to_json,
       )
@@ -421,7 +420,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     end
 
     it "exits cleanly on unparseable stdin" do
-      result = run_binary(
+      result = run_here(
         ["on-message-display"],
         stdin: "not json at all",
       )

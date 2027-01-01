@@ -139,7 +139,7 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       hook_input = {"session_id" => session_id}.to_json
 
       with_recorded_timeline do |log_path|
-        result = run_binary(["on-resume"], stdin: hook_input)
+        result = run_binary(["on-resume"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
         result[:status].should eq(0)
 
         lines = await_timeline(log_path, "session:resumed")
@@ -147,6 +147,7 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
         matching.size.should be >= 1
         matching.first.should contain("--event-type")
         matching.first.should contain("--source")
+        matching.first.should match(/"git_branch":"[^"]+"/)
       end
     end
 
@@ -248,13 +249,14 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       }.to_json
 
       with_recorded_timeline do |log_path|
-        result = run_binary(["on-clear"], stdin: hook_input)
+        result = run_binary(["on-clear"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
         result[:status].should eq(0)
 
         lines = await_timeline(log_path, "context:cleared")
         matching = lines.select(&.includes?("context:cleared"))
         matching.size.should be >= 1
         matching.first.should contain("--event-type")
+        matching.first.should match(/"git_branch":"[^"]+"/)
       end
     end
 
@@ -303,13 +305,14 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       }.to_json
 
       with_recorded_timeline do |log_path|
-        result = run_binary(["on-compact"], stdin: hook_input)
+        result = run_binary(["on-compact"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
         result[:status].should eq(0)
 
         lines = await_timeline(log_path, "context:compacted")
         matching = lines.select(&.includes?("context:compacted"))
         matching.size.should be >= 1
         matching.first.should contain("--event-type")
+        matching.first.should match(/"git_branch":"[^"]+"/)
       end
     end
 

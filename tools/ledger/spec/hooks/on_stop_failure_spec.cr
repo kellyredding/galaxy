@@ -73,13 +73,13 @@ describe "OnStopFailure turn state consumption" do
     input = {"session_id"      => test_session_id,
              "hook_event_name" => "StopFailure"}.to_json
 
-    run_binary(["on-stop-failure"], stdin: input)
+    run_here(["on-stop-failure"], stdin: input)
     GalaxyLedger::Hooks::TurnState.closed_by_stop?(test_session_id)
       .should be_true
 
     GalaxyLedger::Hooks::TurnState.clear_closed_by_stop(test_session_id)
     GalaxyLedger::Hooks::TurnState.write(test_session_id, "u", "failing")
-    run_binary(["on-stop-failure"], stdin: input)
+    run_here(["on-stop-failure"], stdin: input)
     GalaxyLedger::Hooks::TurnState.exists?(test_session_id).should be_false
     GalaxyLedger::Hooks::TurnState.closed_by_stop?(test_session_id)
       .should be_true
@@ -109,7 +109,7 @@ describe "OnStopFailure turn state consumption" do
       "last_assistant_message" => "API error",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-stop-failure"],
       stdin: input,
     )
@@ -138,7 +138,7 @@ describe "OnStopFailure turn state consumption" do
       reply_record(6, api_error: true),
     ]) do |t|
       with_recorded_timeline do |log|
-        run_binary(["on-stop-failure"], stdin: {
+        run_here(["on-stop-failure"], stdin: {
           "session_id"      => test_session_id,
           "transcript_path" => t,
         }.to_json)
@@ -168,7 +168,7 @@ describe "OnStopFailure turn state consumption" do
       delivered_record("the next prompt", 3, 6),
     ]) do |t|
       with_recorded_timeline do |log|
-        run_binary(["on-stop-failure"], stdin: {
+        run_here(["on-stop-failure"], stdin: {
           "session_id"      => test_session_id,
           "transcript_path" => t,
         }.to_json)
@@ -190,7 +190,7 @@ describe "OnStopFailure turn state consumption" do
       reply_record(2, api_error: true),
     ]) do |t|
       with_recorded_timeline do |log|
-        run_binary(["on-stop-failure"], stdin: {
+        run_here(["on-stop-failure"], stdin: {
           "session_id"      => test_session_id,
           "transcript_path" => t,
         }.to_json)
@@ -214,7 +214,7 @@ describe "OnStopFailure turn state consumption" do
       "last_assistant_message" => "Error",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-stop-failure"],
       stdin: input,
     )
@@ -222,7 +222,7 @@ describe "OnStopFailure turn state consumption" do
   end
 
   it "handles empty input gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-stop-failure"],
       stdin: "",
     )
@@ -230,7 +230,7 @@ describe "OnStopFailure turn state consumption" do
   end
 
   it "handles invalid JSON gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-stop-failure"],
       stdin: "not json",
     )

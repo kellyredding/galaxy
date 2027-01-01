@@ -48,7 +48,7 @@ describe "OnResume systemMessage" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("Resumed")
@@ -64,7 +64,7 @@ describe "OnResume systemMessage" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("Resumed")
@@ -79,7 +79,7 @@ describe "OnResume additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("## Galaxy Ledger")
@@ -91,7 +91,7 @@ describe "OnResume additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Ledger PID**:")
@@ -103,7 +103,7 @@ describe "OnResume additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("The Galaxy Ledger saves this session's messages and file activity")
@@ -117,7 +117,7 @@ describe "OnResume additionalContext" do
     ledger_id = GalaxyLedger::Database.create_session(test_session_id)
     GalaxyLedger::Database.upsert_session_file(ledger_id, "/work/user/app.cr", :read)
 
-    result = run_binary(["on-resume"], stdin: {"session_id" => test_session_id}.to_json)
+    result = run_here(["on-resume"], stdin: {"session_id" => test_session_id}.to_json)
     result[:output].downcase.should_not contain("decision")
     result[:output].downcase.should_not contain("learning")
   end
@@ -128,7 +128,7 @@ describe "OnResume additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("galaxy-ledger list-files --pid")
@@ -149,7 +149,7 @@ describe "OnResume additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should_not contain("resumed session")
@@ -172,7 +172,7 @@ describe "OnResume additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("1 guideline")
@@ -188,7 +188,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**: `~/projects/my-app`")
@@ -201,7 +201,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Git branch**: `kr/feature-branch`")
@@ -213,7 +213,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should_not contain("**Working directory**:")
@@ -231,7 +231,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**: `~/projects/galaxy`")
@@ -248,7 +248,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**: `~/projects/my-app`")
@@ -274,7 +274,7 @@ describe "OnResume cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("~/projects/galaxy/tools/ledger")
@@ -296,7 +296,7 @@ describe "OnResume resolves to original session via env var" do
     new_hook_id = "resume-resolve-new-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_hook_id}.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -409,7 +409,7 @@ describe "OnResume with stale PID collision" do
     new_hook_id = "resume-stale-new-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_hook_id}.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -432,7 +432,7 @@ describe "OnResume resolves via stdin session_id when no env var" do
     # Resume: stdin = original session_id, no env var
     hook_input = {"session_id" => original_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -447,7 +447,7 @@ describe "OnResume returns output_empty when nothing resolves" do
     new_hook_id = "resume-noresolve-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_hook_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Should NOT have created a new session
@@ -698,7 +698,7 @@ describe "OnResume orphan cleanup" do
 
     sessions_before = GalaxyLedger::Database.list_sessions.size
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Session count should be unchanged
@@ -713,7 +713,7 @@ describe "OnResume timeline recording" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -730,7 +730,7 @@ describe "OnResume timeline recording" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -741,7 +741,7 @@ end
 
 describe "OnResume edge cases" do
   it "handles empty stdin gracefully" do
-    result = run_binary(["on-resume"], stdin: "")
+    result = run_here(["on-resume"], stdin: "")
     result[:status].should eq(0)
     # With empty stdin, no session_id is parsed — nothing resolves → output_empty
     output = JSON.parse(result[:output])
@@ -749,7 +749,7 @@ describe "OnResume edge cases" do
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(["on-resume"], stdin: "not valid json")
+    result = run_here(["on-resume"], stdin: "not valid json")
     result[:status].should eq(0)
     output = JSON.parse(result[:output])
     output["hookSpecificOutput"].should_not be_nil

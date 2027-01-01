@@ -77,13 +77,12 @@ describe "CLI Integration: open-queued-turn" do
       sid = "oqt-absorbed-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "never mind")
-      flush_wal_for(sid)
 
       with_queue_transcript([
         {"enqueue", "never mind"},
         {"remove", "never mind"},
       ]) do |t|
-        result = run_binary([
+        result = run_here([
           "open-queued-turn", "--session", sid,
           "--transcript-path", t,
         ])
@@ -105,14 +104,13 @@ describe "CLI Integration: open-queued-turn" do
       sid = "oqt-after-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "Yep.")
-      flush_wal_for(sid)
 
       t0 = Time.utc - 1.minute
       with_queue_transcript([
         {"enqueue", "Yep.", t0},
         {"dequeue", "", t0 + 2.seconds},
       ]) do |t|
-        run_binary([
+        run_here([
           "open-queued-turn", "--session", sid,
           "--transcript-path", t,
           "--ended-at", (t0 + 1.second).to_s("%Y-%m-%dT%H:%M:%S.%LZ"),
@@ -134,14 +132,13 @@ describe "CLI Integration: open-queued-turn" do
       sid = "oqt-before-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "already seen")
-      flush_wal_for(sid)
 
       t0 = Time.utc - 1.minute
       with_queue_transcript([
         {"enqueue", "already seen", t0},
         {"dequeue", "", t0 + 1.second},
       ]) do |t|
-        run_binary([
+        run_here([
           "open-queued-turn", "--session", sid,
           "--transcript-path", t,
           "--ended-at", (t0 + 2.seconds).to_s("%Y-%m-%dT%H:%M:%S.%LZ"),
@@ -174,10 +171,9 @@ describe "CLI Integration: open-queued-turn" do
     it "opens nothing when no prompt is set aside" do
       sid = "oqt-empty-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
-      flush_wal_for(sid)
 
       with_queue_transcript([] of Tuple(String, String)) do |t|
-        result = run_binary([
+        result = run_here([
           "open-queued-turn", "--session", sid,
           "--transcript-path", t,
         ])
@@ -194,10 +190,9 @@ describe "CLI Integration: open-queued-turn" do
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write(sid, "live-uuid", "running")
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "still waiting")
-      flush_wal_for(sid)
 
       with_queue_transcript([{"enqueue", "still waiting"}]) do |t|
-        result = run_binary([
+        result = run_here([
           "open-queued-turn", "--session", sid,
           "--transcript-path", t,
         ])
@@ -222,10 +217,9 @@ describe "CLI Integration: open-queued-turn" do
         sid = "oqt-source-#{Random.rand(100000)}"
         GalaxyLedger::Database.create_session(sid)
         GalaxyLedger::Hooks::TurnState.write_pending(sid, "Yep.")
-        flush_wal_for(sid)
 
         with_queue_transcript([{"enqueue", "Yep."}]) do |t|
-          run_binary([
+          run_here([
             "open-queued-turn", "--session", sid,
             "--transcript-path", t,
             "--source", "galaxy-app/interrupt",

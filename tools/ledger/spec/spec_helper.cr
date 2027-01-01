@@ -141,7 +141,9 @@ def binary_env : Hash(String, String)
     "GALAXY_BIN"                  => SPEC_GALAXY_NOOP.to_s,
     "GALAXY_CLAUDE_BIN"           => SPEC_NO_CLAUDE.to_s,
     "HOME"                        => ENV["HOME"],
-    "PATH"                        => ENV["PATH"],
+    # No git: most hooks ask it for the branch, one more start each. /bin has
+    # ps and what the stand-ins use. An example about the branch passes PATH.
+    "PATH" => "/bin",
     # Clear CLAUDE_CLI_SESSION_ID so subprocesses don't inherit it from
     # the parent environment (e.g., when specs run inside a Claude Persona
     # session). Tests that need it set should pass it via extra_env.
@@ -165,14 +167,46 @@ lib LibC
   fun dup(fd : Int) : Int
 end
 
+# A hook run_here runs sees these specs as its parent, as a built one they start
+# does. It starts its own program to read usage and to publish, and here that is
+# the specs, so its path names nothing.
+class Process
+  class_property? hook_here = false
+
+  def self.ppid : Int64
+    hook_here? ? pid : previous_def
+  end
+
+  def self.executable_path : String?
+    hook_here? ? "/nonexistent/galaxy-ledger" : previous_def
+  end
+end
+
 # CLI.run skips a hook whose `claude` runs inside a session, which these specs
 # may, so run_here calls these itself.
 private def run_hook_here(command : String)
+  Process.hook_here = true
   case command
+  when "on-clear"              then GalaxyLedger::Hooks::OnClear.new.run
+  when "on-compact"            then GalaxyLedger::Hooks::OnCompact.new.run
+  when "on-idle"               then GalaxyLedger::Hooks::OnIdle.new.run
+  when "on-message-display"    then GalaxyLedger::Hooks::OnMessageDisplay.new.run
+  when "on-permission-request" then GalaxyLedger::Hooks::OnPermissionRequest.new.run
   when "on-post-tool-use"      then GalaxyLedger::Hooks::OnPostToolUse.new.run
+  when "on-resume"             then GalaxyLedger::Hooks::OnResume.new.run
+  when "on-session-end"        then GalaxyLedger::Hooks::OnSessionEnd.new.run
+  when "on-startup"            then GalaxyLedger::Hooks::OnStartup.new.run
+  when "on-stop"               then GalaxyLedger::Hooks::OnStop.new.run
+  when "on-stop-failure"       then GalaxyLedger::Hooks::OnStopFailure.new.run
+  when "on-subagent-start"     then GalaxyLedger::Hooks::OnSubagentStart.new.run
+  when "on-subagent-stop"      then GalaxyLedger::Hooks::OnSubagentStop.new.run
   when "on-user-prompt-submit" then GalaxyLedger::Hooks::OnUserPromptSubmit.new.run
   else                              raise "no direct call for #{command}"
   end
+ensure
+  Process.hook_here = false
+  # on-message-display ignores it.
+  Signal::TERM.reset
 end
 
 # Runs a command or hook in this process, for an example the whole program isn't
@@ -182,33 +216,36 @@ def run_here(
   args : Array(String),
   stdin : String = "",
   extra_env : Hash(String, String) = {} of String => String,
-) : NamedTuple(output: String, status: Int32)
+) : NamedTuple(output: String, error: String, status: Int32)
   env = binary_env.merge(extra_env)
   before = env.keys.map { |name| {name, ENV[name]?} }
   input = File.tempfile("galaxy-ledger-spec-input", &.print(stdin))
   output = File.tempfile("galaxy-ledger-spec-output")
+  error = File.tempfile("galaxy-ledger-spec-error")
   STDOUT.flush
+  STDERR.flush
   own_stdin = IO::FileDescriptor.new(LibC.dup(STDIN.fd))
   own_stdout = IO::FileDescriptor.new(LibC.dup(STDOUT.fd))
+  own_stderr = IO::FileDescriptor.new(LibC.dup(STDERR.fd))
   begin
     env.each { |name, value| ENV[name] = value }
     File.open(input.path) { |file| STDIN.reopen(file) }
     STDOUT.reopen(output)
+    STDERR.reopen(error)
     if args.size == 1 && args.first.starts_with?("on-")
       run_hook_here(args.first)
     else
       GalaxyLedger::CLI.run(args.dup)
     end
     STDOUT.flush
-    {output: File.read(output.path), status: 0}
+    STDERR.flush
+    {output: File.read(output.path), error: File.read(error.path), status: 0}
   ensure
     STDIN.reopen(own_stdin)
     STDOUT.reopen(own_stdout)
-    own_stdin.close
-    own_stdout.close
-    output.close
-    File.delete?(input.path)
-    File.delete?(output.path)
+    STDERR.reopen(own_stderr)
+    {own_stdin, own_stdout, own_stderr, output, error}.each(&.close)
+    {input, output, error}.each { |file| File.delete?(file.path) }
     before.each { |name, value| ENV[name] = value }
   end
 end

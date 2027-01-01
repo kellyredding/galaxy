@@ -83,7 +83,7 @@ describe "OnCompact systemMessage" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should eq("Handoff │ 1 guideline │ 1 session file")
@@ -110,7 +110,7 @@ describe "OnCompact additionalContext" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("## Session Context Handoff")
@@ -125,7 +125,7 @@ describe "OnCompact additionalContext" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("galaxy-timeline conversation --pid")
@@ -144,7 +144,7 @@ describe "OnCompact cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "compact"}.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**: `~/projects/my-app`")
@@ -159,7 +159,7 @@ describe "OnCompact cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "compact"}.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Git branch**: `kr/feature-branch`")
@@ -173,7 +173,7 @@ describe "OnCompact cwd and git_branch in additionalContext" do
 
     hook_input = {"session_id" => test_session_id, "source" => "compact"}.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should_not contain("**Working directory**:")
@@ -192,7 +192,7 @@ describe "OnCompact timeline recording" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -213,7 +213,7 @@ describe "OnCompact timeline recording" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -248,7 +248,7 @@ describe "OnCompact orphan turn cleanup" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     result[:status].should eq(0)
 
     # The orphaned turn state file should be cleaned up
@@ -271,7 +271,7 @@ describe "OnCompact orphan turn cleanup" do
       "source"     => "compact",
     }.to_json
 
-    result = run_binary(["on-compact"], stdin: hook_input)
+    result = run_here(["on-compact"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -281,14 +281,14 @@ end
 
 describe "OnCompact edge cases" do
   it "handles empty stdin gracefully" do
-    result = run_binary(["on-compact"], stdin: "")
+    result = run_here(["on-compact"], stdin: "")
     result[:status].should eq(0)
     output = JSON.parse(result[:output])
     output["hookSpecificOutput"].should_not be_nil
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(["on-compact"], stdin: "not valid json {{{")
+    result = run_here(["on-compact"], stdin: "not valid json {{{")
     result[:status].should eq(0)
     output = JSON.parse(result[:output])
     output["hookSpecificOutput"].should_not be_nil

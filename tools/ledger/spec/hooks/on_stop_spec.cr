@@ -116,7 +116,7 @@ describe "OnStop last exchange capture" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Clean up
@@ -136,7 +136,7 @@ describe "OnStop last exchange capture" do
       "stop_hook_active" => true,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Clean up
@@ -150,18 +150,18 @@ describe "OnStop last exchange capture" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0) # Should not crash
 
   end
 
   it "handles empty stdin gracefully" do
-    result = run_binary(["on-stop"], stdin: "")
+    result = run_here(["on-stop"], stdin: "")
     result[:status].should eq(0)
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(["on-stop"], stdin: "not valid json {{{")
+    result = run_here(["on-stop"], stdin: "not valid json {{{")
     result[:status].should eq(0)
   end
 end
@@ -218,7 +218,7 @@ describe "OnStop JSON output format" do
         "stop_hook_active" => false,
       }.to_json
 
-      result = run_binary(["on-stop"], stdin: hook_input)
+      result = run_here(["on-stop"], stdin: hook_input)
       json = JSON.parse(result[:output])
       json["decision"].as_s.should eq("approve")
     end
@@ -238,7 +238,7 @@ describe "OnStop JSON output format" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     # Exchange capture is now done in the async subprocess, not the stop hook
     json["systemMessage"].as_s.should_not contain("Exchange captured")
@@ -273,7 +273,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should_not contain("Context")
@@ -298,7 +298,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should_not contain("Context")
@@ -323,7 +323,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should_not contain("Context")
@@ -346,7 +346,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should contain("⚠️")
@@ -371,7 +371,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should contain("⚠️")
@@ -396,7 +396,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should contain("⚠️")
@@ -422,7 +422,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should contain("🔥")
@@ -446,7 +446,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     json = JSON.parse(result[:output])
     msg = json["systemMessage"].as_s
     msg.should contain("🔥")
@@ -475,7 +475,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input, extra_env: {
+    result = run_here(["on-stop"], stdin: hook_input, extra_env: {
       "GALAXY_CLAUDE_JSON_PATH" => claude_json.path,
     })
     json = JSON.parse(result[:output])
@@ -508,7 +508,7 @@ describe "OnStop context indicators" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input, extra_env: {
+    result = run_here(["on-stop"], stdin: hook_input, extra_env: {
       "GALAXY_CLAUDE_JSON_PATH" => claude_json.path,
     })
     json = JSON.parse(result[:output])
@@ -549,7 +549,7 @@ describe "OnStop last_stop_cwd stamping" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     session = GalaxyLedger::Database.get_session(test_session_id).not_nil!
@@ -572,7 +572,7 @@ describe "OnStop last_stop_cwd stamping" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     session = GalaxyLedger::Database.get_session(test_session_id).not_nil!
@@ -602,7 +602,7 @@ describe "OnStop last_stop_cwd stamping" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Status line fires AFTER reset → pushes project root
@@ -653,7 +653,7 @@ describe "OnStop timeline recording" do
       "stop_hook_active" => false,
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     json = JSON.parse(result[:output])
@@ -693,7 +693,7 @@ describe "OnStop turn state consumption" do
     GalaxyLedger::Hooks::TurnState.write(test_session_id, "u", "ending")
     flush_wal
 
-    run_binary(["on-stop"], stdin: {
+    run_here(["on-stop"], stdin: {
       "session_id"       => test_session_id,
       "stop_hook_active" => false,
     }.to_json)
@@ -706,7 +706,7 @@ describe "OnStop turn state consumption" do
   it "marks the session closed by Stop when no turn was open" do
     flush_wal
 
-    run_binary(["on-stop"], stdin: {
+    run_here(["on-stop"], stdin: {
       "session_id"       => test_session_id,
       "stop_hook_active" => false,
     }.to_json)
@@ -723,7 +723,7 @@ describe "OnStop turn state consumption" do
         test_session_id, "the queued prompt")
       flush_wal
 
-      run_binary(["on-stop"], stdin: {
+      run_here(["on-stop"], stdin: {
         "session_id"       => test_session_id,
         "transcript_path"  => t,
         "stop_hook_active" => false,
@@ -758,7 +758,7 @@ describe "OnStop turn state consumption" do
       "last_assistant_message" => "Here is the architecture...",
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     # State file should be consumed
@@ -786,7 +786,7 @@ describe "OnStop turn state consumption" do
       "last_assistant_message" => "Agent-initiated response",
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Should still produce valid output
@@ -819,7 +819,7 @@ describe "OnStop turn state consumption" do
         "last_assistant_message" => "Done with the first one.",
       }.to_json
 
-      result = run_binary(["on-stop"], stdin: hook_input)
+      result = run_here(["on-stop"], stdin: hook_input)
       result[:status].should eq(0)
 
       state = GalaxyLedger::Hooks::TurnState.read(
@@ -860,7 +860,7 @@ describe "OnStop turn state consumption" do
         "last_assistant_message" => "Answered both.",
       }.to_json
 
-      run_binary(["on-stop"], stdin: hook_input)
+      run_here(["on-stop"], stdin: hook_input)
 
       GalaxyLedger::Hooks::TurnState.exists?(
         test_session_id,
@@ -894,7 +894,7 @@ describe "OnStop turn state consumption" do
           "last_assistant_message" => "Done with the first one.",
         }.to_json
 
-        run_binary(["on-stop"], stdin: hook_input)
+        run_here(["on-stop"], stdin: hook_input)
 
         recorded = File.read(log)
         completed = recorded.index("turn:completed")
@@ -925,7 +925,7 @@ describe "OnStop turn state consumption" do
         "last_assistant_message" => "All done.",
       }.to_json
 
-      run_binary(["on-stop"], stdin: hook_input)
+      run_here(["on-stop"], stdin: hook_input)
 
       GalaxyLedger::Hooks::TurnState.exists?(
         test_session_id,
@@ -961,7 +961,7 @@ describe "OnStop turn state consumption" do
         "last_assistant_message" => "Handled both.",
       }.to_json
 
-      run_binary(["on-stop"], stdin: hook_input)
+      run_here(["on-stop"], stdin: hook_input)
 
       GalaxyLedger::Hooks::TurnState.exists?(
         test_session_id,
@@ -992,7 +992,7 @@ describe "OnStop turn state consumption" do
       GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "taken mid-turn")
       flush_wal
 
-      run_binary(["on-stop"], stdin: {"session_id" => test_session_id, "transcript_path" => t}.to_json)
+      run_here(["on-stop"], stdin: {"session_id" => test_session_id, "transcript_path" => t}.to_json)
 
       GalaxyLedger::Hooks::TurnState.exists?(test_session_id).should be_false
       GalaxyLedger::Hooks::TurnState.pending?(test_session_id).should be_false
@@ -1077,7 +1077,7 @@ describe "OnStop turn state consumption" do
 
       File.chmod(GalaxyLedger::Hooks::TurnState.pending_dir, 0o500)
       begin
-        run_binary(["on-stop"], stdin: {"session_id" => test_session_id, "transcript_path" => t}.to_json)
+        run_here(["on-stop"], stdin: {"session_id" => test_session_id, "transcript_path" => t}.to_json)
 
         GalaxyLedger::Hooks::TurnState.exists?(test_session_id).should be_false
         GalaxyLedger::Hooks::TurnState.pending?(test_session_id).should be_true
@@ -1110,7 +1110,7 @@ describe "OnStop turn state consumption" do
       "last_assistant_message" => "Response",
     }.to_json
 
-    result = run_binary(["on-stop"], stdin: hook_input)
+    result = run_here(["on-stop"], stdin: hook_input)
     result[:status].should eq(0)
 
     # The other session's state file should still exist
@@ -1146,7 +1146,7 @@ describe "OnStop turns name what they took in" do
   end
 
   stop = ->(transcript : String) do
-    run_binary(["on-stop"], stdin: {
+    run_here(["on-stop"], stdin: {
       "session_id"             => test_session_id,
       "transcript_path"        => transcript,
       "last_assistant_message" => "Done.",

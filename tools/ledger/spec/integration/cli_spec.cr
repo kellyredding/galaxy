@@ -86,7 +86,7 @@ describe "CLI Integration" do
     it "prints what the program prints, and leaves the environment as it was" do
       ENV["CLAUDE_CLI_SESSION_ID"] = "left-as-it-was"
       ["--help", "--version"].each do |flag|
-        run_here([flag]).should eq({output: run_binary([flag])[:output], status: 0})
+        run_here([flag]).should eq(run_binary([flag]))
       end
       ENV["CLAUDE_CLI_SESSION_ID"].should eq("left-as-it-was")
     ensure
@@ -99,15 +99,21 @@ describe "CLI Integration" do
         ledger_session_id = GalaxyLedger::Database.create_session(session_id)
         flush_wal
         run.call({"session_id" => session_id, "tool_name" => "Read", "tool_input" => {"file_path" => "/work/user/a.cr"}}.to_json)
-        GalaxyLedger::Database.session_files(ledger_session_id).map { |f| {f.file_path, f.file_type, f.is_read} }
+        files = GalaxyLedger::Database.session_files(ledger_session_id).map { |f| {f.file_path, f.file_type, f.is_read} }
+        # The parent a hook sees is these specs, whichever way it ran.
+        pids = GalaxyLedger::Database.session_pids(ledger_session_id)
+        # Or the second run would resolve to it by that pid.
+        GalaxyLedger::Database.delete_session(session_id)
+        {files, pids}
       end
 
-      facts[0].size.should eq(1)
+      facts[0][0].size.should eq(1)
+      facts[0][1].should eq([Process.pid.to_i64])
       facts[0].should eq(facts[1])
     end
 
     it "refuses a hook it has no direct call for" do
-      expect_raises(Exception, "no direct call") { run_here(["on-stop"]) }
+      expect_raises(Exception, "no direct call") { run_here(["on-nothing"]) }
     end
   end
 
@@ -121,7 +127,7 @@ describe "CLI Integration" do
 
   describe "--version flag" do
     it "outputs version" do
-      result = run_binary(["--version"])
+      result = run_here(["--version"])
       result[:output].should contain(GalaxyLedger::VERSION)
       result[:status].should eq(0)
     end
@@ -129,7 +135,7 @@ describe "CLI Integration" do
 
   describe "help subcommand" do
     it "outputs usage information" do
-      result = run_binary(["help"])
+      result = run_here(["help"])
       result[:output].should contain("galaxy-ledger")
       result[:output].should contain("Commands:")
       result[:status].should eq(0)
@@ -158,7 +164,7 @@ describe "CLI Integration" do
 
   describe "no arguments" do
     it "shows help when no arguments provided" do
-      result = run_binary([] of String)
+      result = run_here([] of String)
       result[:output].should contain("galaxy-ledger")
       result[:output].should contain("Commands:")
       result[:status].should eq(0)
@@ -176,7 +182,7 @@ describe "CLI Integration" do
   describe "config subcommand" do
     describe "config (no args)" do
       it "outputs current config as JSON" do
-        result = run_binary(["config"])
+        result = run_here(["config"])
         result[:output].should contain("version")
         result[:output].should contain("thresholds")
         result[:output].should contain("warnings")
@@ -186,7 +192,7 @@ describe "CLI Integration" do
 
     describe "config path" do
       it "outputs config file path" do
-        result = run_binary(["config", "path"])
+        result = run_here(["config", "path"])
         result[:output].should contain("config.json")
         result[:status].should eq(0)
       end
@@ -194,7 +200,7 @@ describe "CLI Integration" do
 
     describe "config help" do
       it "outputs configuration documentation" do
-        result = run_binary(["config", "help"])
+        result = run_here(["config", "help"])
         result[:output].should contain("AVAILABLE SETTINGS")
         result[:output].should contain("thresholds")
         result[:output].should contain("warnings")
@@ -202,7 +208,7 @@ describe "CLI Integration" do
       end
 
       it "documents the guideline folders setting" do
-        output = run_binary(["config", "help"])[:output]
+        output = run_here(["config", "help"])[:output]
         help = output.gsub(/\s+/, " ")
 
         help.should contain("guidelines.folders")
@@ -222,20 +228,20 @@ describe "CLI Integration" do
       end
 
       it "updates config" do
-        result = run_binary(["config", "set", "thresholds.warning", "75"])
+        result = run_here(["config", "set", "thresholds.warning", "75"])
         result[:output].should contain("Set thresholds.warning")
         result[:status].should eq(0)
 
         # Verify it was set
-        result = run_binary(["config", "get", "thresholds.warning"])
+        result = run_here(["config", "get", "thresholds.warning"])
         result[:output].strip.should eq("75")
       end
 
       it "handles nested keys" do
-        result = run_binary(["config", "set", "storage.postgres_enabled", "true"])
+        result = run_here(["config", "set", "storage.postgres_enabled", "true"])
         result[:status].should eq(0)
 
-        result = run_binary(["config", "get", "storage.postgres_enabled"])
+        result = run_here(["config", "get", "storage.postgres_enabled"])
         result[:output].strip.should eq("true")
       end
 
@@ -254,7 +260,7 @@ describe "CLI Integration" do
 
     describe "config get KEY" do
       it "outputs value for valid key" do
-        result = run_binary(["config", "get", "thresholds.warning"])
+        result = run_here(["config", "get", "thresholds.warning"])
         result[:status].should eq(0)
         result[:output].should_not be_empty
       end
@@ -269,15 +275,15 @@ describe "CLI Integration" do
     describe "config reset" do
       it "resets config to defaults" do
         # First change something
-        run_binary(["config", "set", "thresholds.warning", "80"])
+        run_here(["config", "set", "thresholds.warning", "80"])
 
         # Reset
-        result = run_binary(["config", "reset"])
+        result = run_here(["config", "reset"])
         result[:output].should contain("reset to defaults")
         result[:status].should eq(0)
 
         # Verify it's back to default
-        result = run_binary(["config", "get", "thresholds.warning"])
+        result = run_here(["config", "get", "thresholds.warning"])
         result[:output].strip.should eq("70")
       end
     end
@@ -298,7 +304,7 @@ describe "CLI Integration" do
 
     it "includes ledger awareness information" do
       hook_input = {"session_id" => "cli-startup-aware-#{rand(100000)}"}.to_json
-      result = run_binary(["on-startup"], stdin: hook_input)
+      result = run_here(["on-startup"], stdin: hook_input)
       result[:status].should eq(0)
 
       output = JSON.parse(result[:output])
@@ -321,20 +327,20 @@ describe "CLI Integration" do
   describe "help flag coverage for all commands" do
     describe "config --help" do
       it "shows help with --help flag" do
-        result = run_binary(["config", "--help"])
+        result = run_here(["config", "--help"])
         result[:status].should eq(0)
         result[:output].should contain("USAGE")
         result[:output].should contain("AVAILABLE SETTINGS")
       end
 
       it "shows help with -h flag" do
-        result = run_binary(["config", "-h"])
+        result = run_here(["config", "-h"])
         result[:status].should eq(0)
         result[:output].should contain("USAGE")
       end
 
       it "shows subcommand help for config set --help" do
-        result = run_binary(["config", "set", "--help"])
+        result = run_here(["config", "set", "--help"])
         result[:status].should eq(0)
         result[:output].should contain("config set")
         result[:output].should contain("KEY")
@@ -342,20 +348,20 @@ describe "CLI Integration" do
       end
 
       it "shows subcommand help for config get --help" do
-        result = run_binary(["config", "get", "--help"])
+        result = run_here(["config", "get", "--help"])
         result[:status].should eq(0)
         result[:output].should contain("config get")
         result[:output].should contain("KEY")
       end
 
       it "shows subcommand help for config reset --help" do
-        result = run_binary(["config", "reset", "--help"])
+        result = run_here(["config", "reset", "--help"])
         result[:status].should eq(0)
         result[:output].should contain("config reset")
       end
 
       it "shows subcommand help for config path --help" do
-        result = run_binary(["config", "path", "--help"])
+        result = run_here(["config", "path", "--help"])
         result[:status].should eq(0)
         result[:output].should contain("config path")
       end
@@ -453,11 +459,11 @@ describe "CLI Integration" do
       GalaxyLedger::Database.upsert_session_file(
         ledger_session_id, path, :edit, file_type: "doc")
 
-      result = run_binary(["list-files", "--session", session_id])
+      result = run_here(["list-files", "--session", session_id])
       result[:status].should eq(0)
       result[:output].should contain("#{path} [implementation_plan]")
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
       result[:status].should eq(0)
       files = JSON.parse(result[:output])["files"].as_a
       files.map(&.["file_type"].as_s).should eq(["implementation_plan"])
@@ -474,7 +480,7 @@ describe "CLI Integration" do
         search_pattern: "session_marker"
       )
 
-      result = run_binary(["list-files", "--session", session_id])
+      result = run_here(["list-files", "--session", session_id])
       result[:status].should eq(0)
       result[:output].should contain("searched")
       result[:output].should contain("session_marker")
@@ -486,7 +492,7 @@ describe "CLI Integration" do
       session_id = "list-files-empty-#{Random.rand(100000)}"
       ledger_session_id = GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["list-files", "--session", session_id])
+      result = run_here(["list-files", "--session", session_id])
       result[:status].should eq(0)
       result[:output].should contain("No session files found")
 
@@ -507,7 +513,7 @@ describe "CLI Integration" do
         GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/file#{i}.rb", :read)
       end
 
-      result = run_binary(["list-files", "--session", session_id, "--limit", "2"])
+      result = run_here(["list-files", "--session", session_id, "--limit", "2"])
       result[:status].should eq(0)
       result[:output].should contain("showing 2 of 5")
 
@@ -525,7 +531,7 @@ describe "CLI Integration" do
         db.exec("UPDATE ledger_session_files SET last_seen_at = '2026-01-01 00:00:' || substr(file_path, -5, 2)")
       end
 
-      result = run_binary(["list-files", "--session", session_id])
+      result = run_here(["list-files", "--session", session_id])
       result[:status].should eq(0)
       result[:output].should start_with(
         "Session files for session ##{ledger_session_id} (showing 50 of 55):\n\n" \
@@ -542,14 +548,14 @@ describe "CLI Integration" do
       said = handoff.match!(/The (\d+) touched most recently/)[1]
       result[:output].should contain("(showing #{said} of 55)")
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
       JSON.parse(result[:output])["files"].as_a.size.should eq(55)
 
       GalaxyLedger::Database.delete_session(session_id)
     end
 
     it "shows help with --help flag" do
-      result = run_binary(["list-files", "--help"])
+      result = run_here(["list-files", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("USAGE")
       result[:output].should contain("--session SESSION_ID")
@@ -557,7 +563,7 @@ describe "CLI Integration" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["list-files", "-h"])
+      result = run_here(["list-files", "-h"])
       result[:status].should eq(0)
       result[:output].should contain("USAGE")
     end
@@ -629,7 +635,7 @@ describe "CLI Integration" do
         },
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["update-session-metrics", "--session", session_id],
         stdin: metrics_json,
       )
@@ -653,7 +659,7 @@ describe "CLI Integration" do
         git_branch: "main",
       )
 
-      result = run_binary(
+      result = run_here(
         ["update-session-metrics", "--session", session_id],
         stdin: {"session_id" => session_id, "cwd" => "/work/user/notes", "git_branch" => nil}.to_json,
       )
@@ -681,7 +687,7 @@ describe "CLI Integration" do
     end
 
     it "shows help with --help flag" do
-      result = run_binary(["update-session-metrics", "--help"])
+      result = run_here(["update-session-metrics", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("update-session-metrics")
       result[:output].should contain("--session SESSION_ID")
@@ -691,7 +697,7 @@ describe "CLI Integration" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["update-session-metrics", "-h"])
+      result = run_here(["update-session-metrics", "-h"])
       result[:status].should eq(0)
       result[:output].should contain("update-session-metrics")
     end
@@ -716,7 +722,7 @@ describe "CLI Integration" do
     end
 
     it "shows help with --help" do
-      result = run_binary(["backup", "--help"])
+      result = run_here(["backup", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("galaxy-ledger backup")
       result[:output].should contain("--list")
@@ -740,7 +746,7 @@ describe "CLI Integration" do
     end
 
     it "uses provided session ID in filename" do
-      result = run_binary(["backup", "--session-id", "42"])
+      result = run_here(["backup", "--session-id", "42"])
       result[:status].should eq(0)
 
       today = Time.local.to_s("%Y-%m-%d")
@@ -749,9 +755,9 @@ describe "CLI Integration" do
 
     it "lists backups" do
       # Create a backup first
-      run_binary(["backup", "--session-id", "99"])
+      run_here(["backup", "--session-id", "99"])
 
-      result = run_binary(["backup", "--list"])
+      result = run_here(["backup", "--list"])
       result[:status].should eq(0)
       result[:output].should contain("Backups in")
       result[:output].should contain("ledger_99.db")
@@ -759,13 +765,13 @@ describe "CLI Integration" do
     end
 
     it "shows empty state when no backups exist" do
-      result = run_binary(["backup", "--list"])
+      result = run_here(["backup", "--list"])
       result[:status].should eq(0)
       result[:output].should contain("No backups found")
     end
 
     it "prunes without creating a backup" do
-      result = run_binary(["backup", "--prune-only"])
+      result = run_here(["backup", "--prune-only"])
       result[:status].should eq(0)
       result[:output].should contain("No backups to prune")
     end
@@ -782,7 +788,7 @@ describe "CLI Integration" do
       }
       File.write(SPEC_GALAXY_DIR / "config.json", shared_config.to_json)
 
-      result = run_binary(["backup"])
+      result = run_here(["backup"])
       result[:status].should eq(0)
       result[:output].should contain("disabled")
     end
@@ -797,7 +803,7 @@ describe "CLI Integration" do
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/src/app.cr", :read)
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/README.md", :read)
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       parsed = JSON.parse(result[:output])
@@ -821,7 +827,7 @@ describe "CLI Integration" do
       session_id = "json-files-empty-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       parsed = JSON.parse(result[:output])
@@ -836,7 +842,7 @@ describe "CLI Integration" do
         GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/file#{i}.rb", :read)
       end
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       files = JSON.parse(result[:output])["files"].as_a
@@ -850,7 +856,7 @@ describe "CLI Integration" do
       GalaxyLedger::Database.upsert_session_file(
         ledger_session_id, "/work/user/src/app.cr", :read, by_session: false)
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
 
       files = JSON.parse(result[:output])["files"].as_a
       files.size.should eq(1)
@@ -869,7 +875,7 @@ describe "CLI Integration" do
         search_pattern: "session_marker"
       )
 
-      result = run_binary(["list-files", "--json", "--session", session_id])
+      result = run_here(["list-files", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       f = JSON.parse(result[:output])["files"].as_a[0]
@@ -885,7 +891,7 @@ describe "CLI Integration" do
 
       GalaxyLedger::Database.upsert_session_file(ledger_session_id, "/work/user/test.rb", :read)
 
-      result = run_binary(["list-files", "--json", "--ledger-session-id", ledger_session_id.to_s])
+      result = run_here(["list-files", "--json", "--ledger-session-id", ledger_session_id.to_s])
       result[:status].should eq(0)
 
       files = JSON.parse(result[:output])["files"].as_a

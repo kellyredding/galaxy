@@ -40,9 +40,8 @@ describe GalaxyLedger::Hooks::OnIdle do
         sid = "idle-source-#{Random.rand(100000)}"
         GalaxyLedger::Database.create_session(sid)
         write_aged_turn(sid, "stale-uuid", 5.minutes)
-        flush_wal_for(sid)
 
-        run_binary(["on-idle"], stdin: idle_input(sid))
+        run_here(["on-idle"], stdin: idle_input(sid))
 
         recorded = File.read(log)
         recorded.should contain("turn:abandoned")
@@ -58,9 +57,8 @@ describe GalaxyLedger::Hooks::OnIdle do
       GalaxyLedger::Database.create_session(sid)
       write_aged_turn(sid, "stale-uuid", 5.minutes)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "behind the phantom")
-      flush_wal_for(sid)
 
-      run_binary(["on-idle"], stdin: idle_input(sid))
+      run_here(["on-idle"], stdin: idle_input(sid))
 
       GalaxyLedger::Hooks::TurnState.take_pending(sid).should be_nil
     ensure
@@ -77,9 +75,8 @@ describe GalaxyLedger::Hooks::OnIdle do
       sid = "idle-fresh-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
       write_aged_turn(sid, "fresh-uuid", 5.seconds)
-      flush_wal_for(sid)
 
-      run_binary(["on-idle"], stdin: idle_input(sid))
+      run_here(["on-idle"], stdin: idle_input(sid))
 
       GalaxyLedger::Hooks::TurnState.read(sid).not_nil!
         .uuid.should eq("fresh-uuid")
@@ -104,9 +101,8 @@ describe GalaxyLedger::Hooks::OnIdle do
     sid = "idle-permission-#{Random.rand(100000)}"
     GalaxyLedger::Database.create_session(sid)
     write_aged_turn(sid, "live-uuid", 5.minutes)
-    flush_wal_for(sid)
 
-    run_binary(["on-idle"], stdin: idle_input(sid, "permission_prompt"))
+    run_here(["on-idle"], stdin: idle_input(sid, "permission_prompt"))
 
     GalaxyLedger::Hooks::TurnState.exists?(sid).should be_true
   ensure
@@ -116,9 +112,8 @@ describe GalaxyLedger::Hooks::OnIdle do
   it "exits cleanly with no turn tracked" do
     sid = "idle-none-#{Random.rand(100000)}"
     GalaxyLedger::Database.create_session(sid)
-    flush_wal_for(sid)
 
-    result = run_binary(["on-idle"], stdin: idle_input(sid))
+    result = run_here(["on-idle"], stdin: idle_input(sid))
     result[:status].should eq(0)
     GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
   end

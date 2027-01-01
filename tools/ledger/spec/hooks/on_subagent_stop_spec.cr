@@ -56,7 +56,7 @@ describe "OnSubagentStop skill filtering" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -77,7 +77,7 @@ describe "OnSubagentStop skill filtering" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -100,7 +100,7 @@ describe "OnSubagentStop agent_id filtering" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -125,7 +125,7 @@ describe "OnSubagentStop session resolution" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -150,7 +150,7 @@ describe "OnSubagentStop session resolution" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -167,7 +167,7 @@ describe "OnSubagentStop session resolution" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -192,7 +192,7 @@ describe "OnSubagentStop dispatch" do
       "last_assistant_message" => "The search found 20 results across the codebase.",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     # Should succeed — the no-op binary exits 0
     result[:status].should eq(0)
@@ -214,7 +214,7 @@ describe "OnSubagentStop dispatch" do
       "agent_transcript_path" => "/tmp/agent.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -235,7 +235,7 @@ describe "OnSubagentStop dispatch" do
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -325,13 +325,13 @@ end
 
 describe "OnSubagentStop graceful input handling" do
   it "handles empty stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"], stdin: "")
     result[:status].should eq(0)
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop"],
       stdin: "not valid json {{{",
     )

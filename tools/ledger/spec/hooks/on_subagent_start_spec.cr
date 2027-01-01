@@ -54,7 +54,7 @@ describe "OnSubagentStart skill filtering" do
       "transcript_path" => "/tmp/fake.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -74,7 +74,7 @@ describe "OnSubagentStart skill filtering" do
       "transcript_path" => "/tmp/fake.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -96,7 +96,7 @@ describe "OnSubagentStart agent_id filtering" do
       "transcript_path" => "/tmp/fake.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -120,7 +120,7 @@ describe "OnSubagentStart session resolution" do
       "transcript_path" => "/tmp/fake.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -144,7 +144,7 @@ describe "OnSubagentStart session resolution" do
       "transcript_path" => "/tmp/fake.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -160,7 +160,7 @@ describe "OnSubagentStart session resolution" do
       "transcript_path" => "/tmp/fake.jsonl",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -220,13 +220,13 @@ end
 
 describe "OnSubagentStart graceful input handling" do
   it "handles empty stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"], stdin: "")
     result[:status].should eq(0)
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start"],
       stdin: "not valid json {{{",
     )

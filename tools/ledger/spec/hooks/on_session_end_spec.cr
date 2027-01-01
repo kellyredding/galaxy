@@ -54,7 +54,7 @@ describe "OnSessionEnd session resolution" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -74,7 +74,7 @@ describe "OnSessionEnd session resolution" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -93,7 +93,7 @@ describe "OnSessionEnd session resolution" do
 
     # So that closing the turn, were it tried, would take its file.
     result = with_silent_timeline do
-      run_binary(["on-session-end"], stdin: {
+      run_here(["on-session-end"], stdin: {
         "session_id" => left_behind,
         "cwd"        => "/tmp",
       }.to_json)
@@ -112,7 +112,7 @@ describe "OnSessionEnd session resolution" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -126,7 +126,8 @@ describe "OnSessionEnd after a SessionStart hook that never finished" do
 
     with_recorded_timeline do |log|
       run_binary(["on-session-end"],
-        stdin: {"session_id" => new_sid, "reason" => "prompt_input_exit"}.to_json)
+        stdin: {"session_id" => new_sid, "reason" => "prompt_input_exit"}.to_json,
+        extra_env: {"PATH" => ENV["PATH"]})
 
       current_identifier_of(lid).should eq(new_sid)
       GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
@@ -137,6 +138,7 @@ describe "OnSessionEnd after a SessionStart hook that never finished" do
         raise "no session:ended record came" if Time.monotonic > deadline
         sleep 20.milliseconds
       end
+      File.read(log).should match(/--event-type session:ended .*"git_branch":"[^"]+"/)
     end
   end
 
@@ -164,7 +166,7 @@ describe "OnSessionEnd context reset guard" do
       "reason"     => "clear",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -179,7 +181,7 @@ describe "OnSessionEnd context reset guard" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
     # No assertion on output — just verifying it
@@ -196,7 +198,7 @@ describe "OnSessionEnd context reset guard" do
       "reason"     => "logout",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -204,12 +206,12 @@ end
 
 describe "OnSessionEnd graceful input handling" do
   it "handles empty stdin gracefully" do
-    result = run_binary(["on-session-end"], stdin: "")
+    result = run_here(["on-session-end"], stdin: "")
     result[:status].should eq(0)
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: "not valid json {{{")
     result[:status].should eq(0)
   end
@@ -225,7 +227,7 @@ describe "OnSessionEnd timeline recording" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -255,7 +257,7 @@ describe "OnSessionEnd orphan turn cleanup" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
 
@@ -272,7 +274,7 @@ describe "OnSessionEnd orphan turn cleanup" do
       test_session_id, claude_pid: Process.pid.to_i64)
     GalaxyLedger::Hooks::TurnState.mark_closed_by_stop(test_session_id)
 
-    run_binary(["on-session-end"], stdin: {
+    run_here(["on-session-end"], stdin: {
       "session_id" => test_session_id,
       "cwd"        => "/tmp",
     }.to_json)
@@ -295,7 +297,7 @@ describe "OnSessionEnd orphan turn cleanup" do
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -318,7 +320,7 @@ describe "OnSessionEnd orphan turn cleanup" do
       "reason"     => "clear",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-session-end"], stdin: hook_input)
     result[:status].should eq(0)
 

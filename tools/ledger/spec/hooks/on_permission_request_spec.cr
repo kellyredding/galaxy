@@ -43,7 +43,7 @@ describe "OnPermissionRequest session resolution" do
       "session_id" => test_session_id,
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-permission-request"], stdin: hook_input)
     result[:status].should eq(0)
   end
@@ -64,7 +64,7 @@ describe "OnPermissionRequest session resolution" do
       "session_id" => "perm-env-new-#{Random.rand(10000)}",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-permission-request"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -77,7 +77,7 @@ describe "OnPermissionRequest session resolution" do
       "session_id" => "nonexistent-#{Random.rand(10000)}",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-permission-request"], stdin: hook_input)
     result[:status].should eq(0)
     result[:output].strip.should eq("")
@@ -157,13 +157,13 @@ end
 
 describe "OnPermissionRequest graceful input handling" do
   it "handles empty stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-permission-request"], stdin: "")
     result[:status].should eq(0)
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(
+    result = run_here(
       ["on-permission-request"],
       stdin: "not valid json {{{",
     )
@@ -171,7 +171,7 @@ describe "OnPermissionRequest graceful input handling" do
   end
 
   it "handles JSON with missing session_id" do
-    result = run_binary(
+    result = run_here(
       ["on-permission-request"],
       stdin: %({"other_field": "value"}),
     )

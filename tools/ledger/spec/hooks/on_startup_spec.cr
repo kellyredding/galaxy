@@ -51,7 +51,7 @@ describe "OnStartup systemMessage" do
     test_session_id = "startup-sm-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     msg = output["systemMessage"].as_s
     msg.should contain("Ledger active")
@@ -64,7 +64,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("## Galaxy Ledger")
@@ -74,7 +74,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-desc-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("The Galaxy Ledger saves this session's messages and file activity")
@@ -84,7 +84,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-pid-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Ledger PID**:")
@@ -94,7 +94,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-pidcmd-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("--pid")
@@ -105,7 +105,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-what-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should_not contain("persistent context ledger")
@@ -116,7 +116,7 @@ describe "OnStartup additionalContext" do
 
   it "promises no decisions or learnings" do
     hook_input = {"session_id" => "startup-ctx-notes-#{Random.rand(10000)}"}.to_json
-    output = run_binary(["on-startup"], stdin: hook_input)[:output].downcase
+    output = run_here(["on-startup"], stdin: hook_input)[:output].downcase
 
     output.should_not contain("decision")
     output.should_not contain("learning")
@@ -126,7 +126,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-lookup-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("galaxy-ledger list-files --pid")
@@ -139,7 +139,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-cwd-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("**Working directory**:")
@@ -149,7 +149,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-branch-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     # The spec runs inside a git repo, so git branch should be present
@@ -160,7 +160,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-stored-branch-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
     result[:status].should eq(0)
 
     session = GalaxyLedger::Database.get_session(test_session_id)
@@ -173,7 +173,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-artifact-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should contain("### Artifact Awareness")
@@ -186,7 +186,7 @@ describe "OnStartup additionalContext" do
   it "leaves out artifact awareness when GALAXY_DRIVEN=1, keeping the rest" do
     hook_input = {"session_id" => "startup-ctx-driven-#{Random.rand(10000)}"}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => "1"})
+    result = run_here(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => "1"})
     result[:status].should eq(0)
 
     ctx = JSON.parse(result[:output])["hookSpecificOutput"]["additionalContext"].as_s
@@ -201,7 +201,7 @@ describe "OnStartup additionalContext" do
     ["0", ""].each do |value|
       hook_input = {"session_id" => "startup-ctx-undriven-#{Random.rand(10000)}"}.to_json
 
-      result = run_binary(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => value})
+      result = run_here(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_DRIVEN" => value})
 
       ctx = JSON.parse(result[:output])["hookSpecificOutput"]["additionalContext"].as_s
       ctx.should contain("### Artifact Awareness")
@@ -212,7 +212,7 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-ctx-no-stats-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     output = JSON.parse(result[:output])
     ctx = output["hookSpecificOutput"]["additionalContext"].as_s
     ctx.should_not contain("Sessions tracked")
@@ -269,7 +269,7 @@ describe "OnStartup with env var matching existing session (relaunch under the s
 
     hook_input = {"session_id" => env_id}.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-startup"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -310,7 +310,7 @@ describe "OnStartup with env var matching existing session (relaunch under the s
 
     hook_input = {"session_id" => env_id}.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-startup"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -358,7 +358,7 @@ describe "OnStartup with env var not matching any session (fresh start)" do
     new_session_id = "startup-fresh-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_session_id}.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-startup"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -379,7 +379,7 @@ describe "OnStartup without env var (no persona)" do
     new_session_id = "startup-noenv-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     result[:status].should eq(0)
 
     ledger_id = GalaxyLedger::Database.resolve_session_identifier(new_session_id)
@@ -397,7 +397,7 @@ describe "OnStartup timeline recording" do
     test_session_id = "startup-timeline-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -410,7 +410,7 @@ describe "OnStartup timeline recording" do
     test_session_id = "startup-timeline-create-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     result[:status].should eq(0)
 
     session = GalaxyLedger::Database.get_session(test_session_id)
