@@ -1,20 +1,28 @@
 require "./spec_helper"
 
-# Helper to create a temporary git repo for testing
+private REPO_TEMPLATE = (SPEC_GALAXY_DIR / "repo-template").to_s
+
+# One commit of README.md, made once a spec process. No `-b`: the branch is
+# whatever the machine's git names it.
+private def repo_template : String
+  return REPO_TEMPLATE if Dir.exists?(REPO_TEMPLATE)
+
+  Dir.mkdir_p(REPO_TEMPLATE)
+  Process.run("git", ["init"], chdir: REPO_TEMPLATE, output: Process::Redirect::Close, error: Process::Redirect::Close)
+  # maintenance.auto: without it every `git commit` starts a second git.
+  File.open(Path[REPO_TEMPLATE] / ".git" / "config", "a") do |config|
+    config << "[user]\n\temail = test@test.com\n\tname = Test\n"
+    config << "[maintenance]\n\tauto = false\n"
+  end
+  File.write(Path[REPO_TEMPLATE] / "README.md", "# Test")
+  Process.run("git", ["add", "README.md"], chdir: REPO_TEMPLATE, output: Process::Redirect::Close, error: Process::Redirect::Close)
+  Process.run("git", ["commit", "-m", "Initial commit"], chdir: REPO_TEMPLATE, output: Process::Redirect::Close, error: Process::Redirect::Close)
+  REPO_TEMPLATE
+end
+
 private def create_temp_git_repo : String
   temp_dir = File.tempname("git-test", nil)
-  Dir.mkdir(temp_dir)
-
-  # Initialize git repo
-  Process.run("git", ["init"], chdir: temp_dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-  Process.run("git", ["config", "user.email", "test@test.com"], chdir: temp_dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-  Process.run("git", ["config", "user.name", "Test"], chdir: temp_dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-
-  # Create initial commit so we have a branch
-  File.write(Path[temp_dir] / "README.md", "# Test")
-  Process.run("git", ["add", "README.md"], chdir: temp_dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-  Process.run("git", ["commit", "-m", "Initial commit"], chdir: temp_dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-
+  FileUtils.cp_r(repo_template, temp_dir)
   temp_dir
 end
 

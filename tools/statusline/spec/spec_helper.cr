@@ -45,6 +45,13 @@ def read_fixture(relative_path : String) : String
   File.read(fixture_path(relative_path))
 end
 
+# What `config set` does, for a spec that only needs the file written.
+def set_config(key : String, value : String)
+  config = GalaxyStatusline::Config.load
+  config.set(key, value)
+  config.save
+end
+
 # Helper for running the binary in integration tests
 # __DIR__ is the spec/ directory, so we go up one level to find build/
 BINARY_PATH = Path[__DIR__].parent / "build" / "galaxy-statusline"

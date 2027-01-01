@@ -91,7 +91,7 @@ describe "CLI Integration" do
         result = run_binary(["config", "get", "branch_style"])
         result[:output].strip.should eq("arrows")
       ensure
-        run_binary(["config", "reset"])
+        GalaxyStatusline::Config.default.save
       end
 
       it "handles nested keys" do
@@ -101,7 +101,7 @@ describe "CLI Integration" do
         result = run_binary(["config", "get", "colors.branch"])
         result[:output].strip.should eq("cyan")
       ensure
-        run_binary(["config", "reset"])
+        GalaxyStatusline::Config.default.save
       end
 
       it "outputs error for invalid value" do
@@ -129,7 +129,7 @@ describe "CLI Integration" do
     describe "config reset" do
       it "resets config to defaults" do
         # First change something
-        run_binary(["config", "set", "branch_style", "arrows"])
+        set_config("branch_style", "arrows")
 
         # Reset
         result = run_binary(["config", "reset"])
@@ -202,19 +202,19 @@ describe "CLI Integration" do
     end
 
     it "drops the cost segment when layout.show_cost is false" do
-      run_binary(["config", "set", "layout.show_cost", "false"])
+      set_config("layout.show_cost", "false")
       result = run_binary(["preview"])
       result[:output].should_not contain("$0.42")
     ensure
-      run_binary(["config", "reset"])
+      GalaxyStatusline::Config.default.save
     end
 
     it "drops the model segment when layout.show_model is false" do
-      run_binary(["config", "set", "layout.show_model", "false"])
+      set_config("layout.show_model", "false")
       result = run_binary(["preview"])
       result[:output].should_not contain("Sonnet")
     ensure
-      run_binary(["config", "reset"])
+      GalaxyStatusline::Config.default.save
     end
   end
 end

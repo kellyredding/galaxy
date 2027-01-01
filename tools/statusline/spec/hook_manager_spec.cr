@@ -226,7 +226,7 @@ describe "CLI hook commands" do
 
   describe "hook uninstall" do
     it "removes the hook" do
-      run_binary(["hook", "install"])
+      GalaxyStatusline::HookManager.install
       result = run_binary(["hook", "uninstall"])
       result[:status].should eq(0)
       result[:output].should contain("removed")
@@ -258,7 +258,7 @@ describe "CLI hook commands" do
     end
 
     it "reports installed after install" do
-      run_binary(["hook", "install"])
+      GalaxyStatusline::HookManager.install
 
       result = run_binary(["hook", "status"])
       result[:status].should eq(0)
@@ -266,7 +266,7 @@ describe "CLI hook commands" do
     end
 
     it "emits JSON with --json" do
-      run_binary(["hook", "install"])
+      GalaxyStatusline::HookManager.install
 
       result = run_binary(["hook", "status", "--json"])
       result[:status].should eq(0)

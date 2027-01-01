@@ -149,21 +149,21 @@ describe GalaxyStatusline::Renderer do
 
     describe "arrows style" do
       it "renders successfully" do
-        run_binary(["config", "set", "branch_style", "arrows"])
+        set_config("branch_style", "arrows")
         json = read_fixture("claude_input/valid_complete.json")
         result = run_binary(["render"], stdin: json)
         result[:status].should eq(0)
-        run_binary(["config", "reset"])
+        GalaxyStatusline::Config.default.save
       end
     end
 
     describe "minimal style" do
       it "renders successfully" do
-        run_binary(["config", "set", "branch_style", "minimal"])
+        set_config("branch_style", "minimal")
         json = read_fixture("claude_input/valid_complete.json")
         result = run_binary(["render"], stdin: json)
         result[:status].should eq(0)
-        run_binary(["config", "reset"])
+        GalaxyStatusline::Config.default.save
       end
     end
   end
@@ -256,9 +256,9 @@ describe GalaxyStatusline::Renderer do
     # 40-char session-line budget. Shrink bar bounds so model+bar+cost+
     # time all fit and we can verify ordering and presence.
     narrow_session = -> {
-      run_binary(["config", "reset"])
-      run_binary(["config", "set", "layout.context_bar_max_width", "8"])
-      run_binary(["config", "set", "layout.context_bar_min_width", "4"])
+      GalaxyStatusline::Config.default.save
+      set_config("layout.context_bar_max_width", "8")
+      set_config("layout.context_bar_min_width", "4")
     }
 
     it "renders current time in 12-hour format with AM/PM" do
@@ -270,7 +270,7 @@ describe GalaxyStatusline::Renderer do
       # 12-hour, no leading zero, single space before AM/PM
       # e.g. "6:41 AM" or "12:41 PM"
       output.should match(/\b\d{1,2}:\d{2} (AM|PM)\b/)
-      run_binary(["config", "reset"])
+      GalaxyStatusline::Config.default.save
     end
 
     it "places time after cost on the session line" do
@@ -290,26 +290,26 @@ describe GalaxyStatusline::Renderer do
         time_idx.should_not be_nil
         time_idx.not_nil!.should be > cost_idx
       end
-      run_binary(["config", "reset"])
+      GalaxyStatusline::Config.default.save
     end
 
     it "hides time when layout.show_time is false" do
       narrow_session.call
-      run_binary(["config", "set", "layout.show_time", "false"])
+      set_config("layout.show_time", "false")
       json = read_fixture("claude_input/valid_complete.json")
       result = run_binary(["render"], stdin: json)
       output = strip_ansi(result[:output])
 
       output.should_not match(/\b\d{1,2}:\d{2} (AM|PM)\b/)
-      run_binary(["config", "reset"])
+      GalaxyStatusline::Config.default.save
     end
 
     it "drops time before cost when width is constrained" do
       # Force a width-constrained scenario where exactly one of
       # {time, cost} can fit. Time should drop first; cost survives.
-      run_binary(["config", "set", "layout.show_model", "false"])
-      run_binary(["config", "set", "layout.context_bar_max_width", "20"])
-      run_binary(["config", "set", "layout.context_bar_min_width", "20"])
+      set_config("layout.show_model", "false")
+      set_config("layout.context_bar_max_width", "20")
+      set_config("layout.context_bar_min_width", "20")
       json = %({"cwd": "/x", "context_window": {"used_percentage": 50}, "cost": {"total_cost_usd": 1.23}})
       result = run_binary(["render"], stdin: json)
       output = strip_ansi(result[:output])
@@ -318,7 +318,7 @@ describe GalaxyStatusline::Renderer do
       # adding " | X:XX AM"(10) = 42 > 40, so time must drop, cost stays
       output.should contain("$1.23")
       output.should_not match(/\b\d{1,2}:\d{2} (AM|PM)\b/)
-      run_binary(["config", "reset"])
+      GalaxyStatusline::Config.default.save
     end
   end
 
