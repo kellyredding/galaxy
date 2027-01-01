@@ -211,6 +211,7 @@ final class StallWatchdog: @unchecked Sendable {
     private let appState: (() -> String)?
     private let busyState: (() -> String)?
     private let clock: () -> TimeInterval
+    private let sleep: (TimeInterval) -> Void
 
     private let lock = NSLock()
     private var socketProbe: Probe? // lock
@@ -232,7 +233,8 @@ final class StallWatchdog: @unchecked Sendable {
     /// `appState` runs on the main thread each time main answers its ping, so
     /// a line is written when its stall is seen, not when main next frees up.
     /// `busyState` runs on the watchdog thread, once per priority line.
-    /// Requests are timed on `StallClock`; another `clock` is for tests.
+    /// Requests are timed on `StallClock`; another `clock` is for tests, as is
+    /// another `sleep` between ticks.
     init(
         folder: URL,
         log: @escaping (String) -> Void,
@@ -244,7 +246,8 @@ final class StallWatchdog: @unchecked Sendable {
         appState: (() -> String)? = nil,
         busyState: (() -> String)? = nil,
         priorityEvery: TimeInterval = StallPriorityCadence.every,
-        clock: @escaping () -> TimeInterval = StallClock.now
+        clock: @escaping () -> TimeInterval = StallClock.now,
+        sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.folder = folder
         self.log = log
@@ -257,6 +260,7 @@ final class StallWatchdog: @unchecked Sendable {
         self.busyState = busyState
         self.priorityCadence = StallPriorityCadence(every: priorityEvery)
         self.clock = clock
+        self.sleep = sleep
     }
 
     /// The socket listener starts after the watchdog; until this is set its
@@ -339,7 +343,7 @@ final class StallWatchdog: @unchecked Sendable {
             tick(now: now, lateness: max(0, now - due))
             due = now + StallPolicy.tick
             let wait = due - clock()
-            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+            if wait > 0 { sleep(wait) }
         }
     }
 
