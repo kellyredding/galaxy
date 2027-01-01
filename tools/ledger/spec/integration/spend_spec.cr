@@ -417,12 +417,13 @@ describe "CLI Integration - spend" do
 
     it "shows weekly sparkline and weekly bars for ytd" do
       lid = GalaxyLedger::Database.create_session("sess-tier-ytd")
-      today = GalaxyLedger::LedgerTime.now
-      jan_first = Time.utc(today.year, 1, 1)
+      # Pin to mid-month so jan_first and today are never the same
+      fake_today = Time.utc(Time.utc.year, Time.utc.month, 15)
+      jan_first = Time.utc(fake_today.year, 1, 1)
       seed_daily_usage(lid, jan_first.to_s("%Y-%m-%d"), 3.00, 50000_i64)
-      seed_daily_usage(lid, today.to_s("%Y-%m-%d"), 5.00, 100000_i64)
+      seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 5.00, 100000_i64)
 
-      result = run_binary(["spend", "ytd"])
+      result = run_binary(["spend", "ytd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("Weekly:")
       result[:output].should contain("/wk")
