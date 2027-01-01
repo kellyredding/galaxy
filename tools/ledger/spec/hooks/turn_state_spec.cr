@@ -518,7 +518,7 @@ describe GalaxyLedger::Hooks::TurnState do
         state.write_pending(drop_sid, "taken mid-turn")
 
         pipe = File.tempname("drop-transcript", ".pipe")
-        Process.run("mkfifo", [pipe]).success?.should be_true
+        LibC.mkfifo(pipe, 0o600).should eq(0)
         script = %(exec 3>"$0"; cat "$1" > "$2"; cat "$3" >&3)
         stash = state.pending_path(drop_sid).to_s
         writer = Process.new("/bin/dash", ["-c", script, pipe, later, stash, t])
