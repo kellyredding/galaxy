@@ -2,8 +2,6 @@ require "../spec_helper"
 
 describe "OnClear GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-
     test_session_id = "skip-hooks-test-#{Random.rand(10000)}"
 
     # Ensure session record exists
@@ -14,13 +12,11 @@ describe "OnClear GALAXY_SKIP_HOOKS" do
       "source"     => "clear",
     }.to_json
 
-    result = run_binary(["on-clear"], stdin: hook_input)
+    result = run_here(["on-clear"], stdin: hook_input, extra_env: {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
 
     # Should return empty output (no terminal display, no hookSpecificOutput)
     result[:output].strip.should eq("")
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
   end
 end
 
@@ -402,17 +398,14 @@ describe "OnClear additionalContext" do
     GalaxyLedger::Database.upsert_session_file(
       ledger_session_id, "/tmp/test.cr", :edit,
     )
-    stub = SPEC_GALAXY_DIR / "bin" / "galaxy-artifacts"
     log = SPEC_GALAXY_DIR / "artifacts_invocations.log"
     File.delete(log) if File.exists?(log)
-    File.write(stub, <<-SH)
-      #!/bin/dash
+    stub = <<-SH
       echo "$@" >> "#{log}"
       echo '{"count":1,"artifacts":[{"number":1,"artifact_type":"csv","title":"Data"}]}'
       SH
-    File.chmod(stub, 0o755)
 
-    begin
+    with_stand_in(SPEC_ARTIFACTS_NOOP, stub) do
       hook_input = {
         "session_id" => test_session_id,
         "source"     => "clear",
@@ -431,7 +424,6 @@ describe "OnClear additionalContext" do
       ctx.should contain("### Session Artifacts (1 saved)")
       ctx.should contain("### Artifact Capture")
     ensure
-      File.delete?(stub)
       File.delete(log) if File.exists?(log)
     end
   end
