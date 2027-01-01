@@ -20,8 +20,9 @@ MainActor.assumeIsolated {
     _ = NSApplication.shared.setActivationPolicy(.prohibited)
 }
 
-/// Lets SwiftUI update, run its tasks and commit its layers.
-func fx_spin(_ seconds: Double = 0.1) {
+/// Lets SwiftUI update, run its tasks and commit its layers. Brief, so
+/// whatever needs a state waits for it with `fx_wait`.
+func fx_spin(_ seconds: Double = 0.01) {
     CATransaction.flush()
     RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds))
 }
@@ -58,6 +59,8 @@ func fx_row(
         .onTapGesture {}
         .environment(\.colorScheme, forceDark ? .dark : .light)
     let (window, host) = fx_window(row, size: NSSize(width: 40, height: 40))
+    // Coloured and sized is SwiftUI done with it.
+    fx_wait { fx_dot(in: host).map { $0.fillLayer.fillColor != nil && $0.frame.size != .zero } ?? false }
     return (window, host, fx_dot(in: host)!)
 }
 
@@ -88,10 +91,22 @@ func fx_still(_ dot: PulsingDotView) -> Bool {
     return (dot.dotLayer.animationKeys() ?? []).isEmpty && dot.dotLayer.opacity == 1.0
 }
 
-/// Spins until it holds, so a loaded machine doesn't fail a check.
-func fx_wait(_ condition: () -> Bool) {
+/// Spins until it holds, so a loaded machine doesn't fail a check. False when
+/// it never did.
+@discardableResult
+func fx_wait(_ condition: () -> Bool) -> Bool {
     let deadline = Date(timeIntervalSinceNow: 30)
-    repeat { fx_spin(0.05) } while !condition() && Date() < deadline
+    repeat {
+        fx_spin()
+        if condition() { return true }
+    } while Date() < deadline
+    return false
+}
+
+/// Whether the pulse has been committed, which gives it its beginTime and the
+/// layer something on screen.
+func fx_running(_ dot: PulsingDotView) -> Bool {
+    (fx_pulse(dot)?.beginTime ?? 0) > 0 && dot.dotLayer.presentation() != nil
 }
 
 // MARK: The status dot
@@ -121,10 +136,14 @@ check("another change to the session doesn't restart the pulse") {
     session.isInTurn = true
     let row = fx_row(session)
     let before = fx_pulse(row.dot)
+    let alive = row.dot.fillLayer.fillColor
     session.hasExited = true
-    fx_spin()
+    guard fx_wait({ row.dot.fillLayer.fillColor != alive }) else { return false }
+    // A publish that changes nothing, then one more that is seen to arrive.
     session.objectWillChange.send()
     fx_spin()
+    session.hasExited = false
+    guard fx_wait({ row.dot.fillLayer.fillColor == alive }) else { return false }
     return before != nil && fx_pulse(row.dot) === before
 }
 
@@ -132,12 +151,16 @@ check("a turn ending settles from what is on screen to 1.0 over 0.3s") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
-    guard let began = fx_pulse(row.dot)?.beginTime, began > 0 else { return false }
+    guard fx_wait({ fx_running(row.dot) }), let began = fx_pulse(row.dot)?.beginTime
+    else { return false }
     // Held halfway down, so what is on screen is neither end.
     row.dot.dotLayer.speed = 0
     row.dot.dotLayer.timeOffset = began + 0.3
-    fx_spin()
-    guard let shown = row.dot.dotLayer.presentation()?.opacity else { return false }
+    var shown: Float = 1
+    fx_wait {
+        shown = row.dot.dotLayer.presentation()?.opacity ?? 1
+        return shown < 0.75
+    }
     session.isInTurn = false
     fx_wait { fx_settle(row.dot) != nil }
     guard let settle = fx_settle(row.dot),
@@ -165,6 +188,7 @@ final class Held {
         session.isInTurn = true
         let row = fx_row(session)
         (window, dot) = (row.window, row.dot)
+        fx_wait { fx_running(row.dot) }
         time = (fx_pulse(dot)?.beginTime ?? 0) + 0.3
         dot.dotLayer.speed = 0
         read()
@@ -243,11 +267,9 @@ check("after the settle no animation is left") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
-    fx_spin(0.2)
+    guard fx_wait({ fx_running(row.dot) }) else { return false }
     session.isInTurn = false
-    fx_wait { fx_settle(row.dot) != nil }
-    fx_spin(0.6)
-    return fx_still(row.dot)
+    return fx_wait { !row.dot.isPulsing && fx_still(row.dot) }
 }
 
 check("a dot that leaves its window and returns in a turn pulses again") {
@@ -271,9 +293,7 @@ check("a turn that ended while it was away leaves it still on return") {
     fx_spin()
     row.window.contentView = row.host
     // SwiftUI applies the change now, which may settle first.
-    fx_wait { !row.dot.isPulsing }
-    fx_spin(0.6)
-    return !row.dot.isPulsing && fx_still(row.dot)
+    return fx_wait { !row.dot.isPulsing && fx_still(row.dot) }
 }
 
 check("the dot takes no click: the row under it does") {
@@ -381,18 +401,27 @@ func fx_clock() -> (screen: Screen, sleeps: Sleeps, seen: Seen, window: NSWindow
     let (window, _) = fx_window(
         Clocked(screen: screen, sleeps: sleeps, seen: seen),
         size: NSSize(width: 300, height: 40))
+    fx_wait { !seen.dates.isEmpty }
     return (screen, sleeps, seen, window)
+}
+
+/// Whether a second clock, put on screen now, got as far as its wait. By then
+/// any task an earlier clock had coming has run.
+@MainActor
+func fx_laterClockAsks() -> Bool {
+    let clock = fx_clock()
+    clock.screen.isOn = true
+    return fx_wait { clock.sleeps.pending == 1 }
 }
 
 check("off screen, nothing is scheduled and the time stands") {
     let clock = fx_clock()
-    fx_spin(0.3)
+    guard fx_laterClockAsks() else { return false }
     return clock.sleeps.count == 0 && Set(clock.seen.dates).count == 1
 }
 
 check("coming on screen refreshes at once and waits for the next minute") {
     let clock = fx_clock()
-    fx_spin(0.2)
     let shown = Date()
     clock.screen.isOn = true
     fx_wait { clock.sleeps.pending == 1 && (clock.seen.dates.last ?? shown) > shown }
@@ -409,7 +438,7 @@ check("each minute refreshes it and schedules the next") {
     let woken = Date()
     clock.sleeps.wake()
     fx_wait {
-        clock.sleeps.count == 2 && (clock.seen.dates.last ?? woken) > woken
+        clock.sleeps.count == 2 && clock.sleeps.pending == 1 && (clock.seen.dates.last ?? woken) > woken
     }
     return (clock.seen.dates.last ?? .distantPast) >= woken
         && clock.sleeps.count == 2 && clock.sleeps.pending == 1
@@ -421,7 +450,7 @@ check("going off screen cancels the wait") {
     fx_wait { clock.sleeps.pending == 1 }
     clock.screen.isOn = false
     fx_wait { clock.sleeps.pending == 0 }
-    fx_spin()
+    guard fx_laterClockAsks() else { return false }
     return clock.sleeps.count == 1 && clock.sleeps.pending == 0
 }
 
