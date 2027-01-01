@@ -5,7 +5,7 @@ describe "CLI save (stdin mode)", tags: "integration" do
   it "saves an artifact from stdin with explicit filename" do
     content = %({"hello": "world"})
 
-    result = run_binary(
+    result = run_here(
       [
         "save",
         "--ledger-session-id", "1",
@@ -48,7 +48,7 @@ describe "CLI save (stdin mode)", tags: "integration" do
   # because nothing had ever asserted that a .gdiff contains
   # a diff. This spec's subject is title derivation.
   it "derives title from filename when not provided" do
-    result = run_binary(
+    result = run_here(
       [
         "save",
         "--ledger-session-id", "1",
@@ -61,7 +61,14 @@ describe "CLI save (stdin mode)", tags: "integration" do
     result[:output].should contain("quarterly report")
   end
 
-  it "refuses a piped .gdiff that is not valid JSON" do
+  # The cleanup branch: the stream has already written the
+  # file by the time it can be inspected, so a refusal must
+  # not leave an orphan behind.
+  it "refuses a piped .gdiff that is not valid JSON, removing the streamed file" do
+    before = Dir.glob(
+      File.join(SPEC_GALAXY_DIR.to_s, "**", "*.gdiff"),
+    ).size
+
     result = run_binary(
       [
         "save",
@@ -73,26 +80,6 @@ describe "CLI save (stdin mode)", tags: "integration" do
 
     result[:status].should_not eq(0)
     result[:error].should contain("not valid JSON")
-  end
-
-  # The cleanup branch: the stream has already written the
-  # file by the time it can be inspected, so a refusal must
-  # not leave an orphan behind.
-  it "removes the streamed file when it refuses a .gdiff" do
-    before = Dir.glob(
-      File.join(SPEC_GALAXY_DIR.to_s, "**", "*.gdiff"),
-    ).size
-
-    result = run_binary(
-      [
-        "save",
-        "--ledger-session-id", "1",
-        "--filename", "orphan.gdiff",
-      ],
-      stdin: "not json at all",
-    )
-
-    result[:status].should_not eq(0)
     Dir.glob(
       File.join(SPEC_GALAXY_DIR.to_s, "**", "*.gdiff"),
     ).size.should eq(before)
@@ -128,7 +115,7 @@ describe "CLI save (stdin mode)", tags: "integration" do
 
   it "assigns sequential numbers across multiple stdin saves" do
     3.times do |i|
-      result = run_binary(
+      result = run_here(
         [
           "save",
           "--ledger-session-id", "1",
@@ -153,7 +140,7 @@ describe "CLI save (stdin mode)", tags: "integration" do
     # should always insert new artifacts (no Enrichment, no
     # VersionUpdate).
     2.times do
-      result = run_binary(
+      result = run_here(
         [
           "save",
           "--ledger-session-id", "1",

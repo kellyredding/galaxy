@@ -41,7 +41,7 @@ describe "CLI annotation commands", tags: "integration" do
           "--source galaxy-artifacts --detail-data-stdin #{detail}",
         )
 
-        second = run_binary(
+        second = run_here(
           ["annotation", "create", "--artifact-id", artifact_id.to_s],
           stdin: input2,
         )
@@ -131,7 +131,7 @@ describe "CLI annotation commands", tags: "integration" do
       artifact_id = save_artifact_for_ann_integration
       seed_annotation(artifact_id, "JSON test")
 
-      result = run_binary(
+      result = run_here(
         ["annotation", "list", "--artifact-id", artifact_id.to_s, "--json"],
       )
 
@@ -146,7 +146,7 @@ describe "CLI annotation commands", tags: "integration" do
     it "shows empty message when no annotations" do
       artifact_id = save_artifact_for_ann_integration
 
-      result = run_binary(
+      result = run_here(
         ["annotation", "list", "--artifact-id", artifact_id.to_s],
       )
 
@@ -268,7 +268,7 @@ describe "CLI annotation commands", tags: "integration" do
 
   describe "annotation help" do
     it "shows annotation help" do
-      result = run_binary(["annotation", "--help"])
+      result = run_here(["annotation", "--help"])
 
       result[:status].should eq(0)
       result[:output].should contain("annotation")
@@ -280,7 +280,7 @@ describe "CLI annotation commands", tags: "integration" do
     end
 
     it "shows annotation create help" do
-      result = run_binary(["annotation", "create", "--help"])
+      result = run_here(["annotation", "create", "--help"])
 
       result[:status].should eq(0)
       result[:output].should contain("anchor_data")

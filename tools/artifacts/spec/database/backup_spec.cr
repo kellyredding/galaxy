@@ -55,6 +55,8 @@ describe GalaxyArtifacts::Database do
 
         r1 = GalaxyArtifacts::Database.backup(backup_dir, 1_i64)
         r1.should_not be_nil
+        # Set back, as waiting would, so a second write is seen to be newer.
+        File.touch(r1.not_nil!, Time.utc - 1.minute)
         first_mtime = File.info(r1.not_nil!).modification_time
 
         # Add more data so the backup content changes
@@ -63,9 +65,6 @@ describe GalaxyArtifacts::Database do
           original_filename: "b.txt", stored_path: "", source_path: "/tmp/b.txt",
           file_size: 20_i64, content_hash: "h2",
         )
-
-        # Small delay to ensure mtime differs
-        sleep 50.milliseconds
 
         r2 = GalaxyArtifacts::Database.backup(backup_dir, 1_i64)
         r2.should_not be_nil

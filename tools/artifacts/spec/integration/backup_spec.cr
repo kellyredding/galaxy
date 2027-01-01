@@ -3,7 +3,7 @@ require "../spec_helper"
 describe "CLI backup command", tags: "integration" do
   describe "--list" do
     it "shows no backups message when backup dir does not exist" do
-      result = run_binary(["backup", "--list"])
+      result = run_here(["backup", "--list"])
 
       result[:status].should eq(0)
       result[:output].should contain("No backups found")
@@ -38,7 +38,7 @@ describe "CLI backup command", tags: "integration" do
     end
 
     it "shows disabled message when backups are disabled" do
-      result = run_binary(["backup", "--session-id", "1"])
+      result = run_here(["backup", "--session-id", "1"])
 
       result[:status].should eq(0)
       result[:output].should contain("Backups are disabled")
@@ -68,7 +68,7 @@ describe "CLI backup command", tags: "integration" do
         }.to_json
         File.write(SPEC_GALAXY_DIR / "config.json", shared_config)
 
-        result = run_binary(["backup", "--prune-only"])
+        result = run_here(["backup", "--prune-only"])
 
         result[:status].should eq(0)
         result[:output].should contain("Pruned 1 old backup directory")
@@ -92,7 +92,7 @@ describe "CLI backup command", tags: "integration" do
         }.to_json
         File.write(SPEC_GALAXY_DIR / "config.json", shared_config)
 
-        result = run_binary(["backup", "--prune-only"])
+        result = run_here(["backup", "--prune-only"])
 
         result[:status].should eq(0)
         result[:output].should contain("No backups to prune")
@@ -104,7 +104,7 @@ describe "CLI backup command", tags: "integration" do
 
   describe "help" do
     it "shows backup help referencing galaxy config" do
-      result = run_binary(["backup", "--help"])
+      result = run_here(["backup", "--help"])
 
       result[:status].should eq(0)
       result[:output].should contain("backup")

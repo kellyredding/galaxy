@@ -73,7 +73,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "derives title from filename when not provided" do
       source = create_test_file("quarterly-report.csv", "data")
 
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -134,7 +134,7 @@ describe "CLI artifact commands", tags: "integration" do
 
       seed_artifact(source, "enrich test", "csv", "text/csv")
 
-      result = run_binary([
+      result = run_here([
         "save", "--ledger-session-id", "1",
         "--source-path", source,
         "--artifact-type", "csv", "--mime-type", "text/csv",
@@ -183,7 +183,7 @@ describe "CLI artifact commands", tags: "integration" do
       it "still saves when GALAXY_DRIVEN is #{value.inspect}" do
         source = create_test_file("not-driven.csv", "name,value\nfoo,42")
 
-        result = run_binary(
+        result = run_here(
           ["save", "--ledger-session-id", "1", "--source-path", source],
           extra_env: {"GALAXY_DRIVEN" => value},
         )
@@ -207,7 +207,7 @@ describe "CLI artifact commands", tags: "integration" do
       source = create_test_file(
         "notes.md", "# Hello\n",
       )
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -222,7 +222,7 @@ describe "CLI artifact commands", tags: "integration" do
       source = create_test_file(
         "changes.gdiff", "{\"files\":[]}",
       )
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -272,7 +272,7 @@ describe "CLI artifact commands", tags: "integration" do
       big = %({"version":1,"metadata":{},"files":[]}) +
             " " * 5_000_001
       source = create_test_file("big.gdiff", big)
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -285,7 +285,7 @@ describe "CLI artifact commands", tags: "integration" do
       source = create_test_file(
         "small.gdiff", %({"version":1,"files":[]}),
       )
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -298,7 +298,7 @@ describe "CLI artifact commands", tags: "integration" do
       source = create_test_file(
         "impl.rb", "class Foo; end\n",
       )
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -308,7 +308,7 @@ describe "CLI artifact commands", tags: "integration" do
     end
 
     it "infers json for .json in stdin mode" do
-      result = run_binary(
+      result = run_here(
         [
           "save",
           "--ledger-session-id", "1",
@@ -321,7 +321,7 @@ describe "CLI artifact commands", tags: "integration" do
     end
 
     it "infers json for non-transcript .jsonl in stdin mode" do
-      result = run_binary(
+      result = run_here(
         [
           "save",
           "--ledger-session-id", "1",
@@ -340,7 +340,7 @@ describe "CLI artifact commands", tags: "integration" do
                    %({"agentId":"a1",) +
                    %("message":{"role":"assistant",) +
                    %("content":"hello"}}\n)
-      result = run_binary(
+      result = run_here(
         [
           "save",
           "--ledger-session-id", "1",
@@ -356,7 +356,7 @@ describe "CLI artifact commands", tags: "integration" do
       source = create_test_file(
         "ci.yaml", "name: build\n",
       )
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -366,7 +366,7 @@ describe "CLI artifact commands", tags: "integration" do
     end
 
     it "infers text for .txt in stdin mode" do
-      result = run_binary(
+      result = run_here(
         [
           "save",
           "--ledger-session-id", "1",
@@ -384,7 +384,7 @@ describe "CLI artifact commands", tags: "integration" do
       source = create_test_file(
         "overridden.md", "# hi\n",
       )
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,
@@ -415,8 +415,6 @@ describe "CLI artifact commands", tags: "integration" do
       end
 
       begin
-        sleep 10.milliseconds
-
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -458,7 +456,7 @@ describe "CLI artifact commands", tags: "integration" do
       )
 
       first_line_sent do
-        result = run_binary(
+        result = run_here(
           [
             "save", "--ledger-session-id", "1",
             "--source-path", source,
@@ -467,9 +465,6 @@ describe "CLI artifact commands", tags: "integration" do
             "--mime-type", "text/csv",
             "--skip-event",
           ],
-          extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_stand_in,
-          },
         )
         result[:status].should eq(0)
       end.should eq("nothing sent")
@@ -492,18 +487,13 @@ describe "CLI artifact commands", tags: "integration" do
       end
 
       begin
-        sleep 10.milliseconds
-
-        result = run_binary(
+        result = run_here(
           [
             "save", "--ledger-session-id", "1",
             "--filename", "stdin-event.txt",
             "--title", "Stdin event test",
           ],
           stdin: "piped content",
-          extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_stand_in,
-          },
         )
         result[:status].should eq(0)
 
@@ -530,7 +520,7 @@ describe "CLI artifact commands", tags: "integration" do
 
     it "skips artifact.show with --skip-event (stdin)" do
       first_line_sent do
-        result = run_binary(
+        result = run_here(
           [
             "save", "--ledger-session-id", "1",
             "--filename", "stdin-silent.txt",
@@ -538,9 +528,6 @@ describe "CLI artifact commands", tags: "integration" do
             "--skip-event",
           ],
           stdin: "piped content",
-          extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_stand_in,
-          },
         )
         result[:status].should eq(0)
       end.should eq("nothing sent")
@@ -570,7 +557,7 @@ describe "CLI artifact commands", tags: "integration" do
 
       seed_artifact(source, "JSON test", "csv", "text/csv")
 
-      result = run_binary(["list", "--ledger-session-id", "1", "--json"])
+      result = run_here(["list", "--ledger-session-id", "1", "--json"])
 
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
@@ -581,14 +568,14 @@ describe "CLI artifact commands", tags: "integration" do
     end
 
     it "shows empty message when no artifacts" do
-      result = run_binary(["list", "--ledger-session-id", "1"])
+      result = run_here(["list", "--ledger-session-id", "1"])
 
       result[:status].should eq(0)
       result[:output].should contain("No artifacts")
     end
 
     it "returns empty JSON array when no artifacts with --json" do
-      result = run_binary(["list", "--ledger-session-id", "1", "--json"])
+      result = run_here(["list", "--ledger-session-id", "1", "--json"])
 
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
@@ -664,7 +651,7 @@ describe "CLI artifact commands", tags: "integration" do
         source, %({"version":1,"metadata":{},"files":[]}),
       )
 
-      result = run_binary([
+      result = run_here([
         "refresh", "--ledger-session-id", "1", "1",
       ])
 
@@ -676,7 +663,7 @@ describe "CLI artifact commands", tags: "integration" do
 
       seed_artifact(source, "Refresh test", "csv", "text/csv")
 
-      result = run_binary([
+      result = run_here([
         "refresh", "--ledger-session-id", "1", "1",
       ])
 
@@ -698,7 +685,7 @@ describe "CLI artifact commands", tags: "integration" do
       # Modify the source file
       File.write(source, "updated content")
 
-      result = run_binary([
+      result = run_here([
         "refresh", "--ledger-session-id", "1", "1",
       ])
 
@@ -722,7 +709,7 @@ describe "CLI artifact commands", tags: "integration" do
         )
       end
 
-      result = run_binary([
+      result = run_here([
         "refresh", "--ledger-session-id", "1", "1",
       ])
 
@@ -741,7 +728,7 @@ describe "CLI artifact commands", tags: "integration" do
 
       File.delete(source)
 
-      result = run_binary([
+      result = run_here([
         "refresh", "--ledger-session-id", "1", "1",
       ])
 
@@ -804,16 +791,11 @@ describe "CLI artifact commands", tags: "integration" do
       end
 
       begin
-        sleep 10.milliseconds
-
-        result = run_binary(
+        result = run_here(
           [
             "refresh", "--ledger-session-id", "1",
             "1",
           ],
-          extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_stand_in,
-          },
         )
         result[:status].should eq(0)
 
@@ -864,8 +846,6 @@ describe "CLI artifact commands", tags: "integration" do
       end
 
       begin
-        sleep 10.milliseconds
-
         result = run_binary(
           [
             "show", "--ledger-session-id", "1",
@@ -999,7 +979,7 @@ describe "CLI artifact commands", tags: "integration" do
       # Overwrite source with new content
       File.write(source, "v2 data with more content")
 
-      result = run_binary([
+      result = run_here([
         "save",
         "--ledger-session-id", "1",
         "--source-path", source,

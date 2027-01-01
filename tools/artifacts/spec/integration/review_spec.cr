@@ -72,7 +72,7 @@ describe "CLI review commands", tags: "integration" do
       end
       id = ["--artifact-id", artifact_id.to_s]
       has_pending = -> do
-        result = run_binary(["review", "has-pending"] + id)
+        result = run_here(["review", "has-pending"] + id)
         result[:status].should eq(0)
         parsed = JSON.parse(result[:output])
         {parsed["has_pending"].as_bool, parsed["count"].as_i}
@@ -109,11 +109,11 @@ describe "CLI review commands", tags: "integration" do
       seed_annotation(artifact_id, "New finding")
       has_pending.call.should eq({true, 1})
 
-      second = JSON.parse(run_binary(["review", "create"] + id)[:output])
+      second = JSON.parse(run_here(["review", "create"] + id)[:output])
       second["review"]["number"].as_i.should eq(2)
       second["annotation_count"].as_i.should eq(1)
 
-      view = run_binary(["review", "view"] + id + ["1", "--json"])
+      view = run_here(["review", "view"] + id + ["1", "--json"])
       JSON.parse(view[:output])["annotations"].as_a.size.should eq(3)
     end
 
@@ -150,7 +150,7 @@ describe "CLI review commands", tags: "integration" do
       seed_annotation(artifact_id, "Note")
       seed_review(artifact_id)
 
-      result = run_binary(
+      result = run_here(
         ["review", "list", "--artifact-id", artifact_id.to_s, "--json"],
       )
 
@@ -165,7 +165,7 @@ describe "CLI review commands", tags: "integration" do
     it "shows empty message when no reviews" do
       artifact_id = save_artifact_for_rev_integration
 
-      result = run_binary(
+      result = run_here(
         ["review", "list", "--artifact-id", artifact_id.to_s],
       )
 
@@ -195,7 +195,7 @@ describe "CLI review commands", tags: "integration" do
       seed_annotation(artifact_id, "JSON view")
       seed_review(artifact_id)
 
-      result = run_binary(
+      result = run_here(
         ["review", "view", "--artifact-id", artifact_id.to_s, "1", "--json"],
       )
 
@@ -244,7 +244,7 @@ describe "CLI review commands", tags: "integration" do
       parsed = JSON.parse(result[:output])
       parsed["review"]["reviewed_at"].as_s?.should_not be_nil
 
-      pending = run_binary(
+      pending = run_here(
         ["review", "list", "--artifact-id", artifact_id.to_s, "--pending"],
       )
 
@@ -281,7 +281,7 @@ describe "CLI review commands", tags: "integration" do
 
   describe "review help" do
     it "shows review help" do
-      result = run_binary(["review", "--help"])
+      result = run_here(["review", "--help"])
 
       result[:status].should eq(0)
       result[:output].should contain("review")

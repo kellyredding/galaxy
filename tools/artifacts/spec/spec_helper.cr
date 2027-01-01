@@ -70,6 +70,24 @@ require "../src/galaxy_artifacts"
 # __DIR__ is the spec/ directory, so we go up one level to find build/
 BINARY_PATH = Path[__DIR__].parent / "build" / "galaxy-artifacts"
 
+lib LibC
+  fun dup(fd : Int) : Int
+end
+
+# What a command is given, as a program or in this process.
+def binary_env : Hash(String, String)
+  {
+    "GALAXY_CLAUDE_CONFIG_DIR"       => SPEC_CLAUDE_CONFIG_DIR.to_s,
+    "GALAXY_ARTIFACTS_CONFIG_DIR"    => SPEC_CONFIG_DIR.to_s,
+    "GALAXY_DIR"                     => SPEC_GALAXY_DIR.to_s,
+    "GALAXY_ARTIFACTS_DATABASE_PATH" => SPEC_DATABASE_PATH.to_s,
+    "GALAXY_TIMELINE_BIN"            => SPEC_TIMELINE_BIN.to_s,
+    "GALAXY_DRIVEN"                  => "",
+    "HOME"                           => ENV["HOME"],
+    "PATH"                           => ENV["PATH"],
+  }
+end
+
 def run_binary(
   args : Array(String) = [] of String,
   stdin : String? = nil,
@@ -87,17 +105,7 @@ def run_binary(
     input_io = IO::Memory.new(stdin)
   end
 
-  base_env = {
-    "GALAXY_CLAUDE_CONFIG_DIR"       => SPEC_CLAUDE_CONFIG_DIR.to_s,
-    "GALAXY_ARTIFACTS_CONFIG_DIR"    => SPEC_CONFIG_DIR.to_s,
-    "GALAXY_DIR"                     => SPEC_GALAXY_DIR.to_s,
-    "GALAXY_ARTIFACTS_DATABASE_PATH" => SPEC_DATABASE_PATH.to_s,
-    "GALAXY_TIMELINE_BIN"            => SPEC_TIMELINE_BIN.to_s,
-    "GALAXY_DRIVEN"                  => "",
-    "HOME"                           => ENV["HOME"],
-    "PATH"                           => ENV["PATH"],
-  }
-  merged_env = base_env.merge(extra_env)
+  merged_env = binary_env.merge(extra_env)
 
   process = Process.new(
     BINARY_PATH.to_s,
@@ -119,6 +127,43 @@ def run_binary(
     error:  error_content,
     status: status.exit_code,
   }
+end
+
+# Runs a command in this process, where another example proves the program. Only
+# for one that returns, as an `exit` in it ends the specs, so the status says no
+# more. Paths are fixed when the specs load, so extra_env can't move one.
+def run_here(
+  args : Array(String),
+  stdin : String = "",
+  extra_env : Hash(String, String) = {} of String => String,
+) : NamedTuple(output: String, error: String, status: Int32)
+  env = binary_env.merge(extra_env)
+  before = env.keys.map { |name| {name, ENV[name]?} }
+  input = File.tempfile("galaxy-artifacts-spec-input", &.print(stdin))
+  output = File.tempfile("galaxy-artifacts-spec-output")
+  error = File.tempfile("galaxy-artifacts-spec-error")
+  STDOUT.flush
+  STDERR.flush
+  own_stdin = IO::FileDescriptor.new(LibC.dup(STDIN.fd))
+  own_stdout = IO::FileDescriptor.new(LibC.dup(STDOUT.fd))
+  own_stderr = IO::FileDescriptor.new(LibC.dup(STDERR.fd))
+  begin
+    env.each { |name, value| ENV[name] = value }
+    File.open(input.path) { |file| STDIN.reopen(file) }
+    STDOUT.reopen(output)
+    STDERR.reopen(error)
+    GalaxyArtifacts::CLI.run(args.dup)
+    STDOUT.flush
+    STDERR.flush
+    {output: File.read(output.path), error: File.read(error.path), status: 0}
+  ensure
+    STDIN.reopen(own_stdin)
+    STDOUT.reopen(own_stdout)
+    STDERR.reopen(own_stderr)
+    {own_stdin, own_stdout, own_stderr, output, error}.each(&.close)
+    {input, output, error}.each { |file| File.delete?(file.path) }
+    before.each { |name, value| ENV[name] = value }
+  end
 end
 
 # Clear all data before each test. Integration tests that call

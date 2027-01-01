@@ -45,9 +45,10 @@ private def prune_count(ledger_session_id : Int64) : Int32
   GalaxyArtifacts::Database.session_artifact_count(ledger_session_id)
 end
 
-private def prune_json(args : Array(String)) : JSON::Any
+private def prune_json(args : Array(String), program = false) : JSON::Any
   flush_wal
-  result = run_binary(["prune"] + args + ["--json"])
+  line = ["prune"] + args + ["--json"]
+  result = program ? run_binary(line) : run_here(line)
   result[:status].should eq(0)
   JSON.parse(result[:output])
 end
@@ -101,7 +102,7 @@ describe "CLI prune command", tags: "integration" do
     prune_seed(7_i64, "a.txt")
     flush_wal
 
-    result = run_binary(["prune", "--ledger-session-id", "7"])
+    result = run_here(["prune", "--ledger-session-id", "7"])
 
     result[:status].should eq(0)
     result[:output].should contain("Dry run: nothing was deleted")
@@ -114,7 +115,7 @@ describe "CLI prune command", tags: "integration" do
     b = prune_seed(7_i64, "b.txt", "123")
     kept = prune_seed(8_i64, "kept.txt")
 
-    parsed = prune_json(["--ledger-session-id", "7", "--delete"])
+    parsed = prune_json(["--ledger-session-id", "7", "--delete"], program: true)
 
     parsed["dry_run"].as_bool.should be_false
     session = parsed["sessions"][0]
