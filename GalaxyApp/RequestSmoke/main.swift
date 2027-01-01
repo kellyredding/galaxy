@@ -2,9 +2,9 @@ import Foundation
 
 // Sandboxed smoke check for galaxy.sock's request routing: a real
 // SocketListener on a /tmp socket, wired as the app wires it, answering
-// requests while this process's main thread is blocked for three seconds or
-// more. The log goes to a sink here, never galaxy.log. Run via `make smoke`.
-// Exits non-zero if any check fails.
+// requests while this process's main thread is blocked. The log goes to a sink
+// here, never galaxy.log. Run via `make smoke`. Exits non-zero if any check
+// fails.
 
 var failures = 0
 
@@ -238,7 +238,6 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--listen" {
     dispatchMain()
 }
 
-let blockFor: TimeInterval = 3
 let sessionID = UUID()
 let filesReply = Data(#"{"ok":true,"file_sets":[]}"#.utf8)
 
@@ -331,7 +330,8 @@ DispatchQueue.global().async(group: onMain) {
     results.filesAt = StallClock.now()
 }
 DispatchQueue.global().async(group: offMain) {
-    Thread.sleep(forTimeInterval: 0.05)
+    // Written once the files request is read, so it comes behind one waiting on main.
+    _ = waitFor(30) { seen.at("file_set.list") != nil }
     results.hookWrittenAt = StallClock.now()
     // Hangs up at once, as hooks do: see the OBSERVED note in UnixStreamServer.
     _ = exchange(socketPath, envelope("timeline.turn:started"), replies: 0)
@@ -346,11 +346,15 @@ DispatchQueue.global().async(group: offMain) {
     results.layout = exchange(socketPath, envelope("sidebar.layout"), replies: 1)
     results.layoutAt = StallClock.now()
 }
-Thread.sleep(forTimeInterval: blockFor)
-// Held on until what doesn't wait on main is through, however slow the machine;
-// if it did wait, these give up and the checks below fail.
+// Main is held, by these waits, until what doesn't wait on it is through,
+// however slow the machine; if it did wait, they give up and the checks fail.
 _ = offMain.wait(timeout: .now() + 30)
 _ = waitFor(30) { seen.at("timeline.turn:started") != nil && seen.at("file_set.list") != nil }
+// Two turns of the listener's queue: a reply it sent itself is logged by the second.
+let throughQueue = DispatchSemaphore(value: 0)
+listener.probe { listener.probe { throughQueue.signal() } }
+_ = throughQueue.wait(timeout: .now() + 30)
+let filesAnsweredEarly = logs.all.contains { $0.contains("file_set.list: received") }
 // What doesn't wait on main is answered before this; what does, after.
 let blockEnd = StallClock.now()
 
@@ -393,7 +397,7 @@ check("a hook event is read while a files request waits on main") {
 check("the files request is answered once main is free") {
     guard let reply = results.files.first, let at = results.filesAt else { return false }
     print("      files request answered after \(StallPolicy.seconds(reply.after))")
-    return at > blockEnd && object(reply.text)?["ok"] as? Bool == true
+    return !filesAnsweredEarly && at > blockEnd && object(reply.text)?["ok"] as? Bool == true
 }
 
 check("an acked status read acks and answers while main is blocked") {
@@ -417,7 +421,7 @@ check("a status read's log line shows no main hop; the files request's does") {
 }
 
 check("only the files request is named as waiting on the blocked main thread") {
-    let waited = RequestTraceBook.shared.events(waitingFrom: blockStart + 0.5, to: blockEnd)
+    let waited = RequestTraceBook.shared.events(waitingFrom: blockStart, to: blockEnd)
     print("      waited: \(waited)")
     return waited == ["file_set.list"]
 }
@@ -447,21 +451,38 @@ check("20 clients that write and hang up at once are all read") {
 check("a 25 KB envelope written and hung up on at once is read whole, once") {
     publish(socketPath, hook("big-free", pad: 25_000), .atOnce)
     _ = waitFor(30) { reads.times("big-free") > 0 }
-    Thread.sleep(forTimeInterval: 0.2)
+    // Once a later client is read and closed, whatever the big one's hang-up
+    // set going has run.
+    let through = publish(socketPath, hook("after-big"), .afterGalaxyCloses)
     print("      read \(reads.times("big-free")) time(s), pad \(reads.pad("big-free") ?? 0)")
-    return reads.times("big-free") == 1 && reads.pad("big-free") == 25_000
+    return through && reads.times("big-free") == 1 && reads.pad("big-free") == 25_000
 }
 
-check("21 clients are read while the listener's queue is blocked 1.2 s") {
-    listener.probe { Thread.sleep(forTimeInterval: 1.2) }
+check("21 clients that write while the listener's queue is blocked are all read") {
+    let blocked = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    listener.probe {
+        blocked.signal()
+        _ = release.wait(timeout: .now() + 60)
+    }
+    _ = blocked.wait(timeout: .now() + 30)
+    // The 25 KB client can't finish until the queue reads it; the other 20
+    // write and leave, and only then is the queue released.
     var halfClosed = false
+    let big = DispatchGroup()
+    DispatchQueue.global().async(group: big) {
+        halfClosed = publish(socketPath, hook("blocked-big", pad: 25_000), .afterGalaxyCloses)
+    }
     together(
         (0..<10).map { index in { publish(socketPath, hook("blocked-close-\(index)"), .atOnce) } }
-            + (0..<10).map { index in { publish(socketPath, hook("blocked-poll-\(index)"), .afterPoll) } }
-            + [{ halfClosed = publish(socketPath, hook("blocked-big", pad: 25_000), .afterGalaxyCloses) }])
+            + (0..<10).map { index in { publish(socketPath, hook("blocked-poll-\(index)"), .afterPoll) } })
+    let readWhileBlocked = reads.distinct("blocked-")
+    release.signal()
+    _ = big.wait(timeout: .now() + 60)
     _ = waitFor(30) { reads.distinct("blocked-") == 21 }
     print("      read \(reads.distinct("blocked-"))/21; the 25 KB client saw Galaxy close: \(halfClosed)")
-    return reads.distinct("blocked-") == 21 && reads.pad("blocked-big") == 25_000 && halfClosed
+    return readWhileBlocked == 0 && reads.distinct("blocked-") == 21 && reads.pad("blocked-big") == 25_000
+        && halfClosed
 }
 
 /// A `--listen` child of this binary, its output gathered line by line.
@@ -505,14 +526,18 @@ check("10 clients that hang up at once are read after the listener's process res
     guard let child = Child(listeningOn: socketPath + ".child") else { return false }
     defer { child.end() }
     guard waitFor(30, { child.output.all.contains("listening") }) else { return false }
-    Thread.sleep(forTimeInterval: 0.2)
-    kill(child.process.processIdentifier, SIGSTOP)
+    let pid = child.process.processIdentifier
+    kill(pid, SIGSTOP)
+    // 0x7f in the low byte is a child stopped, not ended.
+    var state: Int32 = 0
+    guard waitFor(30, { waitpid(pid, &state, WUNTRACED | WNOHANG) == pid }), state & 0xff == 0x7f
+    else { return false }
     together((0..<10).map { index in { publish(socketPath + ".child", hook("stopped-\(index)"), .atOnce) } })
-    Thread.sleep(forTimeInterval: 1)
-    kill(child.process.processIdentifier, SIGCONT)
+    let readWhileStopped = child.reads("stopped-")
+    kill(pid, SIGCONT)
     _ = waitFor(30) { child.reads("stopped-") == 10 }
     print("      read \(child.reads("stopped-"))/10")
-    return child.reads("stopped-") == 10
+    return readWhileStopped == 0 && child.reads("stopped-") == 10
 }
 
 check("a burst of 50 clients that hang up at once is read while four `yes` load the CPU") {
@@ -619,10 +644,11 @@ final class Watcher {
     private let fd: Int32
     private var pending = Data()
 
-    init?(_ path: String, following name: String) {
+    /// With no `name`, connects and says nothing.
+    init?(_ path: String, following name: String?) {
         guard let fd = connectUnix(path) else { return nil }
         self.fd = fd
-        _ = subscribe(name)
+        if let name { _ = subscribe(name) }
     }
 
     deinit { close(fd) }
@@ -652,8 +678,22 @@ final class Watcher {
 }
 
 let watchPath = "/tmp/galaxy-watch-smoke-\(getpid()).sock"
-let watch = WatchSocketListener(socketPath: watchPath)
+// Far past the app's 5s, which a held process could let pass before a subscribe
+// line is read.
+let watch = WatchSocketListener(socketPath: watchPath, handshakeDeadline: 60)
 check("the watch listener starts on a /tmp socket") { watch.start() }
+
+check("the app's own watch listener gives a subscriber 5s to name its stream") {
+    WatchSocketListener(socketPath: watchPath + ".unused").handshakeDeadline == 5
+}
+
+check("a subscriber that sends no line is refused once the listener's time is up") {
+    let hasty = WatchSocketListener(socketPath: watchPath + ".hasty", handshakeDeadline: 0.05)
+    guard hasty.start() else { return false }
+    defer { hasty.stop() }
+    let silent = Watcher(watchPath + ".hasty", following: nil)
+    return silent?.next()?["error"] as? String == "no subscribe line within 0s" && silent?.next() == nil
+}
 
 /// The smoke session's row under another name.
 func named(_ name: String) -> SessionsSnapshot {

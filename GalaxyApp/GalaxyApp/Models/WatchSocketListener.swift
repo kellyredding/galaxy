@@ -76,13 +76,17 @@ final class WatchSocketListener {
     /// refusal can say so and a watcher stops instead of retrying.
     var isDismissedSession: ((UUID) -> Bool)?
 
-    init(socketPath: String = WatchSocketListener.defaultSocketPath) {
-        self.socketPath = socketPath
-    }
-
     /// How long a connection may sit without sending its subscribe line
-    /// before its slot is taken back.
-    static let handshakeDeadline: TimeInterval = 5
+    /// before its slot is taken back; another is for tests.
+    let handshakeDeadline: TimeInterval
+
+    init(
+        socketPath: String = WatchSocketListener.defaultSocketPath,
+        handshakeDeadline: TimeInterval = 5
+    ) {
+        self.socketPath = socketPath
+        self.handshakeDeadline = handshakeDeadline
+    }
 
     deinit {
         // No hop onto `queue`: nothing else can reach this object now, and a
@@ -209,10 +213,10 @@ final class WatchSocketListener {
         let subscriber = Subscriber(connection: connection)
         subscribers[ObjectIdentifier(connection)] = subscriber
 
-        queue.asyncAfter(deadline: .now() + Self.handshakeDeadline) {
+        queue.asyncAfter(deadline: .now() + handshakeDeadline) {
             [weak self, weak subscriber] in
             guard let self, let subscriber, subscriber.requestedID == nil else { return }
-            self.refuse(subscriber, "no subscribe line within \(Int(Self.handshakeDeadline))s")
+            self.refuse(subscriber, "no subscribe line within \(Int(self.handshakeDeadline))s")
         }
     }
 
