@@ -8,6 +8,9 @@
 # shellcheck disable=SC2016 # each eval'd check is expanded when it runs
 
 set -euo pipefail
+# Every bash a hook starts would read the file this names: starts of its own, and
+# a PATH that could put another rg ahead of the stand-in.
+unset BASH_ENV
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -39,12 +42,22 @@ th_check() {
   fi
 }
 
-# The last output names what it wanted, or is shown.
+# The last output names what it wanted, or is shown. The shell reads it here and
+# in th_silent, since a grep in each check is a start each.
 th_says() {
-  grep -qF -- "$1" "$tmp/out" || {
+  [[ "$(<"$tmp/out")" == *"$1"* ]] || {
     sed 's/^/        /' "$tmp/out" >&2
     return 1
   }
+}
+
+# Usage: th_silent TEXT: the last output doesn't hold TEXT, in any case.
+th_silent() {
+  local held=0
+  shopt -s nocasematch
+  [[ "$(<"$tmp/out")" != *"$1"* ]] || held=1
+  shopt -u nocasematch
+  return "$held"
 }
 
 r="$tmp/r"
@@ -61,7 +74,7 @@ git -C "$r" config core.hooksPath .githooks
 
 # An rg that finds nothing, whatever it is asked.
 mkdir -p "$tmp/broken"
-printf '#!/bin/sh\nexit 1\n' >"$tmp/broken/rg"
+printf '#!/bin/dash\nexit 1\n' >"$tmp/broken/rg"
 chmod +x "$tmp/broken/rg"
 
 # Usage: th_git ARG...: git in the scratch repository, its output in $tmp/out
@@ -72,16 +85,35 @@ th_git() {
   git -C "$r" "$@" >"$tmp/out" 2>&1 || status=$?
 }
 # Usage: th_refused SAYING: the last run was refused, saying so and never the word.
-th_refused() { [ "$status" != 0 ] && th_says "$1" && ! grep -qi "$word" "$tmp/out"; }
+th_refused() { [ "$status" != 0 ] && th_says "$1" && th_silent "$word"; }
+# Usage: th_refused_at KIND PLACE: as th_refused, with PLACE listed under KIND.
+th_refused_at() {
+  local line kind="" found=""
+  while IFS= read -r line; do
+    case "$line" in
+      "    $2") [[ "$kind" != "$1"* ]] || found=1 ;;
+      "    "*) ;;
+      "  "*) kind="${line#  }" ;;
+    esac
+  done <"$tmp/out"
+  [ -n "$found" ] || {
+    sed 's/^/        /' "$tmp/out" >&2
+    return 1
+  }
+  th_refused "$2"
+}
 
-# Writes <line> to <file>, stages it unless told not to, and commits; the
-# output goes to $tmp/out. Whatever the commit refused is put back after.
-th_commit_line() {
-  local file="$1" line="$2" stage="${3:-stage}"
-  printf '%s\n' "$line" >>"$r/$file"
-  [ "$stage" = unstaged ] || git -C "$r" add -A
-  [ "$stage" != gone ] || rm -f "${r:?}/$file"
+# Commits what is staged; the output goes to $tmp/out.
+th_commit() {
   th_git commit --quiet --allow-empty -m "test(hooks): add a line"
+  return "$status"
+}
+# Writes <line> to <file>, stages everything and commits as th_commit does.
+# Whatever the commit refused is put back after.
+th_commit_line() {
+  printf '%s\n' "$2" >>"$r/$1"
+  git -C "$r" add -A
+  th_commit || true
   git -C "$r" reset --quiet --hard
   git -C "$r" clean --quiet -fd
   return "$status"
@@ -102,47 +134,52 @@ git -C "$r" switch --quiet development
 git -C "$r" branch --quiet -D main
 
 git -C "$r" switch --quiet -c kr/hooks01-test
-th_check "passes a commit on a feature branch with a clean audit" \
-  th_commit_line notes.txt "a plain line"
+echo "host = $quad" >"$r/stray.txt"
+printf '%s\n' "a plain line" "$(printf '/Users/%s/projects ' foo me someone user you)" >>"$r/notes.txt"
+git -C "$r" add notes.txt
+th_check "passes a clean commit on a branch: placeholder home folders, beside an untracked file" \
+  th_commit
 
-th_commit_line host.txt "host = $quad" || true
+# One find alone, and it stays staged for the next commit.
+echo "host = $quad" >"$r/host.txt"
+git -C "$r" add host.txt
+th_commit || true
 th_check "refuses a staged address, by its place and kind" \
-  eval 'th_refused "host.txt:1" && th_says "network address literal"'
+  th_refused_at "network address literal" host.txt:1
 th_check "...saying to use placeholders" \
   eval 'th_says "use placeholders, not" && th_says "~/projects/acme/acme-products"'
 th_check "...and to allow another kind's false positive in Galaxy's own part" \
   eval 'th_says "any other kind, allow the value itself in" &&
     th_says "scripts/check-disclosure.app.sh, run vendor/ReleaseKit/bin/assemble" &&
     th_says "the commit why it is safe."'
-th_commit_line notes.txt "for the $word" || true
-th_check "refuses a staged word on the list, by its place alone" th_refused "notes.txt:"
+
+# Put together here too. The name starts as a placeholder does, so only a whole
+# one passes.
+home="$(printf '/%s/%s' Users meg.okafor)"
+printf '%s\n' "for the $word" "cd $home/projects" "cd $(printf '/%s/%s' Users k)/projects" >>"$r/notes.txt"
+echo "for the $word" >"$r/plan.txt"
+git -C "$r" add notes.txt plan.txt
+# plan.txt is gone from the disk before the commit; stray.txt is done with.
+mv "${r:?}/plan.txt" "${r:?}/stray.txt" "$tmp/"
+th_commit || true
+th_check "refuses a staged word on the list, by its place alone" th_refused_at "denylisted term" notes.txt:3
 th_check "...saying to take it out, and never to add it to a file" \
   eval 'th_says "Take it out of the file, the" &&
     th_says "never add it to any file in this repository."'
 th_check "...and that only the list's keeper can excuse it, outside the repository" \
   eval 'th_says "only the person who keeps the list can say so" &&
     th_says "allowed: line in that list, outside the repository."'
-th_commit_line plan.txt "for the $word" gone || true
-th_check "refuses a staged word that is gone from the disk" th_refused "plan.txt:1"
-th_check "passes with an untracked file the commit doesn't take" \
-  th_commit_line stray.txt "host = $quad" unstaged
-
-# Put together here too. The name starts as a placeholder does, so only a whole
-# one passes.
-home="$(printf '/%s/%s' Users meg.okafor)"
-th_commit_line notes.txt "cd $home/projects" || true
+th_check "refuses a staged word that is gone from the disk" th_refused_at "denylisted term" plan.txt:1
 th_check "refuses a staged home folder, by its place and kind" \
-  eval 'th_refused "notes.txt:" && th_says "home folder" && ! grep -qF "$home" "$tmp/out"'
-th_commit_line notes.txt "cd $(printf '/%s/%s' Users k)/projects" || true
-th_check "refuses a home folder of one letter, an initial" \
-  eval 'th_refused "notes.txt:" && th_says "home folder"'
-th_check "passes the placeholder home folders the examples here use" \
-  th_commit_line notes.txt "$(printf '/Users/%s/projects ' foo me someone user you)"
+  eval 'th_refused_at "home folder" notes.txt:4 && th_silent "$home"'
+th_check "refuses a home folder of one letter, an initial" th_refused_at "home folder" notes.txt:5
+git -C "$r" reset --quiet --hard
 
 th_git commit --quiet --allow-empty -m "test(hooks): a plain line" -m "Asked for by the $word team."
 th_check "refuses a message with a word on the list, by its place alone" th_refused "the message:3"
 
-# One commit adds the word and the next takes it out, past the commit hooks.
+# Past the commit hooks: one commit adds the word, the next takes it out, and a
+# third has it in its message. One push has to find both.
 tip="$(git -C "$r" rev-parse HEAD)"
 echo "for the $word" >"$r/plan.txt"
 git -C "$r" add -A
@@ -150,12 +187,13 @@ git -C "$r" commit --quiet --no-verify -m "test(hooks): add a plan"
 planted="$(git -C "$r" rev-parse --short HEAD)"
 git -C "$r" rm --quiet plan.txt
 git -C "$r" commit --quiet --no-verify -m "test(hooks): drop the plan"
-th_git push --quiet origin kr/hooks01-test
-th_check "refuses a push of a commit whose word the next takes out" th_refused "$planted plan.txt:1"
-git -C "$r" reset --quiet --hard "$tip"
 git -C "$r" commit --quiet --no-verify --allow-empty -m "test(hooks): for the $word"
+asked="$(git -C "$r" rev-parse --short HEAD)"
 th_git push --quiet origin kr/hooks01-test
-th_check "refuses a push of a message with a word on the list" th_refused "the message:1"
+th_check "refuses a push of a commit whose word the next takes out" \
+  th_refused_at "denylisted term" "$planted plan.txt:1"
+th_check "refuses a push of a message with a word on the list" \
+  th_refused_at "denylisted term" "$asked the message:1"
 th_check "publishes nothing it refused" \
   eval '! git -C "$tmp/origin.git" show-ref --quiet --verify refs/heads/kr/hooks01-test'
 git -C "$r" reset --quiet --hard "$tip"
@@ -170,13 +208,16 @@ PATH="$tmp/broken:$PATH" th_git push --quiet origin kr/hooks01-test
 th_check "refuses a push it can't search" th_refused "nothing is proved clean"
 
 echo quokka >"$tmp/other"
-GALAXY_DENYLIST="$tmp/other" th_commit_line notes.txt "for the quokka" || true
+# One staged line serves three commits: two are refused, and the third takes it.
+echo "for the quokka" >>"$r/notes.txt"
+git -C "$r" add -A
+GALAXY_DENYLIST="$tmp/other" th_commit || true
 th_check "reads the list GALAXY_DENYLIST names instead" \
   eval 'th_refused "notes.txt:" && th_says "on \$GALAXY_DENYLIST"'
 
-HOME="$tmp/nobody" th_commit_line notes.txt "a plain line" || true
+HOME="$tmp/nobody" th_commit || true
 th_check "refuses a commit with no list, saying what to do" th_refused "RK_NO_PRIVATE_LIST=1"
-HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_commit_line notes.txt "a plain line" || true
+HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_commit || true
 th_check "...which commits, saying the words weren't looked for" \
   eval 'test "$status" = 0 && th_says "NOT LOOKED FOR"'
 HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_git push --quiet origin kr/hooks01-test
