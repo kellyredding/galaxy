@@ -2,6 +2,9 @@ require "../spec_helper"
 
 private RACE_ROUNDS = 20
 
+# Far more than a pipe holds.
+private RACE_DETAIL = "x" * 1_048_576
+
 private CURRENT_EVENT_COLUMNS = %w(
   id created_at updated_at ledger_session_id event_type
   occurred_at detail_data source duration_identifier
@@ -83,12 +86,16 @@ private def record_process(path : Path, ledger_session_id : Int32) : Process
   )
 end
 
-# Starts two `galaxy-timeline record` processes, lets both reach their read
-# of stdin, then closes it for both at once, so they open the database
-# together. Returns what went wrong for either: its exit status and stderr.
+# Starts two `galaxy-timeline record` processes, writes each its detail, which
+# returns only once it is reading, then closes both stdins at once, so they open
+# the database together. Returns what went wrong for either: its exit status and
+# stderr.
 private def race_two_records(path : Path) : Array(String)
   recorders = [1, 2].map { |n| record_process(path, n) }
-  sleep 150.milliseconds
+  recorders.each do |recorder|
+    recorder.input << RACE_DETAIL
+    recorder.input.flush
+  end
   recorders.each(&.input.close)
   recorders.compact_map do |recorder|
     recorder.output.gets_to_end
