@@ -62,7 +62,7 @@ end
 
 private def spec_env(env : Hash(String, String)) : Hash(String, String)
   {"HOME" => ENV["HOME"], "PATH" => ENV["PATH"], "GALAXY_DIR" => SPEC_GALAXY_DIR.to_s,
-   "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}.merge(env)
+   "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}.merge(SPEC_SOCKET_LIMIT).merge(env)
 end
 
 private def galaxy(args : Array(String), env = {} of String => String) : {Int32, String, String}
@@ -332,9 +332,11 @@ describe "galaxy session's sidebar commands" do
   describe "session move" do
     it "sends the session, the place and the token" do
       fake = FakeSidebar.new(%({"ok":true,"id":"#{SESSION}","moved":true,"index":2,"marker_id":"#{MARKER}","after_id":null,"forced":false}))
+      before = Time.utc.to_unix_ms
       code, stdout, _ = galaxy(["session", "move", SESSION, "--under", MARKER, "--first", "--token", "t"],
         {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(0)
+      fake.requests.first["accept_by_ms"].as_i64.should be >= before + 60_000
       fake.events.should eq(["sidebar.session.move"])
       detail = fake.detail("sidebar.session.move")
       detail["id"].as_s.should eq(SESSION)
@@ -361,7 +363,10 @@ describe "galaxy session's sidebar commands" do
 
     it "sends --force and the caller's name, and the sidebar's ends alone" do
       fake = FakeSidebar.new
+      before = Time.utc.to_unix_ms
       galaxy_here(["session", "move", OTHER, "--last", "--force", "--as", "lead"], {"GALAXY_SOCKET_PATH" => fake.path})
+      # A command run inside the spec process has the specs' longer limit too.
+      fake.requests.first["accept_by_ms"].as_i64.should be >= before + 60_000
       detail = fake.detail("sidebar.session.move")
       detail["force"].as_bool.should be_true
       detail["as"].as_s.should eq("lead")

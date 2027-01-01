@@ -62,6 +62,45 @@ private ACK = %({"ack":true})
 describe Galaxy::SocketClient do
   before_each { Galaxy::SocketClient.reset_unacknowledging }
 
+  it "waits exactly as long as it always has when no limit is set, as in ordinary use" do
+    ENV["GALAXY_SOCKET_LIMIT_SECONDS"]?.should be_nil
+
+    usual = Galaxy::SocketClient::Timing.new
+    {usual.accept_within, usual.ack_grace, usual.attempts, usual.retry_gap, usual.reply_wait}
+      .should eq({5.seconds, 750.milliseconds, 3, 1.second, 60.seconds})
+
+    brief = Galaxy::SocketClient.brief_timing
+    {brief.accept_within, brief.ack_grace, brief.attempts, brief.retry_gap, brief.reply_wait}
+      .should eq({5.seconds, 750.milliseconds, 1, 1.second, 5.seconds})
+  end
+
+  it "takes a longer limit to be accepted within, and for a session.status to be answered" do
+    ENV["GALAXY_SOCKET_LIMIT_SECONDS"] = "60"
+
+    usual = Galaxy::SocketClient::Timing.new
+    {usual.accept_within, usual.ack_grace, usual.attempts, usual.retry_gap, usual.reply_wait}
+      .should eq({60.seconds, 750.milliseconds, 3, 1.second, 60.seconds})
+
+    brief = Galaxy::SocketClient.brief_timing
+    {brief.accept_within, brief.attempts, brief.reply_wait}.should eq({60.seconds, 1, 60.seconds})
+  ensure
+    ENV.delete("GALAXY_SOCKET_LIMIT_SECONDS")
+  end
+
+  it "asks request? once, with that limit" do
+    ENV["GALAXY_SOCKET_LIMIT_SECONDS"] = "60"
+    galaxy = FakeGalaxy.new { |c| c.puts %({"ok":false,"error":"too late","error_type":"expired"}) }
+    before = Time.utc.to_unix_ms
+
+    Galaxy::SocketClient.request?("session.status", detail, path: galaxy.path).should be_nil
+
+    galaxy.connections.should eq(1)
+    galaxy.envelopes.first["accept_by_ms"].as_i64.should be >= before + 60_000
+  ensure
+    ENV.delete("GALAXY_SOCKET_LIMIT_SECONDS")
+    galaxy.try(&.close)
+  end
+
   it "returns the reply that follows Galaxy's acknowledgement" do
     galaxy = FakeGalaxy.new { |c| c.puts ACK; c.puts %({"ok":true,"id":"abc"}) }
     Galaxy::SocketClient.request("session.status", detail, TAKES, galaxy.path)["id"].as_s.should eq("abc")

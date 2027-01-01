@@ -16,8 +16,14 @@ module Galaxy
   module SocketClient
     ENVELOPE_VERSION = 1
 
+    # `usual`, unless the environment gives a limit in seconds: for specs, whose
+    # fake Galaxy a busy machine can hold past it. Unset in ordinary use.
+    def self.limit(usual : Time::Span) : Time::Span
+      ENV["GALAXY_SOCKET_LIMIT_SECONDS"]?.try(&.to_i?).try(&.seconds) || usual
+    end
+
     record Timing,
-      accept_within : Time::Span = 5.seconds,
+      accept_within : Time::Span = SocketClient.limit(5.seconds),
       ack_grace : Time::Span = 750.milliseconds,
       attempts : Int32 = 3,
       retry_gap : Time::Span = 1.second,
@@ -146,6 +152,10 @@ module Galaxy
       raise NotTaken.new(event, refusal, timing.attempts, timing)
     end
 
+    def self.brief_timing : Timing
+      Timing.new(attempts: 1, reply_wait: limit(5.seconds))
+    end
+
     # As request, tried once with the old five-second wait, and nil whenever
     # Galaxy did not answer, for callers that carry on without it.
     def self.request?(
@@ -153,7 +163,7 @@ module Galaxy
       detail : Hash(String, JSON::Any),
       path : String = socket_path,
     ) : JSON::Any?
-      request(event, detail, Timing.new(attempts: 1, reply_wait: 5.seconds), path)
+      request(event, detail, brief_timing, path)
     rescue NotRunning | NotTaken | NotAnswered | NoReply
       nil
     end

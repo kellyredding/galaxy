@@ -34,7 +34,8 @@ private def galaxy(args : Array(String), env = {} of String => String) : {Int32,
   err_io = IO::Memory.new
   base = {"HOME" => ENV["HOME"], "PATH" => ENV["PATH"], "GALAXY_DIR" => SPEC_GALAXY_DIR.to_s,
           "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}
-  status = Process.run(galaxy_binary, args: args, output: out_io, error: err_io, env: base.merge(env), clear_env: true)
+  status = Process.run(galaxy_binary, args: args, output: out_io, error: err_io,
+    env: base.merge(SPEC_SOCKET_LIMIT).merge(env), clear_env: true)
   {status.exit_code, out_io.to_s, err_io.to_s}
 end
 
@@ -185,6 +186,7 @@ describe "galaxy session" do
   describe "new" do
     it "sends session.create with the absolute directory and prints the reply" do
       fake = FakeGalaxy.new { |_e| %({"ok":true,"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","name":"Worker","owner":"Atlas lead"}) }
+      before = Time.utc.to_unix_ms
       code, stdout, err = galaxy(
         ["session", "new", "--as", "Atlas lead", "--dir", "/tmp", "--name", "Worker", "--no-wait"],
         {"GALAXY_SOCKET_PATH" => fake.path})
@@ -193,6 +195,8 @@ describe "galaxy session" do
       code.should eq(0)
       JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","name":"Worker","owner":"Atlas lead"})))
       envelope = fake.requests.first
+      # The specs' longer limit reaches the program.
+      envelope["accept_by_ms"].as_i64.should be >= before + 60_000
       envelope["event"].as_s.should eq("session.create")
       envelope["ledger_session_id"].as_i64.should eq(0)
       envelope["v"].as_i.should eq(1)

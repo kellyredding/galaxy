@@ -25,7 +25,8 @@ ENV["CLAUDE_PERSONA_DIR"] = SPEC_FIXTURES.to_s
 # A command run inside the spec process reads these from it, so none may name the
 # real Galaxy's sockets, tools or app data. Unset, sockets and tools fall in GALAXY_DIR.
 %w[GALAXY_SOCKET_PATH GALAXY_WATCH_SOCKET_PATH GALAXY_LEDGER_BIN GALAXY_ARTIFACTS_BIN
-  GALAXY_TIMELINE_BIN GALAXY_AGENTS_BIN GALAXY_SESSION_TOKEN GALAXY_MARKER_TOKEN].each { |name| ENV.delete(name) }
+  GALAXY_TIMELINE_BIN GALAXY_AGENTS_BIN GALAXY_SESSION_TOKEN GALAXY_MARKER_TOKEN
+  GALAXY_SOCKET_LIMIT_SECONDS].each { |name| ENV.delete(name) }
 SPEC_APP_SUPPORT = SPEC_GALAXY_DIR / "app-support"
 ENV["GALAXY_APP_SUPPORT_DIR"] = SPEC_APP_SUPPORT.to_s
 
@@ -52,11 +53,15 @@ end
 require "spec"
 require "../src/galaxy"
 
+# For a command that asks a fake Galaxy in the spec process: held for the usual
+# few seconds on a busy machine, it would give up on the fake and send again.
+SPEC_SOCKET_LIMIT = {"GALAXY_SOCKET_LIMIT_SECONDS" => "60"}
+
 # Runs the block inside the spec process as a program of its own would be run: a
 # HOME holding nothing, no PATH, and the env given. Returns what it wrote. Only
 # for a command that returns, or raises: one that exits ends the specs.
 def run_here(env = {} of String => String, &) : {String, String}
-  env = {"HOME" => SPEC_EMPTY_HOME.to_s, "PATH" => ""}.merge(env)
+  env = {"HOME" => SPEC_EMPTY_HOME.to_s, "PATH" => ""}.merge(SPEC_SOCKET_LIMIT).merge(env)
   before = env.keys.map { |name| {name, ENV[name]?} }
   output = File.tempfile("galaxy-spec-output")
   error = File.tempfile("galaxy-spec-error")
