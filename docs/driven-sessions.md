@@ -101,6 +101,14 @@ the user's, is refused with `error_type` `not_yours` (exit 4) until it is run
 again with `--force`, which the refusal says to use only after asking. The
 rules are Foundation-only (`Models/Sidebar/`) and checked by `SidebarSmoke`.
 
+`layout --json` also gives what each session's row is drawn from, driven or not:
+`running`, `in_turn`, `running_agents`, `waiting_agents`, `locked`, `persona`,
+`cwd`, `git_branch`, `ledger_session_id` and `turn_started_at`. `locked` is null
+for a session never driven, and `turn_started_at` is null outside a turn.
+`persona`, `git_branch` and `ledger_session_id` are null when there is none.
+None of it changes with time alone. `git_branch` is the one the session's status
+line last reported, so it can trail the row.
+
 ## The opening turn holds the inbox
 
 A session's inbox holds everything until its opening turn ends, for every

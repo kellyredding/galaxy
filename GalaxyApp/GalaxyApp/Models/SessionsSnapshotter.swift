@@ -60,7 +60,10 @@ extension LiveSessionFacts {
             runningAgents: session.runningAgentCount,
             waitingAgents: session.waitingAgentCount,
             waitingOn: session.waitingOn,
-            inboxDepth: session.inbox.entries.count)
+            inboxDepth: session.inbox.entries.count,
+            ledgerCwd: session.ledgerCwd,
+            ledgerGitBranch: session.ledgerGitBranch,
+            turnStartedAt: session.turnStartTime)
     }
 }
 

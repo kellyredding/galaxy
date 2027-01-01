@@ -53,6 +53,26 @@ enum DrivenSessionReport {
         return report
     }
 
+    /// What `sidebar.layout` adds to a session's item, driven or not. No ages or
+    /// meters: an answer must not change with time alone.
+    static func sidebarRow(_ facts: LiveSessionFacts) -> [String: Any] {
+        // A detached checkout is `:1a2b3c4` in the ledger and HEAD on the row; no
+        // branch has a colon.
+        let branch = facts.ledgerGitBranch.map { $0.hasPrefix(":") ? "HEAD" : $0 }
+        return [
+            "running": facts.running,
+            "in_turn": facts.inTurn,
+            "running_agents": facts.runningAgents,
+            "waiting_agents": facts.waitingAgents,
+            "locked": facts.driven?.locked ?? NSNull(),
+            "persona": facts.persona ?? NSNull(),
+            "cwd": facts.ledgerCwd ?? facts.directory,
+            "git_branch": branch.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull(),
+            "ledger_session_id": facts.ledgerSessionId.map { NSNumber(value: $0) } ?? NSNull(),
+            "turn_started_at": timestamp(facts.turnStartedAt),
+        ]
+    }
+
     private static func common(
         id: UUID,
         name: String,

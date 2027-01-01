@@ -22,7 +22,7 @@ enum DrivenReads {
                 includeDismissed: detail["include_dismissed"] as? Bool ?? false,
                 in: snapshot, now: now)
         case "sidebar.layout":
-            return .success(SidebarPlanner.layout(snapshot.sidebar, as: detail["as"] as? String))
+            return .success(SidebarPlanner.layout(snapshot, as: detail["as"] as? String))
         default:
             return nil
         }

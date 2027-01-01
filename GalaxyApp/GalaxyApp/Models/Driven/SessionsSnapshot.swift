@@ -19,6 +19,10 @@ struct LiveSessionFacts {
     /// Aged when a request is answered, not when copied.
     let waitingOn: [WaitingTask]
     let inboxDepth: Int
+    let ledgerCwd: String?
+    /// The ledger's, because `StatusLineService` stops while the window is covered.
+    let ledgerGitBranch: String?
+    let turnStartedAt: Date?
 }
 
 /// A dismissed session as `status` and `list --dismissed` read it.

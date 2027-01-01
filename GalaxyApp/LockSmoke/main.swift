@@ -2293,16 +2293,20 @@ check("the driven sessions doc says a message is typed once, and which record co
 
 func liveFacts(
     _ id: UUID = UUID(), name: String = "Worker", owner: String? = "Atlas lead",
-    ledgerSessionId: Int64? = 901, waitingOn: [WaitingTask] = []
+    ledgerSessionId: Int64? = 901, waitingOn: [WaitingTask] = [], locked: Bool = true,
+    persona: String? = "builder", running: Bool = true, inTurn: Bool = true, runningAgents: Int = 2,
+    ledgerCwd: String? = "/work/atlas/api", ledgerGitBranch: String? = "fix/build",
+    turnStartedAt: Date? = fixedTime
 ) -> LiveSessionFacts {
     var driven = owner.map { DrivenState.issue(owner: $0, at: fixedTime) }
     driven?.release(by: .user, at: fixedTime.addingTimeInterval(60))
-    driven?.lock(at: fixedTime.addingTimeInterval(120))
+    if locked { driven?.lock(at: fixedTime.addingTimeInterval(120)) }
     return LiveSessionFacts(
-        id: id, name: name, driven: driven, directory: "/work/atlas", persona: "builder",
+        id: id, name: name, driven: driven, directory: "/work/atlas", persona: persona,
         ledgerSessionId: ledgerSessionId, claudeSessionId: "c1a0de", contextPercentage: 41.5,
-        running: true, inTurn: true, runningAgents: 2, waitingAgents: waitingOn.isEmpty ? 0 : 1,
-        waitingOn: waitingOn, inboxDepth: 3)
+        running: running, inTurn: inTurn, runningAgents: runningAgents,
+        waitingAgents: waitingOn.isEmpty ? 0 : 1, waitingOn: waitingOn, inboxDepth: 3,
+        ledgerCwd: ledgerCwd, ledgerGitBranch: ledgerGitBranch, turnStartedAt: turnStartedAt)
 }
 
 func dismissedFacts(
@@ -2444,6 +2448,170 @@ check("a session leaving the sidebar reads as dismissed to a watcher until the n
     // A copy made after the session left is believed, so a restore reads open.
     store.publish(open)
     return before && closing && store.isOpen(liveID) && !store.isDismissed(liveID)
+}
+
+// MARK: - The layout's sessions
+
+/// The layout's answer over one row for each session, below `above`.
+func layoutReply(
+    _ sessions: [LiveSessionFacts], above: [SidebarEntry] = [], now: Date = fixedTime
+) -> DrivenReply {
+    let rows = above + sessions.map {
+        SidebarEntry.session($0.id, name: $0.name, owner: $0.driven?.owner, token: $0.driven?.token)
+    }
+    return DrivenReads.answer(
+        event: "sidebar.layout", detail: [:],
+        in: SessionsSnapshot(live: sessions, dismissed: [], sidebar: rows), now: now)!
+}
+
+func layoutItems(_ reply: DrivenReply) -> [[String: Any]] {
+    wire(reply)?["items"] as? [[String: Any]] ?? []
+}
+
+/// A session just opened: running, with nothing heard from the ledger.
+func newFacts(_ id: UUID = UUID()) -> LiveSessionFacts {
+    liveFacts(
+        id, owner: nil, ledgerSessionId: nil, persona: nil, inTurn: false, runningAgents: 0,
+        ledgerCwd: nil, ledgerGitBranch: nil, turnStartedAt: nil)
+}
+
+let fixesMarker = SidebarEntry.marker(
+    UUID(uuidString: "11111111-2222-4333-8444-555555555555")!, name: "Fixes", emoji: "🔧",
+    createdBy: "Atlas lead", tokenDigest: MarkerToken.digest(of: "m1-token"))
+
+check("the layout gives a driven session in a turn everything its row is drawn from") {
+    let facts = liveFacts(liveID, waitingOn: [launched], runningAgents: 3)
+    return sameJSON(layoutItems(layoutReply([facts], above: [fixesMarker])).last, #"""
+        {"kind":"session","id":"6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9","name":"Worker",
+         "owner":"Atlas lead","marker_id":"11111111-2222-4333-8444-555555555555","yours":false,
+         "running":true,"in_turn":true,"running_agents":3,"waiting_agents":1,"locked":true,
+         "persona":"builder","cwd":"/work/atlas/api","git_branch":"fix/build",
+         "ledger_session_id":901,"turn_started_at":"2027-01-15T08:00:00Z"}
+        """#)
+}
+
+check("a session opened by hand, running and in a turn, reads the same, with locked null") {
+    return sameJSON(layoutItems(layoutReply([liveFacts(liveID, owner: nil)])).first, #"""
+        {"kind":"session","id":"6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9","name":"Worker",
+         "owner":null,"marker_id":null,"yours":false,
+         "running":true,"in_turn":true,"running_agents":2,"waiting_agents":0,"locked":null,
+         "persona":"builder","cwd":"/work/atlas/api","git_branch":"fix/build",
+         "ledger_session_id":901,"turn_started_at":"2027-01-15T08:00:00Z"}
+        """#)
+}
+
+check("a stopped session keeps its folder and branch, runs nothing and has no turn") {
+    let facts = liveFacts(
+        liveID, locked: false, running: false, inTurn: false, runningAgents: 0, turnStartedAt: nil)
+    return sameJSON(layoutItems(layoutReply([facts])).first, #"""
+        {"kind":"session","id":"6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9","name":"Worker",
+         "owner":"Atlas lead","marker_id":null,"yours":false,
+         "running":false,"in_turn":false,"running_agents":0,"waiting_agents":0,"locked":false,
+         "persona":"builder","cwd":"/work/atlas/api","git_branch":"fix/build",
+         "ledger_session_id":901,"turn_started_at":null}
+        """#)
+}
+
+check("a session with nothing known yet is in the folder it started in, the rest null") {
+    return sameJSON(layoutItems(layoutReply([newFacts(liveID)])).first, #"""
+        {"kind":"session","id":"6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9","name":"Worker",
+         "owner":null,"marker_id":null,"yours":false,
+         "running":true,"in_turn":false,"running_agents":0,"waiting_agents":0,"locked":null,
+         "persona":null,"cwd":"/work/atlas","git_branch":null,
+         "ledger_session_id":null,"turn_started_at":null}
+        """#)
+}
+
+check("an empty branch reads as none") {
+    layoutItems(layoutReply([liveFacts(ledgerGitBranch: "")])).first?["git_branch"] is NSNull
+}
+
+check("a detached checkout reads as HEAD, as the row shows it, not the ledger's commit") {
+    layoutItems(layoutReply([liveFacts(ledgerGitBranch: ":1a2b3c4")])).first?["git_branch"] as? String
+        == "HEAD"
+}
+
+check("the layout says of a driven session what status says") {
+    let facts = liveFacts(liveID, waitingOn: [launched], runningAgents: 3)
+    let snapshot = SessionsSnapshot(live: [facts], dismissed: [], sidebar: [])
+    let status = wire(DrivenReads.status(id: liveID.uuidString, in: snapshot, now: fixedTime))?["session"]
+        as? [String: Any]
+    let item = layoutItems(layoutReply([facts])).first
+    let shared = [
+        "running", "in_turn", "running_agents", "waiting_agents", "locked", "persona",
+        "ledger_session_id",
+    ]
+    return shared.allSatisfy { key in
+        guard let told = status?[key] as? NSObject else { return false }
+        return item?[key] as? NSObject == told
+    }
+}
+
+check("each kind of layout item carries exactly these keys, so a new one is added on purpose") {
+    let items = layoutItems(layoutReply(
+        [liveFacts(waitingOn: [launched]), liveFacts(owner: nil), newFacts()], above: [fixesMarker]))
+    let session: Set<String> = [
+        "kind", "id", "name", "owner", "marker_id", "yours",
+        "running", "in_turn", "running_agents", "waiting_agents", "locked", "persona", "cwd",
+        "git_branch", "ledger_session_id", "turn_started_at",
+    ]
+    return items.count == 4
+        && Set(items[0].keys) == ["kind", "id", "name", "emoji", "created_by", "yours"]
+        && items.dropFirst().allSatisfy { Set($0.keys) == session }
+}
+
+check("no token, and no digest of one, is anywhere in the layout's answer") {
+    let facts = liveFacts(liveID)
+    let token = facts.driven!.token
+    let reply = layoutReply([facts], above: [fixesMarker])
+    let text = String(decoding: DrivenReplyCoding.encode(reply), as: UTF8.self)
+    let secrets = [token, MarkerToken.digest(of: token), "m1-token", MarkerToken.digest(of: "m1-token")]
+    return text.contains(liveID.uuidString) && text.contains(fixesMarker.id.uuidString)
+        && secrets.allSatisfy { !text.contains($0) }
+}
+
+check("time passing alone changes nothing in the layout") {
+    let facts = liveFacts(liveID, waitingOn: [launched])
+    let first = wire(layoutReply([facts], now: fixedTime))
+    let later = wire(layoutReply([facts], now: fixedTime.addingTimeInterval(3600)))
+    guard let first, let later else { return false }
+    return NSDictionary(dictionary: first).isEqual(to: later)
+}
+
+check("the copy takes the folder, branch and turn's start from the session itself") {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/SessionsSnapshotter.swift")
+    return [
+        "ledgerCwd: session.ledgerCwd,", "ledgerGitBranch: session.ledgerGitBranch,",
+        "turnStartedAt: session.turnStartTime)",
+    ].allSatisfy { source.contains($0) }
+        && !source.contains("StatusLineService.shared")
+}
+
+check("the layout looks each session up in a table made once, not by a search per row") {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/Sidebar/SidebarPlanner.swift")
+    guard let start = source.range(of: "static func layout("),
+        let end = source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex)
+    else { return false }
+    let body = String(source[start.lowerBound..<end.lowerBound])
+    return inOrder(body, ["Dictionary(", "snapshot.live.map", "rows.enumerated().map", "live[entry.id]"])
+        && !body.contains("snapshot.open(") && !body.contains("live.first")
+}
+
+check("the driven sessions doc says what the layout gives for each session") {
+    let doc = try repoFile("docs/driven-sessions.md")
+    guard let start = doc.range(of: "## Arranging the sidebar"),
+        let end = doc.range(of: "\n## ", range: start.upperBound..<doc.endIndex)
+    else { return false }
+    let section = doc[start.upperBound..<end.lowerBound]
+        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return [
+        "`running`", "`in_turn`", "`running_agents`", "`waiting_agents`", "`locked`", "`persona`",
+        "`cwd`", "`git_branch`", "`ledger_session_id`", "`turn_started_at`",
+        "`locked` is null for a session never driven",
+        "`turn_started_at` is null outside a turn",
+        "`persona`, `git_branch` and `ledger_session_id` are null when there is none",
+        "`git_branch` is the one the session's status line last reported, so it can trail the row",
+    ].allSatisfy { section.contains($0) }
 }
 
 // MARK: - New-session links

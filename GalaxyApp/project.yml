@@ -246,6 +246,10 @@ targets:
       - GalaxyApp/Models/Driven/DrivenReply.swift
       - GalaxyApp/Models/Driven/DrivenState.swift
       - GalaxyApp/Models/Driven/WatchLine.swift
+      # The layout is read from a snapshot of the sessions.
+      - GalaxyApp/Models/Driven/SessionsSnapshot.swift
+      - GalaxyApp/Models/Driven/DrivenSessionReport.swift
+      - GalaxyApp/Models/Driven/WaitingAgents.swift
       - SidebarSmoke
     settings:
       base:

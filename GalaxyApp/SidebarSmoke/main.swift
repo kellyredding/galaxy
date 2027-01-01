@@ -174,8 +174,14 @@ check("the user in the window may change anything") {
 
 // MARK: - Reading
 
+/// The layout's items over `rows` alone, with no session's facts copied.
+func layoutItems(as caller: String?) -> [[String: Any]] {
+    let snapshot = SessionsSnapshot(live: [], dismissed: [], sidebar: rows)
+    return SidebarPlanner.layout(snapshot, as: caller)["items"] as? [[String: Any]] ?? []
+}
+
 check("the layout lists every item in order, with each session's marker") {
-    let items = SidebarPlanner.layout(rows, as: lead)["items"] as? [[String: Any]] ?? []
+    let items = layoutItems(as: lead)
     return items.count == 6
         && items.map { $0["kind"] as? String } == ["session", "marker", "session", "session", "marker", "session"]
         && items[0]["marker_id"] is NSNull
@@ -185,13 +191,34 @@ check("the layout lists every item in order, with each session's marker") {
 }
 
 check("the layout names owners, with the user's as null, and yours by the name given") {
-    let items = SidebarPlanner.layout(rows, as: lead)["items"] as? [[String: Any]] ?? []
-    let anonymous = SidebarPlanner.layout(rows, as: nil)["items"] as? [[String: Any]] ?? []
+    let items = layoutItems(as: lead)
+    let anonymous = layoutItems(as: nil)
     return items[1]["created_by"] as? String == lead && items[1]["yours"] as? Bool == true
         && items[2]["owner"] as? String == lead && items[2]["yours"] as? Bool == true
         && items[4]["created_by"] is NSNull && items[4]["yours"] as? Bool == false
         && items[0]["owner"] is NSNull && items[0]["yours"] as? Bool == false
         && anonymous.allSatisfy { $0["yours"] as? Bool == false }
+}
+
+check("the layout's items give exactly these kinds, ids, names, emoji and places") {
+    let items = layoutItems(as: lead)
+    func marker(_ n: Int, _ name: String, _ emoji: String, _ maker: Any, _ yours: Bool) -> [String: Any] {
+        ["kind": "marker", "id": id(n).uuidString, "name": name, "emoji": emoji,
+         "created_by": maker, "yours": yours]
+    }
+    func session(_ n: Int, _ owner: Any, under: Any, _ yours: Bool) -> [String: Any] {
+        ["kind": "session", "id": id(n).uuidString, "name": "s\(n)", "owner": owner,
+         "marker_id": under, "yours": yours]
+    }
+    let expected: [[String: Any]] = [
+        session(1, NSNull(), under: NSNull(), false),
+        marker(11, "Fixes", "🔧", lead, true),
+        session(2, lead, under: id(11).uuidString, true),
+        session(3, NSNull(), under: id(11).uuidString, false),
+        marker(12, "Later", "", NSNull(), false),
+        session(4, rows[5].owner ?? "", under: id(12).uuidString, false),
+    ]
+    return (items as NSArray).isEqual(to: expected)
 }
 
 // MARK: - Making a marker

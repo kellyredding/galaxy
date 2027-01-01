@@ -825,9 +825,21 @@ module Galaxy
         --as NAME marks the items NAME owns as yours; it's a hint, and only a
         token decides. --json prints
           {"items":[{"kind":"marker","id","name","emoji","created_by","yours"},
-                    {"kind":"session","id","name","owner","marker_id","yours"}]}
+                    {"kind":"session","id","name","owner","marker_id","yours",
+                     "running","in_turn","running_agents","waiting_agents",
+                     "locked","persona","cwd","git_branch",
+                     "ledger_session_id","turn_started_at"}]}
         with created_by, owner and marker_id null for the user's, the user's and
         above every marker. Markers themselves: galaxy marker --help.
+
+        Every session, driven or not, also says what its row is drawn from:
+        running, in_turn, running_agents and waiting_agents, as status has them;
+        locked, null for one never driven; persona, null without one; cwd, the
+        ledger's latest, else the folder it started in; git_branch, null when
+        none is known and HEAD for a detached checkout; ledger_session_id, null
+        until the ledger names the session; turn_started_at, UTC, null outside a
+        turn. git_branch is the one the session's status line last reported, so
+        it can trail the row.
 
         move puts one session somewhere else, in one step: --under MARKER at
         the end of its section (or straight below it with --first), --after

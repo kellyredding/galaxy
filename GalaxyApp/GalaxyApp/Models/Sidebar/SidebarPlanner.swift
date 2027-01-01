@@ -32,7 +32,10 @@ enum SidebarPlanner {
 
     /// `{"items": [...]}` in sidebar order. `yours` compares each item's owner
     /// with the name the caller gave; it is a hint, and only a token decides.
-    static func layout(_ rows: [SidebarEntry], as caller: String?) -> [String: Any] {
+    static func layout(_ snapshot: SessionsSnapshot, as caller: String?) -> [String: Any] {
+        let rows = snapshot.sidebar
+        let live = Dictionary(
+            snapshot.live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let items: [[String: Any]] = rows.enumerated().map { index, entry in
             let yours = caller.map { !$0.isEmpty && $0 == entry.owner } ?? false
             switch entry.kind {
@@ -42,12 +45,14 @@ enum SidebarPlanner {
                     "emoji": entry.emoji, "created_by": nullable(entry.owner), "yours": yours,
                 ]
             case .session:
-                return [
+                let item: [String: Any] = [
                     "kind": "session", "id": entry.id.uuidString, "name": entry.name,
                     "owner": nullable(entry.owner),
                     "marker_id": nullable(SidebarLayout.marker(above: index, in: rows)?.uuidString),
                     "yours": yours,
                 ]
+                guard let facts = live[entry.id] else { return item }
+                return item.merging(DrivenSessionReport.sidebarRow(facts)) { own, _ in own }
             }
         }
         return ["items": items]

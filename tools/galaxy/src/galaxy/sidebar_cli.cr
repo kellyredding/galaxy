@@ -10,9 +10,14 @@ module Galaxy
   # CONTRACT with Galaxy.app, on galaxy.sock like `galaxy session`:
   #   sidebar.layout        {as?}                    -> {ok, items:[item]}
   #     item: {kind:"marker", id, name, emoji, created_by, yours}
-  #         | {kind:"session", id, name, owner, marker_id, yours}
+  #         | {kind:"session", id, name, owner, marker_id, yours, running,
+  #            in_turn, running_agents, waiting_agents, locked, persona, cwd,
+  #            git_branch, ledger_session_id, turn_started_at}
   #     created_by/owner null = the user's; marker_id null = above every marker;
   #     yours = owner equals `as` (a hint; only a token decides).
+  #     locked null = never driven; persona, git_branch, ledger_session_id
+  #     null = none known; git_branch HEAD = detached;
+  #     turn_started_at null = no turn running.
   #   sidebar.marker.create {owner, name?, emoji?, placement?}
   #                         -> {ok, id, token, name, emoji, created_by, index, after_id}
   #   sidebar.marker.rename {id, name?, emoji?, token?, force, as?}

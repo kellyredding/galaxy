@@ -251,7 +251,8 @@ func smokeSnapshot(inTurn: Bool) -> SessionsSnapshot {
                 id: sessionID, name: "Smoke worker", driven: .issue(owner: "Smoke lead"),
                 directory: "/tmp", persona: nil, ledgerSessionId: 7, claudeSessionId: "smoke",
                 contextPercentage: nil, running: true, inTurn: inTurn, runningAgents: 0,
-                waitingAgents: 0, waitingOn: [], inboxDepth: 0),
+                waitingAgents: 0, waitingOn: [], inboxDepth: 0, ledgerCwd: nil,
+                ledgerGitBranch: nil, turnStartedAt: nil),
         ],
         dismissed: [], sidebar: [.session(sessionID, name: "Smoke worker", owner: "Smoke lead")])
 }
@@ -312,6 +313,8 @@ final class Results: @unchecked Sendable {
     var hookWrittenAt: TimeInterval?
     var acked: [(text: String, after: TimeInterval)] = []
     var ackedAt: TimeInterval?
+    var layout: [(text: String, after: TimeInterval)] = []
+    var layoutAt: TimeInterval?
 }
 let results = Results()
 /// The exchanges that must not wait on main, and the one that must.
@@ -339,6 +342,10 @@ DispatchQueue.global().async(group: offMain) {
         replies: 2)
     results.ackedAt = StallClock.now()
 }
+DispatchQueue.global().async(group: offMain) {
+    results.layout = exchange(socketPath, envelope("sidebar.layout"), replies: 1)
+    results.layoutAt = StallClock.now()
+}
 Thread.sleep(forTimeInterval: blockFor)
 // Held on until what doesn't wait on main is through, however slow the machine;
 // if it did wait, these give up and the checks below fail.
@@ -353,8 +360,8 @@ var finished = false
 offMain.notify(queue: .global()) { onMain.notify(queue: .global()) { finished = true } }
 pumpMain(until: { finished }, for: 60)
 // Each reply's log line is written once its send completes: the warm-up's,
-// both status reads' and the files request's.
-pumpMain(until: { logs.all.filter { $0.hasPrefix("[Galaxy/request] ") }.count >= 4 }, for: 30)
+// both status reads', the layout read's and the files request's.
+pumpMain(until: { logs.all.filter { $0.hasPrefix("[Galaxy/request] ") }.count >= 5 }, for: 30)
 
 check("a status read answers while main is blocked") {
     guard let reply = results.status.first, let body = object(reply.text),
@@ -363,6 +370,14 @@ check("a status read answers while main is blocked") {
     print("      status answered after \(StallPolicy.seconds(reply.after))")
     return beforeMainFree(results.statusAt) && body["ok"] as? Bool == true
         && session["id"] as? String == sessionID.uuidString
+}
+
+check("a layout read answers its session's row while main is blocked") {
+    guard let reply = results.layout.first,
+        let items = object(reply.text)?["items"] as? [[String: Any]]
+    else { return false }
+    return beforeMainFree(results.layoutAt) && items.first?["running"] as? Bool == true
+        && items.first?["ledger_session_id"] as? Int == 7
 }
 
 check("a hook event is read while a files request waits on main") {

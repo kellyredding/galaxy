@@ -11,10 +11,20 @@ private LAYOUT = {
   "ok"    => true,
   "items" => [
     {"kind" => "marker", "id" => MARKER, "name" => "Fixes", "emoji" => "🔧", "created_by" => "lead", "yours" => true},
-    {"kind" => "session", "id" => SESSION, "name" => "Worker", "owner" => "lead", "marker_id" => MARKER, "yours" => true},
-    {"kind" => "session", "id" => OTHER, "name" => "notes", "owner" => nil, "marker_id" => MARKER, "yours" => false},
+    {"kind" => "session", "id" => SESSION, "name" => "Worker", "owner" => "lead", "marker_id" => MARKER, "yours" => true,
+     "running" => true, "in_turn" => true, "running_agents" => 2, "waiting_agents" => 1, "locked" => true,
+     "persona" => "builder", "cwd" => "/work/atlas", "git_branch" => "fix/build", "ledger_session_id" => 901,
+     "turn_started_at" => "2027-01-15T08:00:00Z"},
+    {"kind" => "session", "id" => OTHER, "name" => "notes", "owner" => nil, "marker_id" => MARKER, "yours" => false,
+     "running" => false, "in_turn" => false, "running_agents" => 0, "waiting_agents" => 0, "locked" => nil,
+     "persona" => nil, "cwd" => "/work/notes", "git_branch" => nil, "ledger_session_id" => nil,
+     "turn_started_at" => nil},
   ],
 }.to_json
+
+# What a session's item says of its row, beside its place in the sidebar.
+private ROW_FIELDS = %w[running in_turn running_agents waiting_agents locked persona cwd git_branch
+  ledger_session_id turn_started_at]
 
 # Stands in for galaxy.sock: answers sidebar.layout with LAYOUT and every
 # other request with `reply`, keeping every envelope it was sent.
@@ -87,6 +97,30 @@ describe "galaxy session's sidebar commands" do
       _, stdout, _ = galaxy(["help"])
       stdout.should contain("galaxy marker")
     end
+
+    it "names each field of a session's row, and says when each is null" do
+      _, stdout, _ = galaxy(["session", "--help"])
+      section = stdout.split("THE SIDEBAR:")[1].split("WHOAMI:")[0].split.join(" ")
+      ROW_FIELDS.each { |field| section.should contain(%("#{field}")) }
+      section.should contain("running, in_turn, running_agents and waiting_agents, as status has them")
+      section.should contain("locked, null for one never driven")
+      section.should contain("persona, null without one")
+      section.should contain("cwd, the ledger's latest, else the folder it started in")
+      section.should contain("git_branch, null when none is known and HEAD for a detached checkout")
+      section.should contain("ledger_session_id, null until the ledger names the session")
+      section.should contain("turn_started_at, UTC, null outside a turn")
+      section.should contain("git_branch is the one the session's status line last reported, so it can trail the row")
+    end
+
+    it "says the same in the contract comment" do
+      source = File.read(File.join(__DIR__, "../../src/galaxy/sidebar_cli.cr"))
+      contract = source.split("module SidebarCLI")[0].gsub(/\n\s*#/, " ").split.join(" ")
+      ROW_FIELDS.each { |field| contract.should contain(field) }
+      contract.should contain("locked null = never driven")
+      contract.should contain("persona, git_branch, ledger_session_id null = none known")
+      contract.should contain("turn_started_at null = no turn running")
+      contract.should contain("git_branch HEAD = detached")
+    end
   end
 
   describe "layout" do
@@ -96,6 +130,15 @@ describe "galaxy session's sidebar commands" do
       code.should eq(0)
       JSON.parse(stdout)["items"].as_a.size.should eq(3)
       fake.detail("sidebar.layout")["as"].as_s.should eq("lead")
+    ensure
+      fake.try(&.close)
+    end
+
+    it "prints every field of every item as it received it" do
+      fake = FakeSidebar.new
+      code, stdout, _ = galaxy(["session", "layout", "--json"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(0)
+      JSON.parse(stdout)["items"].should eq(JSON.parse(LAYOUT)["items"])
     ensure
       fake.try(&.close)
     end
