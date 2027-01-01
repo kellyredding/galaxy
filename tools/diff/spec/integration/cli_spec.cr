@@ -53,9 +53,7 @@ describe "CLI (galaxy-diff)", tags: "integration" do
 
   it "captures a working-tree diff as valid JSON" do
     with_temp_repo do |repo|
-      File.write(File.join(repo, "f.rb"), "v1\n")
-      git_commit(repo, "init")
-      File.write(File.join(repo, "f.rb"), "v2\n")
+      File.write(File.join(repo, "app.rb"), "v2\n")
 
       result = run_binary(["capture"], chdir: repo)
       result[:status].should eq(0)
@@ -72,17 +70,15 @@ describe "CLI (galaxy-diff)", tags: "integration" do
       )
       doc.metadata.ref_to.should eq("working-tree")
       doc.files.size.should eq(1)
-      doc.files[0].path.should eq("f.rb")
-      doc.files[0].before.should eq("v1\n")
+      doc.files[0].path.should eq("app.rb")
+      doc.files[0].before.should eq("one\ntwo\n")
       doc.files[0].after.should eq("v2\n")
     end
   end
 
   it "captures via --repo flag without requiring chdir" do
     with_temp_repo do |repo|
-      File.write(File.join(repo, "x.rb"), "one\n")
-      git_commit(repo, "init")
-      File.write(File.join(repo, "x.rb"), "two\n")
+      File.write(File.join(repo, "app.rb"), "two\n")
 
       result = run_binary(["capture", "--repo", repo])
       result[:status].should eq(0)
@@ -91,15 +87,12 @@ describe "CLI (galaxy-diff)", tags: "integration" do
         result[:output],
       )
       doc.files.size.should eq(1)
-      doc.files[0].path.should eq("x.rb")
+      doc.files[0].path.should eq("app.rb")
     end
   end
 
   it "handles a bad ref gracefully without crashing" do
     with_temp_repo do |repo|
-      File.write(File.join(repo, "f.rb"), "v1\n")
-      git_commit(repo, "init")
-
       result = run_binary(
         ["capture", "--from", "NONEXISTENT_REF"],
         chdir: repo,

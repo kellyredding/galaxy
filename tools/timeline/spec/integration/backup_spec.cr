@@ -49,11 +49,7 @@ describe "CLI backup command", tags: "integration" do
         File.write(SPEC_GALAXY_DIR / "config.json", shared_config)
 
         # Record an event so the DB has data
-        run_binary([
-          "record", "--ledger-session-id", "1",
-          "--event-type", "session:started",
-          "--source", "test",
-        ])
+        seed_event(event_type: "session:started")
 
         result = run_binary(["backup", "--session-id", "1"])
 

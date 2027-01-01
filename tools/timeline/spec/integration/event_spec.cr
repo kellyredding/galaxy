@@ -2,22 +2,34 @@ require "file_utils"
 require "socket"
 require "../spec_helper"
 
+private def printed_id(result) : Int64
+  result[:status].should eq(0)
+  JSON.parse(result[:output])["id"].as_i64
+end
+
+private def stored(id : Int64) : GalaxyTimeline::Database::Event
+  GalaxyTimeline::Database.get_event(id).not_nil!
+end
+
+# Every column of a row but its id. A column named in `clocked` must hold a
+# time, which differs from one write to the next.
+private def row_of(id : Int64, clocked : Array(String)) : Hash(String, String)
+  row = {} of String => String
+  GalaxyTimeline::Database.open do |db|
+    db.query("SELECT * FROM events WHERE id = ?", id) do |rs|
+      rs.each do
+        rs.column_names.each { |name| row[name] = rs.read.inspect }
+      end
+    end
+  end
+  clocked.each do |name|
+    row[name] = row[name].sub(/\A"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"\z/, "a time")
+  end
+  row.reject("id")
+end
+
 describe "CLI event commands", tags: "integration" do
   describe "record" do
-    it "records an event via CLI" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "manual-test",
-      ])
-
-      result[:status].should eq(0)
-      result[:output].should contain("recorded")
-      result[:output].should contain("session:started")
-      result[:output].should contain("manual-test")
-    end
-
     # A watcher of a driven session reads this ref as the event's row id, to
     # page the timeline from where a notification left off.
     it "publishes timeline.<type> carrying the new row id as its ref" do
@@ -51,30 +63,42 @@ describe "CLI event commands", tags: "integration" do
       end
     end
 
-    it "records an event with detail-data" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "manual-test",
-        "--detail-data", %({"git_branch":"main"}),
-      ])
+    # Other examples set their events up with `seed_event`.
+    it "writes the row seed_event does, with every optional value and with none" do
+      required = [
+        "record", "--ledger-session-id", "1",
+        "--event-type", "context:cleared", "--source", "test-source", "--json",
+      ]
 
-      result[:status].should eq(0)
-      result[:output].should contain("recorded")
-    end
-
-    it "records an event with occurred-at" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "manual-test",
+      id = printed_id(run_binary(required + [
         "--occurred-at", "2026-01-15 10:30:00",
-      ])
+        "--detail-data", %({"cwd":"/tmp"}),
+        "--duration-identifier", "ledger-session-id--1",
+      ]))
+      seeded = seed_event(
+        event_type: "context:cleared",
+        source: "test-source",
+        occurred_at: "2026-01-15 10:30:00",
+        detail_data: %({"cwd":"/tmp"}),
+        duration_identifier: "ledger-session-id--1",
+      )
+      clocked = ["created_at", "updated_at"]
+      row_of(id, clocked).should eq(row_of(seeded, clocked))
+      event = stored(id)
+      event.ledger_session_id.should eq(1)
+      event.event_type.should eq("context:cleared")
+      event.source.should eq("test-source")
+      event.occurred_at.should eq("2026-01-15 10:30:00")
+      event.detail_data.should eq(%({"cwd":"/tmp"}))
+      event.duration_identifier.should eq("ledger-session-id--1")
 
-      result[:status].should eq(0)
-      result[:output].should contain("recorded")
+      id = printed_id(run_binary(required))
+      seeded = seed_event(event_type: "context:cleared", source: "test-source")
+      clocked << "occurred_at"
+      row_of(id, clocked).should eq(row_of(seeded, clocked))
+      stored(id).occurred_at.should eq(stored(id).created_at)
+      stored(id).detail_data.should be_nil
+      stored(id).duration_identifier.should be_nil
     end
 
     # One stored format, because readers parse one format. Galaxy
@@ -93,11 +117,8 @@ describe "CLI event commands", tags: "integration" do
           "--occurred-at", "2026-01-15T10:30:00Z",
         ])[:status].should eq(0)
 
-        result = run_binary([
-          "list", "--ledger-session-id", "9101", "--json",
-        ])
-        JSON.parse(result[:output])["events"][0]["occurred_at"]
-          .as_s.should eq("2026-01-15 10:30:00")
+        GalaxyTimeline::Database.list_events(9101_i64).map(&.occurred_at)
+          .should eq(["2026-01-15 10:30:00"])
       end
 
       it "converts a zoned RFC3339 value to UTC" do
@@ -109,11 +130,8 @@ describe "CLI event commands", tags: "integration" do
           "--occurred-at", "2026-01-15T10:30:00-07:00",
         ])[:status].should eq(0)
 
-        result = run_binary([
-          "list", "--ledger-session-id", "9102", "--json",
-        ])
-        JSON.parse(result[:output])["events"][0]["occurred_at"]
-          .as_s.should eq("2026-01-15 17:30:00")
+        GalaxyTimeline::Database.list_events(9102_i64).map(&.occurred_at)
+          .should eq(["2026-01-15 17:30:00"])
       end
 
       it "leaves a value already in the stored format alone" do
@@ -125,11 +143,8 @@ describe "CLI event commands", tags: "integration" do
           "--occurred-at", "2026-01-15 10:30:00",
         ])[:status].should eq(0)
 
-        result = run_binary([
-          "list", "--ledger-session-id", "9103", "--json",
-        ])
-        JSON.parse(result[:output])["events"][0]["occurred_at"]
-          .as_s.should eq("2026-01-15 10:30:00")
+        GalaxyTimeline::Database.list_events(9103_i64).map(&.occurred_at)
+          .should eq(["2026-01-15 10:30:00"])
       end
 
       it "expands a date to the start of that day" do
@@ -141,11 +156,8 @@ describe "CLI event commands", tags: "integration" do
           "--occurred-at", "2026-01-15",
         ])[:status].should eq(0)
 
-        result = run_binary([
-          "list", "--ledger-session-id", "9104", "--json",
-        ])
-        JSON.parse(result[:output])["events"][0]["occurred_at"]
-          .as_s.should eq("2026-01-15 00:00:00")
+        GalaxyTimeline::Database.list_events(9104_i64).map(&.occurred_at)
+          .should eq(["2026-01-15 00:00:00"])
       end
 
       # Refused rather than stored: an unreadable row is discovered by
@@ -209,20 +221,6 @@ describe "CLI event commands", tags: "integration" do
       result[:error].should contain("invalid")
     end
 
-    it "outputs event ID as JSON with --json flag" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test-source",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["id"].as_i.should be > 0
-    end
-
     it "outputs only JSON with --json (no human text)" do
       result = run_binary([
         "record",
@@ -258,16 +256,8 @@ describe "CLI event commands", tags: "integration" do
       result[:output].should contain("recorded")
 
       # Verify detail_data was stored correctly
-      list_result = run_binary([
-        "list", "--ledger-session-id", "1", "--json",
-      ])
-      event_id = JSON.parse(
-        list_result[:output],
-      )["events"].as_a[0]["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      detail = JSON.parse(parsed["detail_data"].as_s)
+      event = GalaxyTimeline::Database.list_events(1_i64).first
+      detail = JSON.parse(event.detail_data.not_nil!)
       detail["annotations"].as_a.size.should eq(1)
       detail["annotations"].as_a[0]["line"].as_i.should eq(1)
       detail["annotations"].as_a[0]["text"].as_s.should eq("note")
@@ -287,12 +277,7 @@ describe "CLI event commands", tags: "integration" do
         stdin: %({"from":"stdin"}),
       )
 
-      result[:status].should eq(0)
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      detail = JSON.parse(parsed["detail_data"].as_s)
+      detail = JSON.parse(stored(printed_id(result)).detail_data.not_nil!)
       detail["from"].as_s.should eq("stdin")
     end
 
@@ -309,13 +294,8 @@ describe "CLI event commands", tags: "integration" do
         stdin: "   ",
       )
 
-      result[:status].should eq(0)
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
       # detail_data should be nil when stdin is empty/whitespace
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      parsed["detail_data"].as_s?.should be_nil
+      stored(printed_id(result)).detail_data.should be_nil
     end
 
     it "handles large payload via --detail-data-stdin on record" do
@@ -346,53 +326,10 @@ describe "CLI event commands", tags: "integration" do
         stdin: payload,
       )
 
-      result[:status].should eq(0)
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      detail = JSON.parse(parsed["detail_data"].as_s)
+      detail = JSON.parse(stored(printed_id(result)).detail_data.not_nil!)
       detail["snapshot_id"].as_i.should eq(42)
       ann = detail["annotations"].as_a[0]
       ann["line_content"].as_s.size.should eq(10_000)
-    end
-
-    it "records an event with --duration-identifier" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test-source",
-        "--duration-identifier", "ledger-session-id--1",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      # Verify via show
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      parsed["duration_identifier"].as_s.should eq(
-        "ledger-session-id--1",
-      )
-    end
-
-    it "records event with nil duration_identifier by default" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test-source",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      parsed["duration_identifier"].as_s?.should be_nil
     end
 
     it "errors when --duration-identifier has no value" do
@@ -410,84 +347,19 @@ describe "CLI event commands", tags: "integration" do
       )
     end
 
-    it "includes duration_identifier in list JSON output" do
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-        "--duration-identifier", "ledger-session-id--5",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test",
-      ])
-
-      result = run_binary([
-        "list", "--ledger-session-id", "1", "--json",
-      ])
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      events = parsed["events"].as_a
-      events.size.should eq(2)
-      events[0]["duration_identifier"].as_s.should eq(
-        "ledger-session-id--5",
-      )
-      events[1]["duration_identifier"].as_s?.should be_nil
-    end
-
-    it "includes duration_identifier in show JSON output" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-        "--duration-identifier", "scrollback--abc-123",
-        "--json",
-      ])
-
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      parsed["duration_identifier"].as_s.should eq(
-        "scrollback--abc-123",
-      )
-    end
-
     it "shows duration_identifier in human-readable show output" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-        "--duration-identifier", "ledger-session-id--7",
-        "--json",
-      ])
+      id = seed_event(duration_identifier: "ledger-session-id--7")
 
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id])
+      show_result = run_binary(["show", id.to_s])
       show_result[:status].should eq(0)
       show_result[:output].should contain("Duration:")
       show_result[:output].should contain("ledger-session-id--7")
     end
 
     it "omits Duration line when duration_identifier is nil" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test",
-        "--json",
-      ])
+      id = seed_event
 
-      event_id = JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary(["show", event_id])
+      show_result = run_binary(["show", id.to_s])
       show_result[:status].should eq(0)
       show_result[:output].should_not contain("Duration:")
     end
@@ -507,29 +379,6 @@ describe "CLI event commands", tags: "integration" do
       # Should NOT be JSON format
       result[:output].should_not start_with("{")
     end
-
-    it "outputs event ID as JSON with --json and detail-data" do
-      result = run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test-source",
-        "--detail-data", %({"cwd":"/tmp"}),
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      event_id = parsed["id"].as_i
-
-      # Verify the event was actually recorded with detail_data
-      show_result = run_binary([
-        "show", event_id.to_s, "--json",
-      ])
-      show_parsed = JSON.parse(show_result[:output])
-      show_parsed["event_type"].as_s.should eq("context:cleared")
-      show_parsed["detail_data"].as_s.should eq(%({"cwd":"/tmp"}))
-    end
   end
 
   describe "marker" do
@@ -547,43 +396,20 @@ describe "CLI event commands", tags: "integration" do
       )
     end
 
-    it "stores title in detail_data as JSON" do
+    it "stores the title, type and default source, printing the id as JSON" do
       result = run_binary([
         "marker", "Review Iteration 2",
         "--ledger-session-id", "1",
         "--json",
       ])
 
-      result[:status].should eq(0)
-      event_id =
-        JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary([
-        "show", event_id, "--json",
-      ])
-      parsed = JSON.parse(show_result[:output])
-      parsed["event_type"].as_s.should eq(
-        "timeline:marker",
-      )
-      parsed["source"].as_s.should eq(
-        "galaxy-timeline/marker",
-      )
-      detail = JSON.parse(parsed["detail_data"].as_s)
-      detail["title"].as_s.should eq(
-        "Review Iteration 2",
-      )
-    end
-
-    it "outputs event ID as JSON with --json flag" do
-      result = run_binary([
-        "marker", "Phase Start",
-        "--ledger-session-id", "1",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["id"].as_i.should be > 0
+      id = printed_id(result)
+      id.should be > 0
+      event = stored(id)
+      event.event_type.should eq("timeline:marker")
+      event.source.should eq("galaxy-timeline/marker")
+      detail = JSON.parse(event.detail_data.not_nil!)
+      detail["title"].as_s.should eq("Review Iteration 2")
     end
 
     it "accepts --source override" do
@@ -594,17 +420,7 @@ describe "CLI event commands", tags: "integration" do
         "--json",
       ])
 
-      result[:status].should eq(0)
-      event_id =
-        JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary([
-        "show", event_id, "--json",
-      ])
-      parsed = JSON.parse(show_result[:output])
-      parsed["source"].as_s.should eq(
-        "my-workflow/review",
-      )
+      stored(printed_id(result)).source.should eq("my-workflow/review")
     end
 
     it "errors when title is missing" do
@@ -637,68 +453,14 @@ describe "CLI event commands", tags: "integration" do
       result[:status].should_not eq(0)
       result[:error].should contain("invalid")
     end
-
-    it "uses default source when --source not provided" do
-      result = run_binary([
-        "marker", "Default Source Test",
-        "--ledger-session-id", "1",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      event_id =
-        JSON.parse(result[:output])["id"].as_i.to_s
-
-      show_result = run_binary([
-        "show", event_id, "--json",
-      ])
-      parsed = JSON.parse(show_result[:output])
-      parsed["source"].as_s.should eq(
-        "galaxy-timeline/marker",
-      )
-    end
-
-    it "appears in event list filtered by type" do
-      run_binary([
-        "marker", "Phase A",
-        "--ledger-session-id", "1",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-      ])
-
-      result = run_binary([
-        "list",
-        "--ledger-session-id", "1",
-        "--event-type", "timeline:marker",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      events =
-        JSON.parse(result[:output])["events"].as_a
-      events.size.should eq(1)
-      events[0]["event_type"].as_s.should eq(
-        "timeline:marker",
-      )
-    end
   end
 
+  # One example for each filter the database specs prove. --after-id has no
+  # database spec, so all of its proof is here.
   describe "list" do
     it "lists events in human-readable format" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test-source",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test-source-2",
-      ])
+      seed_event(event_type: "session:started", source: "test-source")
+      seed_event(event_type: "context:cleared", source: "test-source-2")
 
       result = run_binary(["list", "--ledger-session-id", "1"])
 
@@ -709,33 +471,29 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "lists events in JSON format" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test-source",
-      ])
+      seed_event(
+        event_type: "session:started",
+        source: "test-source",
+        occurred_at: "2026-01-15 10:00:00",
+        duration_identifier: "ledger-session-id--5",
+      )
+      seed_event(event_type: "context:cleared", occurred_at: "2026-01-15 11:00:00")
 
       result = run_binary(["list", "--ledger-session-id", "1", "--json"])
 
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
       events = parsed["events"].as_a
-      events.size.should eq(1)
+      events.size.should eq(2)
       events[0]["event_type"].as_s.should eq("session:started")
       events[0]["source"].as_s.should eq("test-source")
+      events[0]["duration_identifier"].as_s.should eq("ledger-session-id--5")
+      events[1]["duration_identifier"].as_s?.should be_nil
     end
 
     it "filters by event-type" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test",
-      ])
+      seed_event(event_type: "session:started")
+      seed_event(event_type: "context:cleared")
 
       result = run_binary([
         "list", "--ledger-session-id", "1",
@@ -770,14 +528,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "limits results with --limit" do
-      3.times do
-        run_binary([
-          "record",
-          "--ledger-session-id", "1",
-          "--event-type", "turn:completed",
-          "--source", "test",
-        ])
-      end
+      3.times { seed_event }
 
       result = run_binary([
         "list",
@@ -791,20 +542,8 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "returns most recent first with --reverse" do
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:00:00",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 11:00:00",
-      ])
+      seed_event(occurred_at: "2026-01-15 10:00:00")
+      seed_event(occurred_at: "2026-01-15 11:00:00")
 
       result = run_binary([
         "list",
@@ -823,71 +562,12 @@ describe "CLI event commands", tags: "integration" do
       )
     end
 
-    it "filters by comma-separated --event-type" do
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:failed",
-        "--source", "test",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-      ])
-
-      result = run_binary([
-        "list",
-        "--ledger-session-id", "1",
-        "--event-type",
-        "turn:completed,turn:failed",
-        "--json",
-      ])
-      result[:status].should eq(0)
-      json = JSON.parse(result[:output])
-      events = json["events"].as_a
-      events.size.should eq(2)
-      types = events.map { |e| e["event_type"].as_s }
-      types.should contain("turn:completed")
-      types.should contain("turn:failed")
-    end
-
-    it "combines --limit, --reverse, and --event-type" do
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:00:00",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:01:00",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:02:00",
-      ])
-      run_binary([
-        "record",
-        "--ledger-session-id", "1",
-        "--event-type", "turn:failed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:03:00",
-      ])
+    it "filters by comma-separated --event-type, with --limit and --reverse" do
+      seed_event(event_type: "turn:completed", occurred_at: "2026-01-15 10:00:00")
+      seed_event(event_type: "turn:completed", occurred_at: "2026-01-15 10:02:00")
+      seed_event(event_type: "turn:failed", occurred_at: "2026-01-15 10:03:00")
+      # The newest, so it would lead the two if the types didn't filter.
+      seed_event(event_type: "session:started", occurred_at: "2026-01-15 10:04:00")
 
       result = run_binary([
         "list",
@@ -922,24 +602,9 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "filters by --duration-identifier" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:initiated",
-        "--source", "test",
-        "--duration-identifier", "turn--abc-1",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--duration-identifier", "turn--abc-1",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:initiated",
-        "--source", "test",
-        "--duration-identifier", "turn--abc-2",
-      ])
+      seed_event(event_type: "turn:initiated", duration_identifier: "turn--abc-1")
+      seed_event(event_type: "turn:completed", duration_identifier: "turn--abc-1")
+      seed_event(event_type: "turn:initiated", duration_identifier: "turn--abc-2")
 
       result = run_binary([
         "list", "--ledger-session-id", "1",
@@ -960,13 +625,7 @@ describe "CLI event commands", tags: "integration" do
     describe "--after-id" do
       it "returns only events after the id, in id order" do
         ids = ["2026-01-15 12:00:00", "2026-01-15 09:00:00", "2026-01-15 10:00:00"].map do |at|
-          result = run_binary([
-            "record", "--ledger-session-id", "1",
-            "--event-type", "turn:completed",
-            "--source", "test",
-            "--occurred-at", at, "--json",
-          ])
-          JSON.parse(result[:output])["id"].as_i64
+          seed_event(occurred_at: at)
         end
 
         result = run_binary([
@@ -981,12 +640,7 @@ describe "CLI event commands", tags: "integration" do
       end
 
       it "returns nothing past the newest event" do
-        result = run_binary([
-          "record", "--ledger-session-id", "1",
-          "--event-type", "turn:completed",
-          "--source", "test", "--json",
-        ])
-        id = JSON.parse(result[:output])["id"].as_i64
+        id = seed_event
 
         result = run_binary([
           "list", "--ledger-session-id", "1",
@@ -996,20 +650,9 @@ describe "CLI event commands", tags: "integration" do
       end
 
       it "combines with --event-type" do
-        first = run_binary([
-          "record", "--ledger-session-id", "1",
-          "--event-type", "turn:initiated",
-          "--source", "test", "--json",
-        ])
-        cursor = JSON.parse(first[:output])["id"].as_i64
-        run_binary([
-          "record", "--ledger-session-id", "1",
-          "--event-type", "turn:initiated", "--source", "test",
-        ])
-        run_binary([
-          "record", "--ledger-session-id", "1",
-          "--event-type", "turn:completed", "--source", "test",
-        ])
+        cursor = seed_event(event_type: "turn:initiated")
+        seed_event(event_type: "turn:initiated")
+        seed_event(event_type: "turn:completed")
 
         result = run_binary([
           "list", "--ledger-session-id", "1",
@@ -1031,61 +674,10 @@ describe "CLI event commands", tags: "integration" do
       end
     end
 
-    it "filters by --since with full timestamp" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 09:59:59",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 11:00:00",
-      ])
-
-      result = run_binary([
-        "list", "--ledger-session-id", "1",
-        "--since", "2026-01-15 10:00:00",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      events = JSON.parse(
-        result[:output],
-      )["events"].as_a
-      events.size.should eq(2)
-      events[0]["occurred_at"].as_s.should eq(
-        "2026-01-15 10:00:00",
-      )
-    end
-
     it "expands --since date-only form to start of day" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-14 23:59:59",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 00:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 12:00:00",
-      ])
+      seed_event(occurred_at: "2026-01-14 23:59:59")
+      seed_event(occurred_at: "2026-01-15 00:00:00")
+      seed_event(occurred_at: "2026-01-15 12:00:00")
 
       result = run_binary([
         "list", "--ledger-session-id", "1",
@@ -1098,60 +690,13 @@ describe "CLI event commands", tags: "integration" do
         result[:output],
       )["events"].as_a
       events.size.should eq(2)
-    end
-
-    it "filters by --until with full timestamp" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 09:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 10:00:01",
-      ])
-
-      result = run_binary([
-        "list", "--ledger-session-id", "1",
-        "--until", "2026-01-15 10:00:00",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      events = JSON.parse(
-        result[:output],
-      )["events"].as_a
-      events.size.should eq(2)
+      events[0]["occurred_at"].as_s.should eq("2026-01-15 00:00:00")
     end
 
     it "expands --until date-only form to end of day" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 12:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 23:59:59",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-16 00:00:00",
-      ])
+      seed_event(occurred_at: "2026-01-15 12:00:00")
+      seed_event(occurred_at: "2026-01-15 23:59:59")
+      seed_event(occurred_at: "2026-01-16 00:00:00")
 
       result = run_binary([
         "list", "--ledger-session-id", "1",
@@ -1164,43 +709,6 @@ describe "CLI event commands", tags: "integration" do
         result[:output],
       )["events"].as_a
       events.size.should eq(2)
-    end
-
-    it "filters by --since and --until as a range" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-14 12:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-15 12:00:00",
-      ])
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "turn:completed",
-        "--source", "test",
-        "--occurred-at", "2026-01-16 12:00:00",
-      ])
-
-      result = run_binary([
-        "list", "--ledger-session-id", "1",
-        "--since", "2026-01-15",
-        "--until", "2026-01-15",
-        "--json",
-      ])
-
-      result[:status].should eq(0)
-      events = JSON.parse(
-        result[:output],
-      )["events"].as_a
-      events.size.should eq(1)
-      events[0]["occurred_at"].as_s.should eq(
-        "2026-01-15 12:00:00",
-      )
     end
 
     it "errors on invalid --since format" do
@@ -1268,16 +776,11 @@ describe "CLI event commands", tags: "integration" do
 
   describe "show" do
     it "shows event details in human-readable format" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "galaxy-ledger/hooks/on_startup",
-        "--detail-data", %({"git_branch":"main"}),
-      ])
-
-      # Get the event ID from JSON list
-      list_result = run_binary(["list", "--ledger-session-id", "1", "--json"])
-      event_id = JSON.parse(list_result[:output])["events"].as_a[0]["id"].as_i.to_s
+      event_id = seed_event(
+        event_type: "session:started",
+        source: "galaxy-ledger/hooks/on_startup",
+        detail_data: %({"git_branch":"main"}),
+      ).to_s
 
       result = run_binary(["show", event_id])
 
@@ -1289,15 +792,13 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "shows event details in JSON format" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test-source",
-      ])
-
-      # Get the event ID from JSON list
-      list_result = run_binary(["list", "--ledger-session-id", "1", "--json"])
-      event_id = JSON.parse(list_result[:output])["events"].as_a[0]["id"].as_i.to_s
+      event_id = seed_event(
+        event_type: "session:started",
+        source: "test-source",
+        occurred_at: "2026-01-15 10:30:00",
+        detail_data: %({"git_branch":"main"}),
+        duration_identifier: "scrollback--abc-123",
+      ).to_s
 
       result = run_binary(["show", event_id, "--json"])
 
@@ -1307,6 +808,9 @@ describe "CLI event commands", tags: "integration" do
       parsed["event_type"].as_s.should eq("session:started")
       parsed["source"].as_s.should eq("test-source")
       parsed["ledger_session_id"].as_i.should eq(1)
+      parsed["occurred_at"].as_s.should eq("2026-01-15 10:30:00")
+      parsed["detail_data"].as_s.should eq(%({"git_branch":"main"}))
+      parsed["duration_identifier"].as_s.should eq("scrollback--abc-123")
     end
 
     it "errors when event not found" do
@@ -1326,79 +830,42 @@ describe "CLI event commands", tags: "integration" do
 
   describe "update" do
     it "updates detail_data on an event" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-      ])
-
-      # Get the event ID from JSON list
-      list_result = run_binary(["list", "--ledger-session-id", "1", "--json"])
-      event_id = JSON.parse(list_result[:output])["events"].as_a[0]["id"].as_i.to_s
+      id = seed_event
 
       result = run_binary([
-        "update", event_id,
+        "update", id.to_s,
         "--detail-data", %({"updated":"value"}),
       ])
 
       result[:status].should eq(0)
-      result[:output].should contain("Event ##{event_id} updated")
+      result[:output].should contain("Event ##{id} updated")
 
-      # Verify the update
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      parsed["detail_data"].as_s.should eq(%({"updated":"value"}))
+      stored(id).detail_data.should eq(%({"updated":"value"}))
     end
 
     it "updates detail_data via --detail-data-stdin" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-      ])
-
-      # Get the event ID
-      list_result = run_binary([
-        "list", "--ledger-session-id", "1", "--json",
-      ])
-      event_id = JSON.parse(
-        list_result[:output],
-      )["events"].as_a[0]["id"].as_i.to_s
+      id = seed_event
 
       stdin_data = %({"enriched":"via-stdin","count":42})
       result = run_binary(
-        ["update", event_id, "--detail-data-stdin"],
+        ["update", id.to_s, "--detail-data-stdin"],
         stdin: stdin_data,
       )
 
       result[:status].should eq(0)
       result[:output].should contain("updated")
 
-      # Verify the update
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      detail = JSON.parse(parsed["detail_data"].as_s)
+      detail = JSON.parse(stored(id).detail_data.not_nil!)
       detail["enriched"].as_s.should eq("via-stdin")
       detail["count"].as_i.should eq(42)
     end
 
     it "prefers --detail-data-stdin over --detail-data" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-      ])
-
-      list_result = run_binary([
-        "list", "--ledger-session-id", "1", "--json",
-      ])
-      event_id = JSON.parse(
-        list_result[:output],
-      )["events"].as_a[0]["id"].as_i.to_s
+      id = seed_event
 
       result = run_binary(
         [
-          "update", event_id,
+          "update", id.to_s,
           "--detail-data", %({"from":"arg"}),
           "--detail-data-stdin",
         ],
@@ -1407,31 +874,17 @@ describe "CLI event commands", tags: "integration" do
 
       result[:status].should eq(0)
 
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      detail = JSON.parse(parsed["detail_data"].as_s)
+      detail = JSON.parse(stored(id).detail_data.not_nil!)
       detail["from"].as_s.should eq("stdin")
     end
 
     it "handles empty stdin with --detail-data-stdin" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-        "--detail-data", %({"original":"data"}),
-      ])
-
-      list_result = run_binary([
-        "list", "--ledger-session-id", "1", "--json",
-      ])
-      event_id = JSON.parse(
-        list_result[:output],
-      )["events"].as_a[0]["id"].as_i.to_s
+      id = seed_event(detail_data: %({"original":"data"}))
 
       # Empty stdin — detail_data becomes nil (not set from
       # stdin), update still succeeds
       result = run_binary(
-        ["update", event_id, "--detail-data-stdin"],
+        ["update", id.to_s, "--detail-data-stdin"],
         stdin: "   ",
       )
 
@@ -1440,18 +893,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "handles large payload via --detail-data-stdin" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "context:cleared",
-        "--source", "test",
-      ])
-
-      list_result = run_binary([
-        "list", "--ledger-session-id", "1", "--json",
-      ])
-      event_id = JSON.parse(
-        list_result[:output],
-      )["events"].as_a[0]["id"].as_i.to_s
+      id = seed_event(event_type: "context:cleared")
 
       # Simulate a large handoff payload (~10KB)
       large_content = "x" * 10_000
@@ -1461,16 +903,14 @@ describe "CLI event commands", tags: "integration" do
       }.to_json
 
       result = run_binary(
-        ["update", event_id, "--detail-data-stdin"],
+        ["update", id.to_s, "--detail-data-stdin"],
         stdin: payload,
       )
 
       result[:status].should eq(0)
 
       # Verify the large payload was stored correctly
-      show_result = run_binary(["show", event_id, "--json"])
-      parsed = JSON.parse(show_result[:output])
-      detail = JSON.parse(parsed["detail_data"].as_s)
+      detail = JSON.parse(stored(id).detail_data.not_nil!)
       detail["handoff_content"].as_s.size.should eq(10_000)
       detail["decisions_count"].as_i.should eq(5)
     end
@@ -1485,11 +925,7 @@ describe "CLI event commands", tags: "integration" do
         "--detail-data",
         %({"source":"user","cwd":"/tmp","git_branch":"main"}),
       ])
-
-      record_result[:status].should eq(0)
-      event_id = JSON.parse(
-        record_result[:output],
-      )["id"].as_i.to_s
+      id = printed_id(record_result)
 
       # Phase 2: enrich via --detail-data-stdin (fire-and-forget)
       enriched = {
@@ -1509,20 +945,17 @@ describe "CLI event commands", tags: "integration" do
       }.to_json
 
       update_result = run_binary(
-        ["update", event_id, "--detail-data-stdin"],
+        ["update", id.to_s, "--detail-data-stdin"],
         stdin: enriched,
       )
       update_result[:status].should eq(0)
 
       # Verify: the enriched data replaced the initial data
-      show_result = run_binary(["show", event_id, "--json"])
-      show_parsed = JSON.parse(show_result[:output])
-      show_parsed["event_type"].as_s.should eq("context:cleared")
-      show_parsed["source"].as_s.should eq(
-        "galaxy-ledger/hooks/on_clear",
-      )
+      event = stored(id)
+      event.event_type.should eq("context:cleared")
+      event.source.should eq("galaxy-ledger/hooks/on_clear")
 
-      detail = JSON.parse(show_parsed["detail_data"].as_s)
+      detail = JSON.parse(event.detail_data.not_nil!)
       detail["source"].as_s.should eq("user")
       detail["decisions_count"].as_i.should eq(3)
       detail["learnings_count"].as_i.should eq(2)
@@ -1555,24 +988,14 @@ describe "CLI event commands", tags: "integration" do
 
   describe "delete" do
     it "deletes an event" do
-      run_binary([
-        "record", "--ledger-session-id", "1",
-        "--event-type", "session:started",
-        "--source", "test",
-      ])
+      id = seed_event
 
-      # Get the event ID from JSON list
-      list_result = run_binary(["list", "--ledger-session-id", "1", "--json"])
-      event_id = JSON.parse(list_result[:output])["events"].as_a[0]["id"].as_i.to_s
-
-      result = run_binary(["delete", event_id])
+      result = run_binary(["delete", id.to_s])
 
       result[:status].should eq(0)
-      result[:output].should contain("Event ##{event_id} deleted")
+      result[:output].should contain("Event ##{id} deleted")
 
-      # Verify it's gone
-      list_result2 = run_binary(["list", "--ledger-session-id", "1"])
-      list_result2[:output].should contain("No events")
+      GalaxyTimeline::Database.get_event(id).should be_nil
     end
 
     it "errors when event not found" do

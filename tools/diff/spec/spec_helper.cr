@@ -70,19 +70,32 @@ def run_binary(
   }
 end
 
-# Create a temp git repo for capture specs. Yields the repo
-# path; cleans up afterwards. The repo has `user.email` and
-# `user.name` set so `git commit` works without global
-# config, and starts on the `main` branch for predictable
-# metadata.
+SPEC_REPO_TEMPLATE = (SPEC_CLAUDE_CONFIG_DIR / "repo-template").to_s
+
+# The repository every example starts from: `main`, holding one commit of
+# app.rb. git makes it the first time a spec process asks.
+def repo_template : String
+  return SPEC_REPO_TEMPLATE if Dir.exists?(SPEC_REPO_TEMPLATE)
+
+  Dir.mkdir_p(SPEC_REPO_TEMPLATE)
+  Process.run("git", ["init", "-q", "-b", "main"], chdir: SPEC_REPO_TEMPLATE)
+  # maintenance.auto: without it every `git commit` starts a second git.
+  File.open(File.join(SPEC_REPO_TEMPLATE, ".git", "config"), "a") do |config|
+    config << "[user]\n\temail = t@t.com\n\tname = t\n"
+    config << "[maintenance]\n\tauto = false\n"
+  end
+  File.write(File.join(SPEC_REPO_TEMPLATE, "app.rb"), "one\ntwo\n")
+  git_commit(SPEC_REPO_TEMPLATE, "init")
+  SPEC_REPO_TEMPLATE
+end
+
+# Yields a copy of `repo_template`, made without starting a program, and
+# removes it afterwards.
 def with_temp_repo(&)
   dir = (Path.new(Dir.tempdir) /
          "galaxy-diff-repo-#{Random::Secure.hex(6)}").to_s
-  Dir.mkdir_p(dir)
   begin
-    Process.run("git", ["init", "-q", "-b", "main"], chdir: dir)
-    Process.run("git", ["config", "user.email", "t@t.com"], chdir: dir)
-    Process.run("git", ["config", "user.name", "t"], chdir: dir)
+    FileUtils.cp_r(repo_template, dir)
     yield dir
   ensure
     FileUtils.rm_rf(dir)

@@ -124,6 +124,28 @@ Spec.before_each do
   File.write(SPEC_GALAXY_DIR / "config.json", SPEC_SHARED_CONFIG)
 end
 
+# The row `record` leaves, written by this process. event_spec.cr holds it to
+# the program's.
+def seed_event(
+  event_type : String = "turn:completed",
+  source : String = "test",
+  occurred_at : String? = nil,
+  detail_data : String? = nil,
+  duration_identifier : String? = nil,
+  ledger_session_id : Int64 = 1_i64,
+) : Int64
+  id = GalaxyTimeline::Database.record_event(
+    ledger_session_id,
+    event_type: event_type,
+    source: source,
+    occurred_at: occurred_at,
+    detail_data: detail_data,
+    duration_identifier: duration_identifier,
+  )
+  id.should be > 0
+  id
+end
+
 # Flush WAL to main DB so subprocess connections see recently committed data.
 # Use after Database writes that precede run_binary() subprocess calls.
 def flush_wal
