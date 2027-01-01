@@ -9,11 +9,11 @@ private def build_artifacts_logging_stub : Path
   log_path = SPEC_GALAXY_DIR / "artifacts_invocations.log"
   stub_path = SPEC_GALAXY_DIR / "bin" / "galaxy-artifacts"
 
-  File.write(stub_path, <<-BASH)
-  #!/bin/bash
-  echo "$@" >> "#{log_path}"
+  File.write(stub_path, <<-SH)
+  #!/bin/dash
+  printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
-  BASH
+  SH
   File.chmod(stub_path, 0o755)
 
   log_path
@@ -32,7 +32,7 @@ end
 # spec_helper.cr so later tests aren't affected.
 private def restore_artifacts_noop
   File.write(
-    SPEC_ARTIFACTS_NOOP, "#!/bin/sh\nexit 0\n",
+    SPEC_ARTIFACTS_NOOP, "#!/bin/dash\nexit 0\n",
   )
   File.chmod(SPEC_ARTIFACTS_NOOP, 0o755)
 end
@@ -46,11 +46,11 @@ private def build_timeline_logging_stub : Path
   log_path = SPEC_GALAXY_DIR / "timeline_invocations.log"
   stub_path = SPEC_GALAXY_DIR / "bin" / "galaxy-timeline"
 
-  File.write(stub_path, <<-BASH)
-  #!/bin/bash
-  echo "$@" >> "#{log_path}"
+  File.write(stub_path, <<-SH)
+  #!/bin/dash
+  printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
-  BASH
+  SH
   File.chmod(stub_path, 0o755)
 
   log_path
@@ -145,7 +145,7 @@ end
 # spec_helper.cr so later tests aren't affected.
 private def restore_timeline_noop
   File.write(
-    SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n",
+    SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n",
   )
   File.chmod(SPEC_TIMELINE_NOOP, 0o755)
 end

@@ -63,7 +63,7 @@ module CLITestHelper
     Dir.mkdir_p(dir)
     log = File.join(dir, "open-calls.log")
     fake = File.join(dir, "open")
-    File.write(fake, "#!/bin/sh\necho \"$*\" >> \"#{log}\"\n")
+    File.write(fake, "#!/bin/dash\necho \"$*\" >> \"#{log}\"\n")
     File.chmod(fake, 0o755)
     yield "#{dir}:#{ENV["PATH"]}", log
   ensure
@@ -77,7 +77,7 @@ module CLITestHelper
     with_helper_dir do |dir|
       File.copy(BINARY_PATH, dir / "galaxy")
       level = helper_exit == 0 ? "ok " : "off"
-      write_script(dir / "releasekit-update", "echo '#{level}  the install record'\nexit #{helper_exit}")
+      write_script(dir / "releasekit-update", "echo '#{level}  the install record'\nexit #{helper_exit}", shell: "/bin/dash")
       galaxy_dir = dir / "galaxy-dir"
       Dir.mkdir_p(galaxy_dir / "data" / "backups" / Time.local.to_s("%Y-%m-%d")) if backed_up
       stdout = IO::Memory.new
@@ -145,9 +145,10 @@ module CLITestHelper
       Dir.mkdir_p(root / "elsewhere")
       Dir.mkdir_p(root / "bin")
       write_script(root / "bin" / "open",
-        %(echo "$1" >> "#{root / "open-calls.log"}"\necho "can't open $1" >&2\nexit #{open_exit}))
+        %(echo "$1" >> "#{root / "open-calls.log"}"\necho "can't open $1" >&2\nexit #{open_exit}),
+        shell: "/bin/dash")
       # A persona launch only checks that claude-persona is there.
-      write_script(root / "bin" / "claude-persona", "exit 0")
+      write_script(root / "bin" / "claude-persona", "exit 0", shell: "/bin/dash")
       yield Launcher.new(root)
     end
   end
@@ -637,7 +638,8 @@ describe "galaxy CLI" do
       stdout = IO::Memory.new
       stderr = IO::Memory.new
       # GALAXY_SKIP_CLI is the spec process's own; the binary must run its CLI.
-      env = {"GX" => CLITestHelper::BINARY_PATH, "GALAXY_SKIP_CLI" => nil} of String => String?
+      # BASH_ENV goes too, so bash reads no settings file before the script.
+      env = {"GX" => CLITestHelper::BINARY_PATH, "GALAXY_SKIP_CLI" => nil, "BASH_ENV" => nil} of String => String?
       Process.run("/bin/bash", ["-c", script], env: env, output: stdout, error: stderr)
 
       stdout.to_s.should eq("got one\ngot two\ngot three\n")

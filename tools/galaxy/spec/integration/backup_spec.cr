@@ -21,11 +21,11 @@ module BackupTestHelper
     Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
     File.delete(log_path) if File.exists?(log_path)
 
-    File.write(stub_path, <<-BASH)
-    #!/bin/bash
-    echo "$@" >> "#{log_path}"
+    File.write(stub_path, <<-SH)
+    #!/bin/dash
+    printf '%s\\n' "$*" >> "#{log_path}"
     exit 0
-    BASH
+    SH
     File.chmod(stub_path, 0o755)
 
     {stub_path, log_path}
@@ -42,12 +42,12 @@ module BackupTestHelper
     Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
     File.delete(log_path) if File.exists?(log_path)
 
-    File.write(stub_path, <<-BASH)
-    #!/bin/bash
-    echo "$@" >> "#{log_path}"
+    File.write(stub_path, <<-SH)
+    #!/bin/dash
+    printf '%s\\n' "$*" >> "#{log_path}"
     echo "simulated failure" >&2
     exit 1
-    BASH
+    SH
     File.chmod(stub_path, 0o755)
 
     {stub_path, log_path}

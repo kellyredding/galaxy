@@ -42,12 +42,14 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
+# Stand-ins and helper shells run under dash, because on a busy machine /bin/sh
+# can take seconds to start.
 File.write(
-  SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n",
+  SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n",
 )
 File.chmod(SPEC_TIMELINE_NOOP, 0o755)
 File.write(
-  SPEC_ARTIFACTS_NOOP, "#!/bin/sh\nexit 0\n",
+  SPEC_ARTIFACTS_NOOP, "#!/bin/dash\nexit 0\n",
 )
 File.chmod(SPEC_ARTIFACTS_NOOP, 0o755)
 
@@ -257,7 +259,7 @@ end
 # large number picked out of the air.
 def dead_pid : Int64
   process = Process.new(
-    "/bin/sh",
+    "/bin/dash",
     args: ["-c", "exit 0"],
     output: Process::Redirect::Close,
     error: Process::Redirect::Close,

@@ -42,8 +42,10 @@ end
 START_CHECK = %(if [ "$#" = 1 ] && [ "$1" = --start-check ]; then\n) +
               %(  echo "releasekit-update starts"\n  exit 0\nfi)
 
-def write_script(path : Path, body : String)
-  File.write(path, "#!/bin/sh\n#{START_CHECK}\n#{body}\n")
+# Callers pass /bin/dash, because on a busy machine /bin/sh can take seconds to
+# start; the default stays for the updater's specs.
+def write_script(path : Path, body : String, shell : String = "/bin/sh")
+  File.write(path, "#!#{shell}\n#{START_CHECK}\n#{body}\n")
   File.chmod(path, 0o755)
 end
 

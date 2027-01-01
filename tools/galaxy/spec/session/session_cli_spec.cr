@@ -85,7 +85,7 @@ private def fake_timeline(row : String, after_20 : String? = nil) : String
   script = "#{dir}/galaxy-timeline"
   later = after_20 || row
   File.write(script, <<-SH)
-    #!/bin/sh
+    #!/bin/dash
     after=0
     reverse=no
     while [ $# -gt 0 ]; do
@@ -261,7 +261,7 @@ describe "galaxy session" do
   describe "whoami" do
     it "asks Galaxy which open session holds the caller's ledger session, and prints it" do
       ledger = "#{SPEC_GALAXY_DIR}/fake-ledger-#{Random.rand(1_000_000)}"
-      File.write(ledger, %(#!/bin/sh\n[ "$2" = "--session" ] && [ "$3" = "whoami-env" ] && { echo 43; exit 0; }\nexit 1\n))
+      File.write(ledger, %(#!/bin/dash\n[ "$2" = "--session" ] && [ "$3" = "whoami-env" ] && { echo 43; exit 0; }\nexit 1\n))
       File.chmod(ledger, 0o755)
       fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","name":"galaxy: fixes","owner":null}}) }
 
@@ -279,7 +279,7 @@ describe "galaxy session" do
 
     it "fails without asking Galaxy when nothing places the caller in a session" do
       ledger = "#{SPEC_GALAXY_DIR}/fake-ledger-#{Random.rand(1_000_000)}"
-      File.write(ledger, "#!/bin/sh\nexit 1\n")
+      File.write(ledger, "#!/bin/dash\nexit 1\n")
       File.chmod(ledger, 0o755)
       fake = FakeGalaxy.new { |_e| %({"ok":true}) }
 
@@ -623,7 +623,7 @@ describe "galaxy session" do
       args_log = "#{dir}/args"
       script = "#{dir}/galaxy-timeline"
       File.write(script, <<-SH)
-        #!/bin/sh
+        #!/bin/dash
         echo "$@" > #{args_log}
         echo '{"events":[{"id":12,"event_type":"turn:completed","occurred_at":"2026-11-20 19:39:20","source":"galaxy-ledger","detail_data":"{\\"assistant_response\\":\\"done\\"}"}]}'
         SH

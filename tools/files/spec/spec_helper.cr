@@ -20,9 +20,10 @@ ENV["GALAXY_FILES_SKIP_CLI"] = "1"
 Dir.mkdir_p(SPEC_LEDGER_BIN.parent)
 
 # Stands in for galaxy-ledger: one known agent process, and the ledger's own
-# refusal for any other.
+# refusal for any other. It runs under dash, because on a busy machine /bin/sh
+# can take seconds to start.
 File.write(SPEC_LEDGER_BIN, <<-SH)
-  #!/bin/sh
+  #!/bin/dash
   case "$1" in
     resolve-session)
       if [ "$3" = "#{SPEC_PID}" ]; then echo #{SPEC_LEDGER_SESSION_ID}; exit 0; fi

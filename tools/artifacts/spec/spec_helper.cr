@@ -29,7 +29,9 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
-File.write(SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n")
+# Stand-ins run under dash, because on a busy machine /bin/sh can take seconds
+# to start.
+File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
 File.chmod(SPEC_TIMELINE_NOOP, 0o755)
 
 # Tool-level config (no longer includes backup settings).

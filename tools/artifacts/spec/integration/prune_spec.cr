@@ -56,7 +56,7 @@ private def prune_fake_galaxy(list : String)
   File.write(PRUNE_FAKE_LIST, list)
   File.write(
     PRUNE_FAKE_GALAXY,
-    "#!/bin/sh\ncat '#{PRUNE_FAKE_LIST}'\n",
+    "#!/bin/dash\ncat '#{PRUNE_FAKE_LIST}'\n",
   )
   File.chmod(PRUNE_FAKE_GALAXY, 0o755)
 end
@@ -230,7 +230,7 @@ describe "CLI prune command", tags: "integration" do
     path = prune_seed(11_i64, "driven.txt")
     File.write(
       PRUNE_FAKE_GALAXY,
-      "#!/bin/sh\necho 'Galaxy is not running' >&2\nexit 1\n",
+      "#!/bin/dash\necho 'Galaxy is not running' >&2\nexit 1\n",
     )
     File.chmod(PRUNE_FAKE_GALAXY, 0o755)
     flush_wal

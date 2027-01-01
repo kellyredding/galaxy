@@ -24,7 +24,9 @@ describe Galaxy::CLI do
     end
 
     it "is the version in shard.yml" do
-      Galaxy::VERSION.should eq(`shards version "#{File.join(__DIR__, "../..")}"`.strip)
+      shards = IO::Memory.new
+      Process.run("shards", ["version", File.join(__DIR__, "../..")], output: shards)
+      Galaxy::VERSION.should eq(shards.to_s.strip)
     end
 
     it "is the suite's version in the repository's VERSION" do
@@ -114,17 +116,17 @@ describe Galaxy::CLI do
 
   describe ".exit_code_for" do
     it "returns the exit code of a child that exited" do
-      status = Process.run("sh", args: ["-c", "exit 3"])
+      status = Process.run("/bin/dash", args: ["-c", "exit 3"])
       Galaxy::CLI.exit_code_for(status).should eq(3)
     end
 
     it "returns 0 for a child that succeeded" do
-      status = Process.run("sh", args: ["-c", "exit 0"])
+      status = Process.run("/bin/dash", args: ["-c", "exit 0"])
       Galaxy::CLI.exit_code_for(status).should eq(0)
     end
 
     it "returns 128 + the signal number for a child killed by a signal" do
-      status = Process.run("sh", args: ["-c", "kill -TERM $$"])
+      status = Process.run("/bin/dash", args: ["-c", "kill -TERM $$"])
       Galaxy::CLI.exit_code_for(status).should eq(128 + Signal::TERM.value)
     end
   end

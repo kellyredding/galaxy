@@ -751,7 +751,7 @@ describe "CLI reconcile command", tags: "integration" do
 
         # The shell's open returns once the sweep opens the pipe to read it.
         writer = Process.new(
-          "/bin/sh", ["-c", %(exec 3>"$1"; echo opened; read -r go; echo '{}' >&3), "sh", pipe],
+          "/bin/dash", ["-c", %(exec 3>"$1"; echo opened; read -r go; echo '{}' >&3), "dash", pipe],
           input: Process::Redirect::Pipe, output: Process::Redirect::Pipe,
         )
         resumed = Channel(Nil).new

@@ -399,7 +399,7 @@ describe "CLI artifact commands", tags: "integration" do
                      "galaxy-ledger"
         File.write(
           ledger_bin,
-          "#!/bin/sh\n" \
+          "#!/bin/dash\n" \
           "echo '{\"session_identifiers\":[]}'\n",
         )
         File.chmod(ledger_bin, 0o755)
@@ -466,7 +466,7 @@ describe "CLI artifact commands", tags: "integration" do
                      "galaxy-ledger"
         File.write(
           ledger_bin,
-          "#!/bin/sh\n" \
+          "#!/bin/dash\n" \
           "echo '{\"session_identifiers\":[]}'\n",
         )
         File.chmod(ledger_bin, 0o755)
@@ -529,7 +529,7 @@ describe "CLI artifact commands", tags: "integration" do
                      "galaxy-ledger"
         File.write(
           ledger_bin,
-          "#!/bin/sh\n" \
+          "#!/bin/dash\n" \
           "echo '{\"session_identifiers\":[]}'\n",
         )
         File.chmod(ledger_bin, 0o755)
@@ -591,7 +591,7 @@ describe "CLI artifact commands", tags: "integration" do
                      "galaxy-ledger"
         File.write(
           ledger_bin,
-          "#!/bin/sh\n" \
+          "#!/bin/dash\n" \
           "echo '{\"session_identifiers\":[]}'\n",
         )
         File.chmod(ledger_bin, 0o755)
@@ -1009,7 +1009,7 @@ describe "CLI artifact commands", tags: "integration" do
                      "galaxy-ledger"
         File.write(
           ledger_bin,
-          "#!/bin/sh\n" \
+          "#!/bin/dash\n" \
           "echo '{\"session_identifiers\":[]}'\n",
         )
         File.chmod(ledger_bin, 0o755)
@@ -1084,7 +1084,7 @@ describe "CLI artifact commands", tags: "integration" do
                      "galaxy-ledger"
         File.write(
           ledger_bin,
-          "#!/bin/sh\n" \
+          "#!/bin/dash\n" \
           "echo '{\"session_identifiers\":[]}'\n",
         )
         File.chmod(ledger_bin, 0o755)
