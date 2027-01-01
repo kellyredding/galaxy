@@ -27,7 +27,7 @@ end
 describe "CLI prune commands", tags: "integration" do
   describe "prune --help" do
     it "shows help text" do
-      result = run_binary(["prune", "-h"])
+      result = run_here(["prune", "-h"])
 
       result[:status].should eq(0)
       result[:output].should contain("galaxy-ledger prune")
@@ -39,7 +39,7 @@ describe "CLI prune commands", tags: "integration" do
 
   describe "prune (no flags)" do
     it "shows help when no flags given" do
-      result = run_binary(["prune"])
+      result = run_here(["prune"])
 
       result[:status].should eq(0)
       result[:output].should contain("galaxy-ledger prune")
@@ -54,7 +54,7 @@ describe "CLI prune commands", tags: "integration" do
       recent_date = (Time.utc - 1.day).to_s("%Y-%m-%d %H:%M:%S")
       seed_prune_session("summary-recent", recent_date)
 
-      result = run_binary(["prune", "--summary"])
+      result = run_here(["prune", "--summary"])
 
       result[:status].should eq(0)
       result[:output].should contain("Prunable session data")
@@ -71,7 +71,7 @@ describe "CLI prune commands", tags: "integration" do
       old_date = (Time.utc - 100.days).to_s("%Y-%m-%d %H:%M:%S")
       seed_prune_session("summary-skip-zeros", old_date)
 
-      result = run_binary(["prune", "--summary"])
+      result = run_here(["prune", "--summary"])
 
       result[:status].should eq(0)
       # 3m should appear (100 > 90 days)
@@ -86,7 +86,7 @@ describe "CLI prune commands", tags: "integration" do
       old_date = (Time.utc - 60.days).to_s("%Y-%m-%d %H:%M:%S")
       old_id = seed_prune_session("preview-test", old_date)
 
-      result = run_binary(["prune", "--older-than", "1m"])
+      result = run_here(["prune", "--older-than", "1m"])
 
       result[:status].should eq(0)
       result[:output].should contain("Would prune:")
@@ -103,7 +103,7 @@ describe "CLI prune commands", tags: "integration" do
       recent_date = (Time.utc - 1.day).to_s("%Y-%m-%d %H:%M:%S")
       seed_prune_session("preview-nothing", recent_date)
 
-      result = run_binary(["prune", "--older-than", "1m"])
+      result = run_here(["prune", "--older-than", "1m"])
 
       result[:status].should eq(0)
       result[:output].should contain("Nothing to prune")
@@ -131,7 +131,7 @@ describe "CLI prune commands", tags: "integration" do
       old_date = (Time.utc - 60.days).to_s("%Y-%m-%d %H:%M:%S")
       old_id = seed_prune_session("apply-preserve", old_date)
 
-      run_binary(["prune", "--older-than", "1m", "--apply"])
+      run_here(["prune", "--older-than", "1m", "--apply"])
 
       # Session record preserved
       session = GalaxyLedger::Database.get_session_by_id(old_id)
@@ -155,7 +155,7 @@ describe "CLI prune commands", tags: "integration" do
       recent_date = (Time.utc - 1.day).to_s("%Y-%m-%d %H:%M:%S")
       recent_id = seed_prune_session("apply-recent", recent_date)
 
-      run_binary(["prune", "--older-than", "1m", "--apply"])
+      run_here(["prune", "--older-than", "1m", "--apply"])
 
       # Recent session should be untouched
       GalaxyLedger::Database.session_files(recent_id).size.should eq(1)

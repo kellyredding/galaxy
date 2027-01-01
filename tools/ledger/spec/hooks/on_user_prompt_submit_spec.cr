@@ -12,7 +12,7 @@ describe "OnUserPromptSubmit GALAXY_SKIP_HOOKS" do
       "hook_event_name" => "UserPromptSubmit",
     }.to_json
 
-    result = run_binary(["on-user-prompt-submit"], stdin: input)
+    result = run_here(["on-user-prompt-submit"], stdin: input)
     result[:status].should eq(0)
   ensure
     ENV.delete("GALAXY_SKIP_HOOKS")
@@ -32,7 +32,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(["on-user-prompt-submit"], stdin: input)
+      result = run_here(["on-user-prompt-submit"], stdin: input)
       result[:status].should eq(0)
     end
 
@@ -45,7 +45,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(["on-user-prompt-submit"], stdin: input)
+      result = run_here(["on-user-prompt-submit"], stdin: input)
       result[:status].should eq(0)
     end
 
@@ -58,7 +58,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(["on-user-prompt-submit"], stdin: input)
+      result = run_here(["on-user-prompt-submit"], stdin: input)
       result[:status].should eq(0)
     end
 
@@ -75,7 +75,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
           "hook_event_name" => "UserPromptSubmit",
         }.to_json
 
-        result = run_binary(
+        result = run_here(
           ["on-user-prompt-submit"],
           stdin: input,
         )
@@ -92,13 +92,13 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(["on-user-prompt-submit"], stdin: input)
+      result = run_here(["on-user-prompt-submit"], stdin: input)
       result[:status].should eq(0)
     end
 
     describe "with missing or invalid input" do
       it "handles empty input gracefully" do
-        result = run_binary(
+        result = run_here(
           ["on-user-prompt-submit"],
           stdin: "",
         )
@@ -106,7 +106,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
       end
 
       it "handles invalid JSON gracefully" do
-        result = run_binary(
+        result = run_here(
           ["on-user-prompt-submit"],
           stdin: "not json",
         )
@@ -118,7 +118,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
           "prompt" => "Some user message",
         }.to_json
 
-        result = run_binary(
+        result = run_here(
           ["on-user-prompt-submit"],
           stdin: input,
         )
@@ -132,7 +132,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
           "session_id" => session_id,
         }.to_json
 
-        result = run_binary(
+        result = run_here(
           ["on-user-prompt-submit"],
           stdin: input,
         )
@@ -203,7 +203,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-user-prompt-submit"],
         stdin: input,
       )
@@ -235,7 +235,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-user-prompt-submit"],
         stdin: input,
       )
@@ -275,7 +275,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-user-prompt-submit"],
         stdin: input,
       )
@@ -304,7 +304,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["on-user-prompt-submit"],
         stdin: input,
       )
@@ -327,7 +327,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "prompt"          => "First message starts the turn",
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
-      run_binary(
+      run_here(
         ["on-user-prompt-submit"],
         stdin: input1,
       )
@@ -344,7 +344,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "prompt"          => "Also check the tests please",
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
-      run_binary(
+      run_here(
         ["on-user-prompt-submit"],
         stdin: input2,
       )
@@ -373,7 +373,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "prompt"          => "First turn message here",
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
-      run_binary(
+      run_here(
         ["on-user-prompt-submit"],
         stdin: input1,
       )
@@ -394,7 +394,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
         "prompt"          => "Second turn after idle",
         "hook_event_name" => "UserPromptSubmit",
       }.to_json
-      run_binary(
+      run_here(
         ["on-user-prompt-submit"],
         stdin: input2,
       )
@@ -412,7 +412,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
 
   describe "CLI help" do
     it "shows help with -h flag" do
-      result = run_binary(["on-user-prompt-submit", "-h"])
+      result = run_here(["on-user-prompt-submit", "-h"])
       result[:status].should eq(0)
 
       result[:output].should contain("on-user-prompt-submit")
@@ -423,7 +423,7 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
     end
 
     it "shows help with --help flag" do
-      result = run_binary(
+      result = run_here(
         ["on-user-prompt-submit", "--help"],
       )
       result[:status].should eq(0)

@@ -24,7 +24,7 @@ describe "CLI Integration - read-usage" do
 end
 
 private def set_lead_cost(*flags : String)
-  run_binary(["set-lead-cost"] + flags.to_a)
+  run_here(["set-lead-cost"] + flags.to_a)
 end
 
 private def lead_cost(lid : Int64, date : String) : {Float64, Float64, Float64}
@@ -41,7 +41,7 @@ describe "CLI Integration - set-lead-cost" do
     lid = GalaxyLedger::Database.create_session("lead-conv-a")
     flush_wal
 
-    result = set_lead_cost("--session", "lead-conv-a", "--date", "2026-12-14", "--cost", "12.7953674", "--total", "30")
+    result = run_binary(["set-lead-cost", "--session", "lead-conv-a", "--date", "2026-12-14", "--cost", "12.7953674", "--total", "30"])
 
     result[:status].should eq(0)
     json = JSON.parse(result[:output])
@@ -89,7 +89,7 @@ describe "CLI Integration - set-lead-cost" do
   end
 
   it "exits 2 for a conversation the ledger doesn't know" do
-    result = set_lead_cost("--session", "lead-conv-unknown", "--date", "2026-12-14", "--cost", "1", "--total", "1")
+    result = run_binary(["set-lead-cost", "--session", "lead-conv-unknown", "--date", "2026-12-14", "--cost", "1", "--total", "1"])
     result[:status].should eq(2)
     result[:error].should contain("Error:")
   end
@@ -119,7 +119,7 @@ describe "CLI Integration - set-lead-cost" do
 
     set_lead_cost("--session", "lead-conv-f", "--date", today, "--cost", "2.50", "--total", "2.50")[:status].should eq(0)
 
-    run_binary(["spend", "#{today}..#{today}"])[:output].should contain("Total Cost:       $7.50")
+    run_here(["spend", "#{today}..#{today}"])[:output].should contain("Total Cost:       $7.50")
   end
 end
 
@@ -156,12 +156,12 @@ describe "CLI Integration - backfill-usage" do
     with_transcript_dir do |dir|
       seed_backfill_fixture(dir)
 
-      result = run_binary(["backfill-usage", "--since", "2026-12-01", "--projects-dir", dir.to_s])
+      result = run_here(["backfill-usage", "--since", "2026-12-01", "--projects-dir", dir.to_s])
 
       result[:status].should eq(0)
       result[:output].should contain("1 files in 1 sessions")
       result[:output].should contain("Spend counts transcript tokens from 2026-12-01 (was 2026-12-10)")
-      run_binary(["spend", "2026-12-05..2026-12-05"])[:output].should contain("Total Tokens:     4,008,338,428")
+      run_here(["spend", "2026-12-05..2026-12-05"])[:output].should contain("Total Tokens:     4,008,338,428")
     end
   end
 

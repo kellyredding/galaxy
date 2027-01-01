@@ -55,11 +55,9 @@ private def read_backup_log(
   File.read_lines(log_path).reject(&.empty?)
 end
 
-# Restore the galaxy stub to a no-op so logging stubs don't
-# leak into other test files.
-private def restore_galaxy_noop
-  File.write(SPEC_GALAXY_NOOP, "#!/bin/dash\nexit 0\n")
-  File.chmod(SPEC_GALAXY_NOOP, 0o755)
+# Take the stub away so it doesn't leak into other test files.
+private def remove_galaxy_stub
+  File.delete?(SPEC_GALAXY_NOOP)
 end
 
 describe "Backup integration: on-startup" do
@@ -92,11 +90,24 @@ describe "Backup integration: on-startup" do
       )
     ensure
       File.delete(log_path) if log_path && File.exists?(log_path)
-      restore_galaxy_noop
+      remove_galaxy_stub
     end
   end
 
   describe "backup failure" do
+    it "does not crash the hook when galaxy isn't there, and says so" do
+      File.exists?(SPEC_GALAXY_NOOP).should be_false
+      session_id = "backup-missing-#{Random.rand(100000)}"
+
+      result = run_binary(["on-startup"], stdin: {"session_id" => session_id}.to_json)
+
+      result[:status].should eq(0)
+      JSON.parse(result[:output])["hookSpecificOutput"]["hookEventName"].should eq("SessionStart")
+      GalaxyLedger::Database.resolve_session_identifier(session_id).should_not be_nil
+      result[:error].should start_with("[galaxy-ledger] Backup error: ")
+      result[:error].lines.size.should eq(1)
+    end
+
     it "does not crash the hook when galaxy backups create fails" do
       stub_path, log_path = build_failing_galaxy_stub
 
@@ -127,7 +138,7 @@ describe "Backup integration: on-startup" do
       result[:error].should contain("Backup failed")
     ensure
       File.delete(log_path) if log_path && File.exists?(log_path)
-      restore_galaxy_noop
+      remove_galaxy_stub
     end
   end
 
@@ -174,7 +185,7 @@ describe "Backup integration: on-startup" do
         backup_lines.should eq(["backups create --if-due --session-id #{old_ledger_id}"])
       ensure
         File.delete(log_path) if log_path && File.exists?(log_path)
-        restore_galaxy_noop
+        remove_galaxy_stub
       end
     end
   end

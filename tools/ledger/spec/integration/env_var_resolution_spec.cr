@@ -52,19 +52,16 @@ private def recorded_details(log : Path, ledger_session_id : Int64, type : Strin
   end.to_a
 end
 
-# Swap the no-op agents binary for one that logs each call's arguments, and
-# yield the log path; restored afterwards, as with_recorded_timeline does.
+# Install an agents program that logs each call's arguments, and yield the log
+# path; taken away afterwards, as with_recorded_timeline's is.
 private def with_recorded_agents(&)
   log = Path.new(Dir.tempdir) / "galaxy-ledger-agents-#{Random.rand(100000)}.log"
   File.write(log, "")
-  File.write(SPEC_AGENTS_NOOP, "#!/bin/dash\ncat > /dev/null\necho \"$*\" >> #{Process.quote(log.to_s)}\n")
-  File.chmod(SPEC_AGENTS_NOOP, 0o755)
+  script = "#!/bin/dash\ncat > /dev/null\necho \"$*\" >> #{Process.quote(log.to_s)}\n"
 
   begin
-    yield log
+    with_stand_in(SPEC_AGENTS_NOOP, script) { yield log }
   ensure
-    File.write(SPEC_AGENTS_NOOP, "#!/bin/dash\nexit 0\n")
-    File.chmod(SPEC_AGENTS_NOOP, 0o755)
     File.delete(log) if File.exists?(log)
   end
 end

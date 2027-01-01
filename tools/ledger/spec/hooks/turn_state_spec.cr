@@ -148,6 +148,8 @@ describe GalaxyLedger::Hooks::TurnState do
   end
 
   describe ".close_orphan" do
+    around_each { |example| with_silent_timeline { example.run } }
+
     it "deletes the state file when present" do
       GalaxyLedger::Hooks::TurnState.write(
         test_session_id,
@@ -296,6 +298,8 @@ describe GalaxyLedger::Hooks::TurnState do
 
   describe ".open_pending" do
     open_sid = "open-pending-#{Random.rand(100000)}"
+
+    around_each { |example| with_silent_timeline { example.run } }
 
     after_each do
       GalaxyLedger::Hooks::TurnState.delete(open_sid)

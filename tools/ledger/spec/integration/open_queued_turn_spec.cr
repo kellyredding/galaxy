@@ -8,7 +8,7 @@ require "../spec_helper"
 describe "CLI Integration: open-queued-turn" do
   describe "help" do
     it "shows help with --help flag" do
-      result = run_binary(["open-queued-turn", "--help"])
+      result = run_here(["open-queued-turn", "--help"])
       result[:output].should contain(
         "galaxy-ledger open-queued-turn",
       )
@@ -18,7 +18,7 @@ describe "CLI Integration: open-queued-turn" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["open-queued-turn", "-h"])
+      result = run_here(["open-queued-turn", "-h"])
       result[:output].should contain(
         "galaxy-ledger open-queued-turn",
       )
@@ -43,6 +43,8 @@ describe "CLI Integration: open-queued-turn" do
   end
 
   describe "opening a turn" do
+    around_each { |example| with_silent_timeline { example.run } }
+
     it "opens the turn the stashed prompt becomes" do
       sid = "oqt-open-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)

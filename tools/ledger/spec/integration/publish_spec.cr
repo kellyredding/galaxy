@@ -9,7 +9,7 @@ end
 describe "CLI Integration: publish" do
   describe "help" do
     it "shows help with --help flag" do
-      result = run_binary(["publish", "--help"])
+      result = run_here(["publish", "--help"])
       result[:output].should contain("galaxy-ledger publish")
       result[:output].should contain("--event")
       result[:output].should contain("--pid")
@@ -17,7 +17,7 @@ describe "CLI Integration: publish" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["publish", "-h"])
+      result = run_here(["publish", "-h"])
       result[:output].should contain("galaxy-ledger publish")
       result[:status].should eq(0)
     end
@@ -62,7 +62,7 @@ describe "CLI Integration: publish" do
       session_id = "publish-ok-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["publish", "--event", "session.metrics", "--session", session_id])
+      result = run_here(["publish", "--event", "session.metrics", "--session", session_id])
       result[:status].should eq(0)
     end
 
@@ -70,7 +70,7 @@ describe "CLI Integration: publish" do
       session_id = "publish-ref-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["publish", "--event", "snapshot.created", "--session", session_id, "--ref", "3"])
+      result = run_here(["publish", "--event", "snapshot.created", "--session", session_id, "--ref", "3"])
       result[:status].should eq(0)
     end
   end

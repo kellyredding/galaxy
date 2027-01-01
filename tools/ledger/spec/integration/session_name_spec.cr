@@ -35,14 +35,14 @@ end
 describe "CLI Integration - session-name" do
   describe "help" do
     it "shows help with --help flag" do
-      result = run_binary(["session-name", "--help"])
+      result = run_here(["session-name", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("Usage:")
       result[:output].should contain("--pid PID")
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["session-name", "-h"])
+      result = run_here(["session-name", "-h"])
       result[:status].should eq(0)
       result[:output].should contain("Usage:")
     end
@@ -99,7 +99,7 @@ describe "CLI Integration - session-name" do
 
       flush_wal
 
-      result = run_binary(["session-name", "--pid", "70002"])
+      result = run_here(["session-name", "--pid", "70002"])
       result[:status].should eq(0)
       result[:output].strip.should eq("second-name")
     end
@@ -119,7 +119,7 @@ describe "CLI Integration - session-name" do
       )
       flush_wal
 
-      result = run_binary(["session-name", "--pid", "70006"])
+      result = run_here(["session-name", "--pid", "70006"])
       result[:status].should eq(0)
       result[:output].strip.should eq("found-it")
     end
@@ -132,7 +132,7 @@ describe "CLI Integration - session-name" do
         custom_title: nil,
       )
 
-      result = run_binary(["session-name", "--pid", "70003"])
+      result = run_here(["session-name", "--pid", "70003"])
       result[:status].should eq(0)
       result[:output].strip.should eq("(unnamed)")
     end
@@ -146,7 +146,7 @@ describe "CLI Integration - session-name" do
       )
       flush_wal
 
-      result = run_binary(["session-name", "--pid", "70004"])
+      result = run_here(["session-name", "--pid", "70004"])
       result[:status].should eq(0)
       result[:output].strip.should eq("(unnamed)")
     end
@@ -161,7 +161,7 @@ describe "CLI Integration - session-name" do
       )
       flush_wal
 
-      result = run_binary(["session-name", "--pid", "70005"])
+      result = run_here(["session-name", "--pid", "70005"])
       result[:status].should eq(0)
       result[:output].strip.should eq("(unnamed)")
     end

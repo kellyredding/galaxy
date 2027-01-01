@@ -181,7 +181,7 @@ end
 
 describe "OnPermissionRequest help" do
   it "shows help with --help flag" do
-    result = run_binary(
+    result = run_here(
       ["on-permission-request", "--help"],
     )
     result[:status].should eq(0)
@@ -189,7 +189,7 @@ describe "OnPermissionRequest help" do
   end
 
   it "shows help with -h flag" do
-    result = run_binary(
+    result = run_here(
       ["on-permission-request", "-h"],
     )
     result[:status].should eq(0)

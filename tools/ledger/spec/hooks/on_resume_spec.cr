@@ -577,18 +577,16 @@ describe "OnResume orphan cleanup" do
     GalaxyLedger::Database.create_session(resolved_id)
     talked_to = GalaxyLedger::Database.create_session(
       "resume-guardrail-turn-#{Random.rand(10000)}", claude_pid: Process.pid.to_i64)
-    File.write(SPEC_TIMELINE_NOOP, <<-SH)
+    script = <<-SH
     #!/bin/dash
     case "$*" in
       "list --ledger-session-id #{talked_to} --event-type turn:initiated "*) echo '{"events":[{"id":1}]}' ;;
     esac
     SH
 
-    begin
+    with_stand_in(SPEC_TIMELINE_NOOP, script) do
       run_binary(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
       GalaxyLedger::Database.get_session_by_id(talked_to).should_not be_nil
-    ensure
-      File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
     end
   end
 

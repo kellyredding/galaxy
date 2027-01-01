@@ -667,6 +667,8 @@ describe "OnStop turn state consumption" do
   test_session_id = "stop-turn-test-#{Random.rand(100000)}"
   ledger_session_id = 0_i64
 
+  around_each { |example| with_silent_timeline { example.run } }
+
   before_each do
     GalaxyLedger::Database.delete_session(test_session_id)
     ledger_session_id = GalaxyLedger::Database.create_session(
@@ -1258,7 +1260,7 @@ end
 
 describe "OnStop CLI help" do
   it "shows help with -h flag" do
-    result = run_binary(["on-stop", "-h"])
+    result = run_here(["on-stop", "-h"])
     result[:status].should eq(0)
 
     result[:output].should contain("on-stop")
@@ -1267,7 +1269,7 @@ describe "OnStop CLI help" do
   end
 
   it "shows help with --help flag" do
-    result = run_binary(["on-stop", "--help"])
+    result = run_here(["on-stop", "--help"])
     result[:status].should eq(0)
     result[:output].should contain("on-stop")
   end

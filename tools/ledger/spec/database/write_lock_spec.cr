@@ -106,28 +106,59 @@ private def with_migrations(
   end
 end
 
-# Another process takes the write lock, writes, holds it for `hold`, then
-# commits. Returns once the lock is held, with the process to wait on.
-private def hold_write_lock(sql : String, hold : Time::Span) : Process
-  db_path = GalaxyLedger::Database.database_path.to_s
-  # Probing the lock from here would leave a failed statement that
-  # crystal-sqlite3 raises again on close, so the holder says when it has it.
-  marker = "#{db_path}.locked"
-  File.delete(marker) if File.exists?(marker)
-  script = "PRAGMA busy_timeout=5000;\nBEGIN IMMEDIATE;\n#{sql};\n" \
-           ".shell touch '#{marker}'\n.shell sleep #{hold.total_seconds}\nCOMMIT;\n"
-  holder = Process.new("sqlite3", [db_path],
-    input: IO::Memory.new(script),
-    output: Process::Redirect::Close,
-    error: Process::Redirect::Inherit)
-
-  deadline = Time.monotonic + 1.minute
-  until File.exists?(marker) || Time.monotonic > deadline
-    sleep 10.milliseconds
+# SQLite's record of the file system it works through. A connection calls its
+# sleep between tries at a held lock.
+lib LibSQLiteVFS
+  struct VFS
+    version, file_size, max_path : Int32
+    next_vfs : VFS*
+    name : UInt8*
+    app_data : Void*
+    open, delete, access, full_pathname, dl_open, dl_error, dl_sym, dl_close, randomness : Void*
+    sleep : (VFS*, Int32) -> Int32
+    current_time, get_last_error, current_time_int64 : Void*
+    set_system_call, get_system_call, next_system_call : Void*
   end
-  raise "the write lock was never taken" unless File.exists?(marker)
-  File.delete(marker)
-  holder
+
+  fun find = sqlite3_vfs_find(name : UInt8*) : VFS*
+  fun register = sqlite3_vfs_register(vfs : VFS*, make_default : Int32) : Int32
+  fun unregister = sqlite3_vfs_unregister(vfs : VFS*) : Int32
+end
+
+# Takes the place of that sleep, without sleeping: what a writer has asked to
+# wait is counted, and `release` runs once it comes to `hold`.
+private module BusyWriter
+  class_property asked = Time::Span.zero
+  class_property hold = Time::Span.zero
+  class_property release : Proc(Nil)?
+
+  def self.asks(wait : Time::Span)
+    self.asked += wait
+    return unless asked >= hold && (due = release)
+
+    self.release = nil
+    due.call
+  end
+
+  # Runs the block with connections opened in it sleeping here.
+  def self.watch(hold : Time::Span, release : Proc(Nil), &)
+    self.asked = Time::Span.zero
+    self.hold = hold
+    self.release = release
+    vfs = Pointer(LibSQLiteVFS::VFS).malloc(1)
+    vfs.value = LibSQLiteVFS.find(nil).value
+    vfs.value.name = "spec-busy-writer".to_unsafe
+    vfs.value.sleep = ->(_vfs : LibSQLiteVFS::VFS*, microseconds : Int32) do
+      BusyWriter.asks(microseconds.microseconds)
+      microseconds
+    end
+    LibSQLiteVFS.register(vfs, 1)
+    begin
+      yield
+    ensure
+      LibSQLiteVFS.unregister(vfs)
+    end
+  end
 end
 
 describe "the write lock" do
@@ -236,24 +267,32 @@ describe "the write lock" do
   describe "registration" do
     it "waits out another writer instead of failing, and both land" do
       ledger_session_id = GalaxyLedger::Database.create_session("first")
-      holder = hold_write_lock(
-        "INSERT INTO ledger_session_identifiers (ledger_session_id, session_identifier) " \
-        "VALUES (#{ledger_session_id}, 'other-writer')",
-        hold: 1.second,
-      )
 
-      waited = Time.measure do
-        GalaxyLedger::Database.register_session_identifier(ledger_session_id, "this-writer")
-      end
-      holder.wait.success?.should be_true
+      DB.open(GalaxyLedger::Database.connection_uri) do |other_writer|
+        other_writer.using_connection do |held|
+          held.exec("BEGIN IMMEDIATE")
+          held.exec(
+            "INSERT INTO ledger_session_identifiers (ledger_session_id, session_identifier) " \
+            "VALUES (?, 'other-writer')", ledger_session_id)
+          committed = false
+          commit = -> do
+            held.exec("COMMIT")
+            committed = true
+          end
 
-      landed = GalaxyLedger::Database.session_identifiers(ledger_session_id).sort
-      # Giving up once the 5 second busy timeout is spent is what the product
-      # does, so a holder that slow proves nothing. Giving up sooner is a fault.
-      if !landed.includes?("this-writer") && waited >= 4.9.seconds
-        pending!("the write lock was held past the busy timeout")
+          # The lock goes only once this writer has asked to wait a second.
+          BusyWriter.watch(hold: 1.second, release: commit) do
+            GalaxyLedger::Database.register_session_identifier(ledger_session_id, "this-writer")
+          end
+
+          waited_it_out = committed
+          commit.call unless committed
+          waited_it_out.should be_true
+        end
       end
-      landed.should eq(["first", "other-writer", "this-writer"])
+
+      GalaxyLedger::Database.session_identifiers(ledger_session_id).sort
+        .should eq(["first", "other-writer", "this-writer"])
     end
   end
 end

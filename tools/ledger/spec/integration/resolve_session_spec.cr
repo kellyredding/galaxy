@@ -3,7 +3,7 @@ require "../spec_helper"
 describe "CLI Integration: resolve-session" do
   describe "help" do
     it "shows help with --help flag" do
-      result = run_binary(["resolve-session", "--help"])
+      result = run_here(["resolve-session", "--help"])
       result[:output].should contain("galaxy-ledger resolve-session")
       result[:output].should contain("--pid")
       result[:output].should contain("--session")
@@ -11,7 +11,7 @@ describe "CLI Integration: resolve-session" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["resolve-session", "-h"])
+      result = run_here(["resolve-session", "-h"])
       result[:output].should contain("galaxy-ledger resolve-session")
       result[:status].should eq(0)
     end
@@ -61,7 +61,7 @@ describe "CLI Integration: resolve-session" do
 
       flush_wal
 
-      result = run_binary(["resolve-session", "--session", session_id])
+      result = run_here(["resolve-session", "--session", session_id])
       result[:status].should eq(0)
       result[:output].strip.should eq(ledger_session_id.to_s)
     end
@@ -77,7 +77,7 @@ describe "CLI Integration: resolve-session" do
 
       flush_wal
 
-      result = run_binary(["resolve-session", "--session", resumed_id])
+      result = run_here(["resolve-session", "--session", resumed_id])
       result[:status].should eq(0)
       result[:output].strip.should eq(ledger_session_id.to_s)
     end

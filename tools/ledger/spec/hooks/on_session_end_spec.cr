@@ -91,10 +91,13 @@ describe "OnSessionEnd session resolution" do
       ledger_id, session_identifier: "end-forked-#{Random.rand(10000)}")
     GalaxyLedger::Hooks::TurnState.write(left_behind, "uuid-left", "message")
 
-    result = run_binary(["on-session-end"], stdin: {
-      "session_id" => left_behind,
-      "cwd"        => "/tmp",
-    }.to_json)
+    # So that closing the turn, were it tried, would take its file.
+    result = with_silent_timeline do
+      run_binary(["on-session-end"], stdin: {
+        "session_id" => left_behind,
+        "cwd"        => "/tmp",
+      }.to_json)
+    end
     result[:status].should eq(0)
 
     # Returned before closing anything out.
@@ -195,6 +198,8 @@ describe "OnSessionEnd timeline recording" do
 end
 
 describe "OnSessionEnd orphan turn cleanup" do
+  around_each { |example| with_silent_timeline { example.run } }
+
   it "deletes orphaned turn state file during session end" do
     test_session_id = "end-orphan-#{Random.rand(10000)}"
     GalaxyLedger::Database.create_session(
@@ -330,14 +335,14 @@ end
 
 describe "OnSessionEnd help" do
   it "shows help with --help flag" do
-    result = run_binary(["on-session-end", "--help"])
+    result = run_here(["on-session-end", "--help"])
     result[:status].should eq(0)
     result[:output].should contain("SessionEnd")
     result[:output].should contain("session:ended")
   end
 
   it "shows help with -h flag" do
-    result = run_binary(["on-session-end", "-h"])
+    result = run_here(["on-session-end", "-h"])
     result[:status].should eq(0)
     result[:output].should contain("SessionEnd")
   end

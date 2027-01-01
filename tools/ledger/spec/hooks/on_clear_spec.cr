@@ -431,8 +431,7 @@ describe "OnClear additionalContext" do
       ctx.should contain("### Session Artifacts (1 saved)")
       ctx.should contain("### Artifact Capture")
     ensure
-      File.write(stub, "#!/bin/dash\nexit 0\n")
-      File.chmod(stub, 0o755)
+      File.delete?(stub)
       File.delete(log) if File.exists?(log)
     end
   end
@@ -905,6 +904,8 @@ describe "OnClear timeline recording" do
 end
 
 describe "OnClear orphan turn cleanup" do
+  around_each { |example| with_silent_timeline { example.run } }
+
   it "deletes orphaned turn state file during clear" do
     test_session_id = "clear-orphan-#{Random.rand(10000)}"
     ledger_session_id = GalaxyLedger::Database.create_session(

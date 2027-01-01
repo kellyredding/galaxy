@@ -59,7 +59,7 @@ describe "allow-permission command" do
   end
 
   it "shows help" do
-    result = run_binary(["allow-permission", "--help"])
+    result = run_here(["allow-permission", "--help"])
     result[:status].should eq(0)
     result[:output].should contain("PermissionRequest")
   end

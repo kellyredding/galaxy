@@ -19,26 +19,21 @@ ENV["GALAXY_LEDGER_CONFIG_DIR"] = SPEC_CONFIG_DIR.to_s
 ENV["GALAXY_DIR"] = SPEC_GALAXY_DIR.to_s
 ENV["GALAXY_LEDGER_DATABASE_PATH"] = SPEC_DATABASE_PATH.to_s
 
-# Point timeline binary to a no-op so fire-and-forget calls
-# don't hit the real timeline database during tests.
+# Where a hook looks for the programs it starts, so that none reaches a real
+# one. Nothing is there unless an example puts a stand-in there: on a busy Mac
+# each start costs far more than finding nothing.
 SPEC_TIMELINE_NOOP = SPEC_GALAXY_DIR / "bin" /
                      "galaxy-timeline"
 ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
 
-# Point agents binary to a no-op so fire-and-forget calls
-# don't hit the real agents database during tests.
 SPEC_AGENTS_NOOP = SPEC_GALAXY_DIR / "bin" /
                    "galaxy-agents"
 ENV["GALAXY_AGENTS_BIN"] = SPEC_AGENTS_NOOP.to_s
 
-# Point artifacts binary to a no-op so sibling backup calls
-# don't hit the real artifacts database during tests.
 SPEC_ARTIFACTS_NOOP = SPEC_GALAXY_DIR / "bin" /
                       "galaxy-artifacts"
 ENV["GALAXY_ARTIFACTS_BIN"] = SPEC_ARTIFACTS_NOOP.to_s
 
-# Point galaxy binary to a no-op so backup delegation calls
-# don't hit the real galaxy CLI during tests.
 SPEC_GALAXY_NOOP = SPEC_GALAXY_DIR / "bin" / "galaxy"
 ENV["GALAXY_BIN"] = SPEC_GALAXY_NOOP.to_s
 
@@ -48,16 +43,6 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
-# Hooks wait for some of these. On a busy Mac /bin/sh took a median of 8 s to
-# start and end, and dash 0.07 s. Unlike bash, dash loads no BASH_ENV file.
-File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
-File.chmod(SPEC_TIMELINE_NOOP, 0o755)
-File.write(SPEC_AGENTS_NOOP, "#!/bin/dash\nexit 0\n")
-File.chmod(SPEC_AGENTS_NOOP, 0o755)
-File.write(SPEC_ARTIFACTS_NOOP, "#!/bin/dash\nexit 0\n")
-File.chmod(SPEC_ARTIFACTS_NOOP, 0o755)
-File.write(SPEC_GALAXY_NOOP, "#!/bin/dash\nexit 0\n")
-File.chmod(SPEC_GALAXY_NOOP, 0o755)
 
 # Generated from Config.default to include all required fields so
 # subprocess Config.from_json never falls back to defaults.
@@ -168,6 +153,58 @@ def binary_env : Hash(String, String)
     "VISUAL" => "",
     "EDITOR" => "",
   }
+end
+
+lib LibC
+  fun dup(fd : Int) : Int
+end
+
+# CLI.run skips a hook whose `claude` runs inside a session, which these specs
+# may, so run_here calls these itself.
+private def run_hook_here(command : String)
+  case command
+  when "on-post-tool-use"      then GalaxyLedger::Hooks::OnPostToolUse.new.run
+  when "on-user-prompt-submit" then GalaxyLedger::Hooks::OnUserPromptSubmit.new.run
+  else                              raise "no direct call for #{command}"
+  end
+end
+
+# Runs a command or hook in this process, for an example the whole program isn't
+# the point of: another runs it as a program. Only for one that returns, as an
+# `exit` in it ends the specs. The status says no more than that it returned.
+def run_here(
+  args : Array(String),
+  stdin : String = "",
+  extra_env : Hash(String, String) = {} of String => String,
+) : NamedTuple(output: String, status: Int32)
+  env = binary_env.merge(extra_env)
+  before = env.keys.map { |name| {name, ENV[name]?} }
+  input = File.tempfile("galaxy-ledger-spec-input", &.print(stdin))
+  output = File.tempfile("galaxy-ledger-spec-output")
+  STDOUT.flush
+  own_stdin = IO::FileDescriptor.new(LibC.dup(STDIN.fd))
+  own_stdout = IO::FileDescriptor.new(LibC.dup(STDOUT.fd))
+  begin
+    env.each { |name, value| ENV[name] = value }
+    File.open(input.path) { |file| STDIN.reopen(file) }
+    STDOUT.reopen(output)
+    if args.size == 1 && args.first.starts_with?("on-")
+      run_hook_here(args.first)
+    else
+      GalaxyLedger::CLI.run(args.dup)
+    end
+    STDOUT.flush
+    {output: File.read(output.path), status: 0}
+  ensure
+    STDIN.reopen(own_stdin)
+    STDOUT.reopen(own_stdout)
+    own_stdin.close
+    own_stdout.close
+    output.close
+    File.delete?(input.path)
+    File.delete?(output.path)
+    before.each { |name, value| ENV[name] = value }
+  end
 end
 
 # Clear all session data before each test. Integration tests that call
@@ -541,51 +578,70 @@ def with_transcript_dir(&)
   end
 end
 
-# Swap the no-op timeline binary for one that logs what it was asked to
-# record, and yield the log path.
-#
-# The binary's location is fixed at load time by TIMELINE_BIN, so the
-# script is rewritten in place rather than pointed elsewhere — which is
-# also what lets it cover both in-process calls and run_binary
-# subprocesses. Restored afterwards, since every other spec depends on
-# the no-op staying silent.
-#
-# Hooks record without waiting, so one an earlier example started can run this
-# script too: only one that inherited this block's log in its environment is
-# logged. Its session id can't rule it out, as each new database starts at 1.
-#
-# Several copies can also run at once: each reads its input first, then appends
-# its whole record under a lock, so no record lands inside another's.
-#
-# `then_run` is sh run after each record, with the record's arguments in "$*".
+private def write_executable(path : Path, script : String)
+  File.write(path, script)
+  File.chmod(path, 0o755)
+end
+
+# Puts `script` at `path` for the block, then what was there before, if anything.
+def with_stand_in(path : Path, script : String, &)
+  before = File.read(path) if File.exists?(path)
+  write_executable(path, script)
+  begin
+    yield
+  ensure
+    before ? write_executable(path, before) : File.delete?(path)
+  end
+end
+
+# A timeline program that does nothing, for where the ledger's next step hangs
+# on one having run: with none, it writes no queued turn and drops no orphan.
+def with_silent_timeline(&)
+  with_stand_in(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n") { yield }
+end
+
+# Yields the log of a stand-in timeline, which appends each record under a lock
+# (the one line in a named pipe), then runs `then_run` with it in "$*". It logs
+# only for this block: an earlier example's hooks may still be recording.
 def with_recorded_timeline(then_run : String = "", &)
   log = Path.new(Dir.tempdir) /
         "galaxy-ledger-timeline-#{Random.rand(100000)}.log"
   lock = "#{log}.lock"
   File.write(log, "")
+  LibC.mkfifo(lock, 0o600).should eq(0)
+  # Open both ways for the block, so the pipe keeps the line while nothing reads.
+  holder = File.new(lock, "r+")
+  holder.puts("lock")
+  holder.flush
   ENV["GALAXY_SPEC_TIMELINE_LOG"] = log.to_s
 
-  File.write(SPEC_TIMELINE_NOOP, <<-SH)
+  script = <<-SH
   #!/bin/dash
-  [ "$GALAXY_SPEC_TIMELINE_LOG" = "#{log}" ] || exit 0
-  body=$(cat)
-  n=0
-  until mkdir "#{lock}" 2>/dev/null || [ $((n += 1)) -gt 6000 ]; do sleep 0.01; done
+  [ "$GALAXY_SPEC_TIMELINE_LOG" = "#{log}" ] && [ -p "#{lock}" ] || exit 0
+  body=
+  separator=
+  newline='
+  '
+  while IFS= read -r line || [ -n "$line" ]; do
+    body=$body$separator$line
+    separator=$newline
+  done
+  exec 3<>"#{lock}"
+  IFS= read -r token <&3
   printf '%s\\n%s\\n' "$*" "$body" >> "#{log}"
-  rmdir "#{lock}" 2>/dev/null
+  printf '%s\\n' "$token" >&3
+  exec 3>&-
   #{then_run}
   exit 0
   SH
-  File.chmod(SPEC_TIMELINE_NOOP, 0o755)
 
   begin
-    yield log
+    with_stand_in(SPEC_TIMELINE_NOOP, script) { yield log }
   ensure
     ENV.delete("GALAXY_SPEC_TIMELINE_LOG")
-    File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
-    File.chmod(SPEC_TIMELINE_NOOP, 0o755)
-    File.delete(log) if File.exists?(log)
-    Dir.delete(lock) if Dir.exists?(lock)
+    File.delete?(lock)
+    holder.close
+    File.delete?(log)
   end
 end
 

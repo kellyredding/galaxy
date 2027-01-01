@@ -3,7 +3,7 @@ require "../spec_helper"
 describe "CLI Integration: session-identifiers" do
   describe "help" do
     it "shows help with --help flag" do
-      result = run_binary(["session-identifiers", "--help"])
+      result = run_here(["session-identifiers", "--help"])
       result[:output].should contain("galaxy-ledger session-identifiers")
       result[:output].should contain("--json")
       result[:output].should contain("--ledger-session-id")
@@ -11,7 +11,7 @@ describe "CLI Integration: session-identifiers" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["session-identifiers", "-h"])
+      result = run_here(["session-identifiers", "-h"])
       result[:output].should contain("galaxy-ledger session-identifiers")
       result[:status].should eq(0)
     end
@@ -76,7 +76,7 @@ describe "CLI Integration: session-identifiers" do
 
       flush_wal
 
-      result = run_binary([
+      result = run_here([
         "session-identifiers",
         "--json",
         "--ledger-session-id", ledger_session_id.to_s,
@@ -90,7 +90,7 @@ describe "CLI Integration: session-identifiers" do
     end
 
     it "returns empty array for nonexistent session ID" do
-      result = run_binary([
+      result = run_here([
         "session-identifiers",
         "--json",
         "--ledger-session-id", "999999999",

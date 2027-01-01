@@ -3,7 +3,7 @@ require "../spec_helper"
 describe "CLI Integration: sessions" do
   describe "help" do
     it "shows help with --help flag" do
-      result = run_binary(["sessions", "--help"])
+      result = run_here(["sessions", "--help"])
       result[:output].should contain("galaxy-ledger sessions")
       result[:output].should contain("--json")
       result[:output].should contain("--session")
@@ -11,7 +11,7 @@ describe "CLI Integration: sessions" do
     end
 
     it "shows help with -h flag" do
-      result = run_binary(["sessions", "-h"])
+      result = run_here(["sessions", "-h"])
       result[:output].should contain("galaxy-ledger sessions")
       result[:status].should eq(0)
     end
@@ -41,7 +41,7 @@ describe "CLI Integration: sessions" do
         git_branch: "main",
       )
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       parsed = JSON.parse(result[:output])
@@ -61,7 +61,7 @@ describe "CLI Integration: sessions" do
       session_id = "sessions-metrics-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -77,7 +77,7 @@ describe "CLI Integration: sessions" do
       session_id = "sessions-name-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -91,7 +91,7 @@ describe "CLI Integration: sessions" do
         db.exec("UPDATE ledger_sessions SET suggested_name = ? WHERE id = ?", "Event System Design", ledger_session_id)
       end
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -102,7 +102,7 @@ describe "CLI Integration: sessions" do
       session_id = "sessions-name-data-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(session_id)
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -118,7 +118,7 @@ describe "CLI Integration: sessions" do
         db.exec("UPDATE ledger_sessions SET suggested_name_data = ? WHERE id = ?", data, ledger_session_id)
       end
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -131,7 +131,7 @@ describe "CLI Integration: sessions" do
       GalaxyLedger::Database.register_session_identifier(ledger_session_id, "resumed-id-1")
       GalaxyLedger::Database.register_session_identifier(ledger_session_id, "resumed-id-2")
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -146,7 +146,7 @@ describe "CLI Integration: sessions" do
       session_id = "sessions-pids-#{Random.rand(100000)}"
       ledger_session_id = GalaxyLedger::Database.create_session(session_id, claude_pid: pid)
 
-      result = run_binary(["sessions", "--json", "--session", session_id])
+      result = run_here(["sessions", "--json", "--session", session_id])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -163,7 +163,7 @@ describe "CLI Integration: sessions" do
       GalaxyLedger::Database.create_session(sid1)
       GalaxyLedger::Database.create_session(sid2)
 
-      result = run_binary(["sessions", "--json", "--session", sid1, "--session", sid2])
+      result = run_here(["sessions", "--json", "--session", sid1, "--session", sid2])
       result[:status].should eq(0)
 
       sessions = JSON.parse(result[:output])["sessions"].as_a
@@ -176,7 +176,7 @@ describe "CLI Integration: sessions" do
       ledger_session_id = GalaxyLedger::Database.create_session(sid1)
       GalaxyLedger::Database.register_session_identifier(ledger_session_id, sid2)
 
-      result = run_binary(["sessions", "--json", "--session", sid1, "--session", sid2])
+      result = run_here(["sessions", "--json", "--session", sid1, "--session", sid2])
       result[:status].should eq(0)
 
       sessions = JSON.parse(result[:output])["sessions"].as_a
@@ -187,7 +187,7 @@ describe "CLI Integration: sessions" do
 
   describe "unknown session handling" do
     it "silently omits unknown session identifiers" do
-      result = run_binary(["sessions", "--json", "--session", "nonexistent-id"])
+      result = run_here(["sessions", "--json", "--session", "nonexistent-id"])
       result[:status].should eq(0)
 
       sessions = JSON.parse(result[:output])["sessions"].as_a
@@ -198,7 +198,7 @@ describe "CLI Integration: sessions" do
       sid = "sessions-mixed-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
 
-      result = run_binary(["sessions", "--json", "--session", sid, "--session", "nonexistent-id"])
+      result = run_here(["sessions", "--json", "--session", sid, "--session", "nonexistent-id"])
       result[:status].should eq(0)
 
       sessions = JSON.parse(result[:output])["sessions"].as_a
@@ -216,7 +216,7 @@ describe "CLI Integration: sessions" do
         git_branch: "main",
       )
 
-      result = run_binary(["sessions", "--json", "--ledger-session-id", ledger_session_id.to_s])
+      result = run_here(["sessions", "--json", "--ledger-session-id", ledger_session_id.to_s])
       result[:status].should eq(0)
 
       parsed = JSON.parse(result[:output])
@@ -235,7 +235,7 @@ describe "CLI Integration: sessions" do
       ledger_session_id = GalaxyLedger::Database.create_session(session_id, claude_pid: pid)
       GalaxyLedger::Database.register_session_identifier(ledger_session_id, "resumed-lsid-1")
 
-      result = run_binary(["sessions", "--json", "--ledger-session-id", ledger_session_id.to_s])
+      result = run_here(["sessions", "--json", "--ledger-session-id", ledger_session_id.to_s])
       result[:status].should eq(0)
 
       session = JSON.parse(result[:output])["sessions"].as_a[0]
@@ -250,7 +250,7 @@ describe "CLI Integration: sessions" do
       lsid1 = GalaxyLedger::Database.create_session(sid1)
       GalaxyLedger::Database.create_session(sid2)
 
-      result = run_binary(["sessions", "--json", "--ledger-session-id", lsid1.to_s, "--session", sid2])
+      result = run_here(["sessions", "--json", "--ledger-session-id", lsid1.to_s, "--session", sid2])
       result[:status].should eq(0)
 
       sessions = JSON.parse(result[:output])["sessions"].as_a
@@ -258,7 +258,7 @@ describe "CLI Integration: sessions" do
     end
 
     it "returns empty array for nonexistent ledger session ID" do
-      result = run_binary(["sessions", "--json", "--ledger-session-id", "999999999"])
+      result = run_here(["sessions", "--json", "--ledger-session-id", "999999999"])
       result[:status].should eq(0)
 
       sessions = JSON.parse(result[:output])["sessions"].as_a
@@ -272,7 +272,7 @@ describe "CLI Integration: sessions" do
     end
 
     it "shows --ledger-session-id in help text" do
-      result = run_binary(["sessions", "--help"])
+      result = run_here(["sessions", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("--ledger-session-id")
     end

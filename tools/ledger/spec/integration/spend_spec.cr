@@ -45,7 +45,7 @@ end
 describe "CLI Integration - spend" do
   describe "spend --help" do
     it "shows help text" do
-      result = run_binary(["spend", "--help"])
+      result = run_here(["spend", "--help"])
       result[:output].should contain("galaxy-ledger spend")
       result[:output].should contain("PERIODS")
       result[:output].should contain("30d")
@@ -70,7 +70,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 5.50, 150000_i64)
 
-      result = run_binary(["spend", "wtd"])
+      result = run_here(["spend", "wtd"])
       result[:output].should contain("Week to Date")
       result[:output].should contain("$5.50")
       result[:output].should contain("Active Sessions:  1")
@@ -82,7 +82,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 3.25, 50000_i64)
 
-      result = run_binary(["spend"])
+      result = run_here(["spend"])
       result[:output].should contain("Last 30 Days")
       result[:output].should contain("$3.25")
       result[:status].should eq(0)
@@ -93,7 +93,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 7.00, 200000_i64)
 
-      result = run_binary(["spend", "30d"])
+      result = run_here(["spend", "30d"])
       result[:output].should contain("Last 30 Days")
       result[:output].should contain("$7.00")
       result[:output].should contain("Active Sessions:  1")
@@ -107,7 +107,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 2.00, 80000_i64)
 
-      result = run_binary(["spend", "mtd", "--json"])
+      result = run_here(["spend", "mtd", "--json"])
       result[:status].should eq(0)
 
       json = JSON.parse(result[:output])
@@ -120,7 +120,7 @@ describe "CLI Integration - spend" do
     end
 
     it "outputs empty daily array when no data" do
-      result = run_binary(["spend", "mtd", "--json"])
+      result = run_here(["spend", "mtd", "--json"])
       result[:status].should eq(0)
 
       json = JSON.parse(result[:output])
@@ -134,7 +134,7 @@ describe "CLI Integration - spend" do
       lid = GalaxyLedger::Database.create_session("sess-spend-custom")
       seed_daily_usage(lid, "2025-01-15", 10.0, 200000_i64)
 
-      result = run_binary(["spend", "2025-01-01..2025-01-31"])
+      result = run_here(["spend", "2025-01-01..2025-01-31"])
       result[:output].should contain("$10.00")
       result[:status].should eq(0)
     end
@@ -154,7 +154,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 5.00, 100000_i64)
 
-      result = run_binary(["spend", "mtd", "--no-chart", "--no-sparkline"])
+      result = run_here(["spend", "mtd", "--no-chart", "--no-sparkline"])
       result[:output].should contain("$5.00")
       # Should still have the summary
       result[:output].should contain("Total Cost:")
@@ -168,7 +168,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 5.00, 100000_i64, oneshot_cost: 0.50, oneshot_tokens: 10000_i64)
 
-      result = run_binary(["spend", "mtd"])
+      result = run_here(["spend", "mtd"])
       result[:output].should contain("$5.50")
       result[:output].should contain("110.0k tok")
       result[:status].should eq(0)
@@ -179,7 +179,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 5.00, 100000_i64, oneshot_cost: 0.50, oneshot_tokens: 10000_i64)
 
-      result = run_binary(["spend", "mtd", "--json"])
+      result = run_here(["spend", "mtd", "--json"])
       result[:status].should eq(0)
 
       json = JSON.parse(result[:output])
@@ -192,7 +192,7 @@ describe "CLI Integration - spend" do
       today = GalaxyLedger::LedgerTime.today_str
       seed_daily_usage(lid, today, 0.0, 0_i64, oneshot_cost: 0.25, oneshot_tokens: 5000_i64)
 
-      result = run_binary(["spend", "mtd"])
+      result = run_here(["spend", "mtd"])
       result[:output].should contain("$0.25")
       result[:output].should contain("5.0k tok")
       result[:status].should eq(0)
@@ -206,7 +206,7 @@ describe "CLI Integration - spend" do
       seed_transcript_usage(lid, "2025-03-02", 40_232, 12_035_787, 68_966_747, 3_927_295_662)
       GalaxyLedger::Database.set_transcript_floor("2025-03-02")
 
-      output = run_binary(["spend", "2025-03-02..2025-03-02"])[:output]
+      output = run_here(["spend", "2025-03-02..2025-03-02"])[:output]
 
       output.should contain("Total Tokens:     4,008,338,428")
       output.should contain("Total Cost:       $5.00")
@@ -221,7 +221,7 @@ describe "CLI Integration - spend" do
       seed_transcript_usage(lid, "2025-03-01", 1, 2, 3, 4)
       GalaxyLedger::Database.set_transcript_floor("2025-03-02")
 
-      output = run_binary(["spend", "2025-03-01..2025-03-01"])[:output]
+      output = run_here(["spend", "2025-03-01..2025-03-01"])[:output]
 
       output.should contain("110.0k tok")
       output.should contain("Total Tokens:     110,000")
@@ -232,12 +232,12 @@ describe "CLI Integration - spend" do
       lid = GalaxyLedger::Database.create_session("sess-spend-same-lines")
       seed_daily_usage(lid, "2025-03-02", 5.00, 100000_i64)
       seed_daily_usage(lid, "2025-03-03", 2.00, 50000_i64)
-      before = run_binary(["spend", "2025-03-01..2025-03-03"])[:output]
+      before = run_here(["spend", "2025-03-01..2025-03-03"])[:output]
 
       seed_transcript_usage(lid, "2025-03-02", 40_232, 12_035_787, 68_966_747, 3_927_295_662)
       seed_transcript_usage(lid, "2025-03-03", 10, 20, 30, 40)
       GalaxyLedger::Database.set_transcript_floor("2025-03-02")
-      after = run_binary(["spend", "2025-03-01..2025-03-03"])[:output]
+      after = run_here(["spend", "2025-03-01..2025-03-03"])[:output]
 
       after.should_not eq(before)
       line_shapes(after).should eq(line_shapes(before))
@@ -249,7 +249,7 @@ describe "CLI Integration - spend" do
       seed_transcript_usage(lid, "2025-03-02", 10, 20, 30, 40)
       GalaxyLedger::Database.set_transcript_floor("2025-03-02")
 
-      json = JSON.parse(run_binary(["spend", "2025-03-02..2025-03-02", "--json"])[:output])
+      json = JSON.parse(run_here(["spend", "2025-03-02..2025-03-02", "--json"])[:output])
 
       json["summary"]["total_tokens"].as_i64.should eq(100)
       json["summary"]["context_growth_tokens"].as_i64.should eq(100000)
@@ -262,7 +262,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, "2025-03-02", 5.00, 100000_i64)
       GalaxyLedger::Database.set_lead_cost(lid, "2025-03-02", 2.25, 2.25)
 
-      output = run_binary(["spend", "2025-03-02..2025-03-02"])[:output]
+      output = run_here(["spend", "2025-03-02..2025-03-02"])[:output]
 
       output.should contain("Total Cost:       $7.25")
       output.lines.any?(&.matches?(/^\s+\w{3} \w{3} \d{2}\s+[█░]+\s+\$7\.25/)).should be_true
@@ -275,7 +275,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, "2025-03-01", 5.00, 100000_i64)
       seed_daily_usage(lid, "2025-03-03", 3.00, 50000_i64)
 
-      result = run_binary(["spend", "2025-03-01..2025-03-03"])
+      result = run_here(["spend", "2025-03-01..2025-03-03"])
       result[:status].should eq(0)
       # All three days should appear in the bar chart, each prefixed
       # with the 3-letter day-of-week (Sat/Sun/Mon for those dates).
@@ -289,7 +289,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, "2025-03-01", 5.00, 100000_i64)
       seed_daily_usage(lid, "2025-03-05", 3.00, 50000_i64)
 
-      result = run_binary(["spend", "2025-03-01..2025-03-07", "--json"])
+      result = run_here(["spend", "2025-03-01..2025-03-07", "--json"])
       result[:status].should eq(0)
 
       json = JSON.parse(result[:output])
@@ -304,7 +304,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, "2025-03-02", 0.00, 0_i64)
       seed_daily_usage(lid, "2025-03-03", 20.00, 200000_i64)
 
-      result = run_binary(["spend", "2025-03-01..2025-03-03"])
+      result = run_here(["spend", "2025-03-01..2025-03-03"])
       result[:status].should eq(0)
       # Avg should be (10 + 20) / 2 = $15.00, not (10 + 0 + 20) / 3 = $10.00
       result[:output].should contain("Avg Daily Rate:   $15.00")
@@ -315,7 +315,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, "2025-03-01", 0.00, 0_i64)
       seed_daily_usage(lid, "2025-03-02", 0.00, 0_i64)
 
-      result = run_binary(["spend", "2025-03-01..2025-03-02"])
+      result = run_here(["spend", "2025-03-01..2025-03-02"])
       result[:status].should eq(0)
       result[:output].should contain("Avg Daily Rate:   $0.00")
     end
@@ -328,7 +328,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, "2025-03-03", 20.00, 200000_i64)
 
       # Range includes 3 days, but only 2 have data
-      result = run_binary(["spend", "2025-03-01..2025-03-03"])
+      result = run_here(["spend", "2025-03-01..2025-03-03"])
       result[:status].should eq(0)
       # Low should be $10.00 (not $0.00 from gap-filled day)
       result[:output].should contain("Low: $10.00")
@@ -352,7 +352,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, (fake_today - 5.days).to_s("%Y-%m-%d"), 4.00, 80000_i64)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 6.00, 120000_i64)
 
-      result = run_binary(["spend", "30d"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "30d"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("Daily:")
       result[:output].should contain("excludes days with no usage")
@@ -366,7 +366,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, fake_yesterday.to_s("%Y-%m-%d"), 4.00, 80000_i64)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 6.00, 120000_i64)
 
-      result = run_binary(["spend", "mtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "mtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("Daily:")
       result[:output].should contain("excludes days with no usage")
@@ -378,7 +378,7 @@ describe "CLI Integration - spend" do
       fake_today = Time.utc(Time.utc.year, Time.utc.month, 1)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 6.00, 120000_i64)
 
-      result = run_binary(["spend", "mtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "mtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       # Single day: no sparkline/Daily: header, but bars still render
       result[:output].should_not contain("Daily:")
@@ -394,7 +394,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, q_first.to_s("%Y-%m-%d"), 4.00, 80000_i64)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 6.00, 120000_i64)
 
-      result = run_binary(["spend", "qtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "qtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("Weekly:")
       result[:output].should contain("/wk")
@@ -408,7 +408,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, six_months_ago.to_s("%Y-%m-%d"), 4.00, 80000_i64)
       seed_daily_usage(lid, today.to_s("%Y-%m-%d"), 6.00, 120000_i64)
 
-      result = run_binary(["spend", "1y"])
+      result = run_here(["spend", "1y"])
       result[:status].should eq(0)
       result[:output].should contain("Monthly:")
       result[:output].should contain("/mo")
@@ -423,7 +423,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, jan_first.to_s("%Y-%m-%d"), 3.00, 50000_i64)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 5.00, 100000_i64)
 
-      result = run_binary(["spend", "ytd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "ytd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("Weekly:")
       result[:output].should contain("/wk")
@@ -440,7 +440,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, first.to_s("%Y-%m-%d"), 3.00, 50000_i64)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 5.00, 100000_i64)
 
-      result = run_binary(["spend", "mtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "mtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("\u2020")
       result[:output].should contain("excludes days with no usage")
@@ -455,7 +455,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, q_first.to_s("%Y-%m-%d"), 3.00, 50000_i64)
       seed_daily_usage(lid, fake_today.to_s("%Y-%m-%d"), 5.00, 100000_i64)
 
-      result = run_binary(["spend", "qtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
+      result = run_here(["spend", "qtd"], extra_env: {"GALAXY_LEDGER_TODAY" => fake_today.to_s("%Y-%m-%d")})
       result[:status].should eq(0)
       result[:output].should contain("excludes weeks with no usage")
     end
@@ -467,7 +467,7 @@ describe "CLI Integration - spend" do
       seed_daily_usage(lid, year_ago.to_s("%Y-%m-%d"), 3.00, 50000_i64)
       seed_daily_usage(lid, today.to_s("%Y-%m-%d"), 5.00, 100000_i64)
 
-      result = run_binary(["spend", "1y"])
+      result = run_here(["spend", "1y"])
       result[:status].should eq(0)
       result[:output].should contain("excludes months with no usage")
     end

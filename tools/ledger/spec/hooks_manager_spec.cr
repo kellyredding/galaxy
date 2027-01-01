@@ -622,7 +622,7 @@ describe "CLI install commands" do
 
   describe "install help" do
     it "shows help with --help flag" do
-      result = run_binary(["install", "--help"])
+      result = run_here(["install", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("Install Galaxy Ledger")
       result[:output].should contain("install status")
@@ -631,7 +631,7 @@ describe "CLI install commands" do
 
   describe "uninstall help" do
     it "shows help with --help flag" do
-      result = run_binary(["uninstall", "--help"])
+      result = run_here(["uninstall", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("Remove Galaxy Ledger")
     end

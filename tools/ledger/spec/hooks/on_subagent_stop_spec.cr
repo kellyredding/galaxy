@@ -364,7 +364,7 @@ end
 
 describe "OnSubagentStop help" do
   it "shows help with --help flag" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop", "--help"],
     )
     result[:status].should eq(0)
@@ -373,7 +373,7 @@ describe "OnSubagentStop help" do
   end
 
   it "shows help with -h flag" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-stop", "-h"],
     )
     result[:status].should eq(0)

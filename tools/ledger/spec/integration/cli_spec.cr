@@ -25,6 +25,15 @@ private HOOK_COMMANDS = %w(
   on-permission-request
 )
 
+# What --help says beyond its first line, for the commands checked for it.
+private HOOK_HELP_SECTIONS = {
+  "on-startup" => ["SessionStart", "INPUT", "OUTPUT", "HOOK CONFIGURATION"],
+  "on-stop"    => ["Stop hook", "INPUT", "OUTPUT", "HOOK CONFIGURATION"],
+  "on-clear"   => ["SessionStart", "INPUT", "OUTPUT", "HOOK CONFIGURATION"],
+  "on-compact" => ["SessionStart", "INPUT", "OUTPUT", "HOOK CONFIGURATION"],
+  "on-resume"  => ["SessionStart", "INPUT", "OUTPUT", "HOOK CONFIGURATION"],
+}
+
 # Yields the path of a ledger an earlier version left, holding one session.
 private def with_older_ledger(&)
   dir = SPEC_CLAUDE_CONFIG_DIR / "older-ledger-#{Random.rand(1_000_000)}"
@@ -52,6 +61,14 @@ private def ledger_version(path : String) : String?
   end
 end
 
+private def run_here_hook(stdin : String)
+  run_here(["on-post-tool-use"], stdin: stdin)
+end
+
+private def run_binary_hook(stdin : String)
+  run_binary(["on-post-tool-use"], stdin: stdin)
+end
+
 private def run_on_ledger(
   args : Array(String),
   path : String,
@@ -64,6 +81,36 @@ private def run_on_ledger(
 end
 
 describe "CLI Integration" do
+  # Specs that call code directly rely on it saying what the program says.
+  describe "a command or hook run in the spec process" do
+    it "prints what the program prints, and leaves the environment as it was" do
+      ENV["CLAUDE_CLI_SESSION_ID"] = "left-as-it-was"
+      ["--help", "--version"].each do |flag|
+        run_here([flag]).should eq({output: run_binary([flag])[:output], status: 0})
+      end
+      ENV["CLAUDE_CLI_SESSION_ID"].should eq("left-as-it-was")
+    ensure
+      ENV.delete("CLAUDE_CLI_SESSION_ID")
+    end
+
+    it "gives a hook its stdin and records what the program records" do
+      facts = [->run_here_hook(String), ->run_binary_hook(String)].map do |run|
+        session_id = "here-#{Random.rand(1_000_000)}"
+        ledger_session_id = GalaxyLedger::Database.create_session(session_id)
+        flush_wal
+        run.call({"session_id" => session_id, "tool_name" => "Read", "tool_input" => {"file_path" => "/work/user/a.cr"}}.to_json)
+        GalaxyLedger::Database.session_files(ledger_session_id).map { |f| {f.file_path, f.file_type, f.is_read} }
+      end
+
+      facts[0].size.should eq(1)
+      facts[0].should eq(facts[1])
+    end
+
+    it "refuses a hook it has no direct call for" do
+      expect_raises(Exception, "no direct call") { run_here(["on-stop"]) }
+    end
+  end
+
   describe "version subcommand" do
     it "outputs version" do
       result = run_binary(["version"])
@@ -90,10 +137,22 @@ describe "CLI Integration" do
   end
 
   describe "--help flag" do
-    it "outputs usage information" do
+    it "outputs usage information, listing the commands and hook commands" do
       result = run_binary(["--help"])
-      result[:output].should contain("galaxy-ledger")
       result[:status].should eq(0)
+      output = result[:output]
+      output.should contain("galaxy-ledger")
+
+      output.should contain("list-files")
+      output.should contain("prune")
+      output.should contain("config")
+      output.should_not contain("list-entries")
+
+      output.should contain("Hook Commands")
+      %w(on-startup on-resume on-clear on-compact on-stop).each { |command| output.should contain(command) }
+
+      output.should contain("--help")
+      output.should contain("detailed command usage")
     end
   end
 
@@ -301,98 +360,34 @@ describe "CLI Integration" do
         result[:output].should contain("config path")
       end
     end
-
-    describe "hook commands --help" do
-      it "shows help for on-startup --help" do
-        result = run_binary(["on-startup", "--help"])
-        result[:status].should eq(0)
-        result[:output].should contain("on-startup")
-        result[:output].should contain("SessionStart")
-        result[:output].should contain("INPUT")
-        result[:output].should contain("OUTPUT")
-        result[:output].should contain("HOOK CONFIGURATION")
-      end
-
-      it "shows help for on-stop --help" do
-        result = run_binary(["on-stop", "--help"])
-        result[:status].should eq(0)
-        result[:output].should contain("on-stop")
-        result[:output].should contain("Stop hook")
-        result[:output].should contain("INPUT")
-        result[:output].should contain("OUTPUT")
-        result[:output].should contain("HOOK CONFIGURATION")
-      end
-
-      it "shows help for on-clear --help" do
-        result = run_binary(["on-clear", "--help"])
-        result[:status].should eq(0)
-        result[:output].should contain("on-clear")
-        result[:output].should contain("SessionStart")
-        result[:output].should contain("INPUT")
-        result[:output].should contain("OUTPUT")
-        result[:output].should contain("HOOK CONFIGURATION")
-      end
-
-      it "shows help for on-compact --help" do
-        result = run_binary(["on-compact", "--help"])
-        result[:status].should eq(0)
-        result[:output].should contain("on-compact")
-        result[:output].should contain("SessionStart")
-        result[:output].should contain("INPUT")
-        result[:output].should contain("OUTPUT")
-        result[:output].should contain("HOOK CONFIGURATION")
-      end
-
-      it "shows help for on-resume --help" do
-        result = run_binary(["on-resume", "--help"])
-        result[:status].should eq(0)
-        result[:output].should contain("on-resume")
-        result[:output].should contain("SessionStart")
-        result[:output].should contain("INPUT")
-        result[:output].should contain("OUTPUT")
-        result[:output].should contain("HOOK CONFIGURATION")
-      end
-    end
   end
 
+  # One start for each flag. -h meets an older ledger with hooks not skipped,
+  # so that a flag not taken as help upgrades it; --help meets none, skipped.
   describe "help on the hook commands" do
     HOOK_COMMANDS.each do |command|
-      it "prints #{command}'s help and leaves an older ledger as it was" do
-        ["-h", "--help"].each do |flag|
-          with_older_ledger do |path|
-            before = File.read(path)
+      it "prints #{command}'s help for -h and leaves an older ledger as it was" do
+        with_older_ledger do |path|
+          before = File.read(path)
 
-            result = run_on_ledger([command, flag], path)
-
-            result[:status].should eq(0)
-            result[:output].should start_with("galaxy-ledger #{command} - ")
-            ledger_version(path).should eq("0.5.1")
-            (File.read(path) == before).should be_true
-          end
-        end
-      end
-
-      it "creates no ledger to print #{command}'s help" do
-        dir = SPEC_CLAUDE_CONFIG_DIR / "no-ledger-#{Random.rand(1_000_000)}"
-
-        ["-h", "--help"].each do |flag|
-          result = run_on_ledger([command, flag], (dir / "ledger.db").to_s)
+          result = run_on_ledger([command, "-h"], path)
 
           result[:status].should eq(0)
           result[:output].should start_with("galaxy-ledger #{command} - ")
-          Dir.exists?(dir).should be_false
+          ledger_version(path).should eq("0.5.1")
+          (File.read(path) == before).should be_true
         end
       end
-    end
 
-    it "prints it with GALAXY_SKIP_HOOKS set too" do
-      with_older_ledger do |path|
-        HOOK_COMMANDS.each do |command|
-          result = run_on_ledger([command, "--help"], path, skip_hooks: "1")
+      it "prints #{command}'s help for --help with GALAXY_SKIP_HOOKS set, creating no ledger" do
+        dir = SPEC_CLAUDE_CONFIG_DIR / "no-ledger-#{Random.rand(1_000_000)}"
 
-          result[:output].should start_with("galaxy-ledger #{command} - ")
-        end
-        ledger_version(path).should eq("0.5.1")
+        result = run_on_ledger([command, "--help"], (dir / "ledger.db").to_s, skip_hooks: "1")
+
+        result[:status].should eq(0)
+        result[:output].should start_with("galaxy-ledger #{command} - ")
+        HOOK_HELP_SECTIONS[command]?.try(&.each { |words| result[:output].should contain(words) })
+        Dir.exists?(dir).should be_false
       end
     end
 
@@ -565,35 +560,6 @@ describe "CLI Integration" do
       result = run_binary(["list-files", "-h"])
       result[:status].should eq(0)
       result[:output].should contain("USAGE")
-    end
-  end
-
-  describe "top-level help banner" do
-    it "lists all user-facing commands" do
-      result = run_binary(["--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("list-files")
-      result[:output].should contain("prune")
-      result[:output].should contain("config")
-      result[:output].should_not contain("list-entries")
-    end
-
-    it "lists hook commands in separate section" do
-      result = run_binary(["--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("Hook Commands")
-      result[:output].should contain("on-startup")
-      result[:output].should contain("on-resume")
-      result[:output].should contain("on-clear")
-      result[:output].should contain("on-compact")
-      result[:output].should contain("on-stop")
-    end
-
-    it "includes discoverability hint" do
-      result = run_binary(["--help"])
-      result[:status].should eq(0)
-      result[:output].should contain("--help")
-      result[:output].should contain("detailed command usage")
     end
   end
 

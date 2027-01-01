@@ -236,7 +236,7 @@ end
 
 describe "OnSubagentStart help" do
   it "shows help with --help flag" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start", "--help"],
     )
     result[:status].should eq(0)
@@ -245,7 +245,7 @@ describe "OnSubagentStart help" do
   end
 
   it "shows help with -h flag" do
-    result = run_binary(
+    result = run_here(
       ["on-subagent-start", "-h"],
     )
     result[:status].should eq(0)

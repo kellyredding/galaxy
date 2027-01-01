@@ -225,6 +225,8 @@ describe "OnCompact timeline recording" do
 end
 
 describe "OnCompact orphan turn cleanup" do
+  around_each { |example| with_silent_timeline { example.run } }
+
   it "deletes orphaned turn state file during compact" do
     test_session_id = "compact-orphan-#{Random.rand(10000)}"
     ledger_session_id = GalaxyLedger::Database.create_session(

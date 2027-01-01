@@ -239,7 +239,7 @@ describe "OnStopFailure turn state consumption" do
 
   describe "CLI help" do
     it "shows help with -h flag" do
-      result = run_binary(["on-stop-failure", "-h"])
+      result = run_here(["on-stop-failure", "-h"])
       result[:status].should eq(0)
 
       result[:output].should contain("on-stop-failure")
@@ -248,7 +248,7 @@ describe "OnStopFailure turn state consumption" do
     end
 
     it "shows help with --help flag" do
-      result = run_binary(["on-stop-failure", "--help"])
+      result = run_here(["on-stop-failure", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("on-stop-failure")
     end

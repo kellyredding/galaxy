@@ -19,13 +19,9 @@ private def build_artifacts_logging_stub : {Path, Path}
   {stub_path, log_path}
 end
 
-# Restore the default no-op artifacts stub so other specs
-# that don't care about this binary keep getting a clean
-# `exit 0`.
-private def restore_artifacts_noop
-  stub_path = SPEC_GALAXY_DIR / "bin" / "galaxy-artifacts"
-  File.write(stub_path, "#!/bin/dash\nexit 0\n")
-  File.chmod(stub_path, 0o755)
+# Take the stub away so it doesn't leak into other specs.
+private def remove_artifacts_stub
+  File.delete?(SPEC_GALAXY_DIR / "bin" / "galaxy-artifacts")
 end
 
 private def read_artifacts_log(log_path : Path) : Array(String)
@@ -50,7 +46,7 @@ private def recorded_call(
     "hook_event_name" => "PostToolUse",
   }.merge(extra)
 
-  run_binary(["on-post-tool-use"], stdin: input.to_json)[:status].should eq(0)
+  run_here(["on-post-tool-use"], stdin: input.to_json)[:status].should eq(0)
 
   files = GalaxyLedger::Database.session_files(ledger_session_id)
   GalaxyLedger::Database.delete_session(session_id)
@@ -81,7 +77,7 @@ describe "OnPostToolUse GALAXY_SKIP_HOOKS" do
       "hook_event_name" => "PostToolUse",
     }.to_json
 
-    result = run_binary(["on-post-tool-use"], stdin: input)
+    result = run_here(["on-post-tool-use"], stdin: input)
     result[:status].should eq(0)
 
     # Database should remain empty (early return, no file recorded)
@@ -137,7 +133,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # Should have a session_file record with guideline file_type
@@ -163,7 +159,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         files = GalaxyLedger::Database.session_files(ledger_session_id)
@@ -186,7 +182,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         files = GalaxyLedger::Database.session_files(ledger_session_id)
@@ -210,10 +206,10 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         }.to_json
 
         # First read
-        run_binary(["on-post-tool-use"], stdin: guideline_input)
+        run_here(["on-post-tool-use"], stdin: guideline_input)
 
         # Second read — file_type should remain guideline
-        run_binary(["on-post-tool-use"], stdin: guideline_input)
+        run_here(["on-post-tool-use"], stdin: guideline_input)
 
         files = GalaxyLedger::Database.session_files(ledger_session_id)
         files.size.should eq(1)
@@ -242,7 +238,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # Should have a session_file record with file_type
@@ -276,7 +272,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # Should have a session_file record with file_type
@@ -320,7 +316,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         lines = read_artifacts_log(log_path)
@@ -344,7 +340,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         File.delete(artifact_path) if (
                                         artifact_path && File.exists?(artifact_path)
                                       )
-        restore_artifacts_noop
+        remove_artifacts_stub
       end
 
       it "records the session file but captures no artifact when GALAXY_DRIVEN=1" do
@@ -369,7 +365,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(
+        result = run_here(
           ["on-post-tool-use"], stdin: input,
           extra_env: {"GALAXY_DRIVEN" => "1"},
         )
@@ -389,7 +385,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         File.delete(artifact_path) if (
                                         artifact_path && File.exists?(artifact_path)
                                       )
-        restore_artifacts_noop
+        remove_artifacts_stub
       end
 
       it "still captures the artifact when GALAXY_DRIVEN is not 1" do
@@ -416,7 +412,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         ["0", ""].each do |value|
           File.delete(log_path) if File.exists?(log_path)
 
-          result = run_binary(
+          result = run_here(
             ["on-post-tool-use"], stdin: input,
             extra_env: {"GALAXY_DRIVEN" => value},
           )
@@ -430,7 +426,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
         File.delete(artifact_path) if (
                                         artifact_path && File.exists?(artifact_path)
                                       )
-        restore_artifacts_noop
+        remove_artifacts_stub
       end
 
       it "does not invoke galaxy-artifacts for excluded paths" do
@@ -463,7 +459,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # The path lives under /agent-guidelines/, which
@@ -477,7 +473,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
                                         excluded_path && File.exists?(excluded_path)
                                       )
         FileUtils.rm_rf(parent_dir) if parent_dir
-        restore_artifacts_noop
+        remove_artifacts_stub
       end
     end
 
@@ -497,7 +493,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # Should have a session_file record with search pattern and file_type
@@ -532,7 +528,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "hook_event_name" => "PostToolUse",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # Should have a session_file record with search pattern and file_type
@@ -592,7 +588,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
             "tool_name"  => "Grep",
             "tool_input" => {"pattern" => "def run"},
           }.merge(extra)
-          run_binary(["on-post-tool-use"], stdin: input.to_json)[:status].should eq(0)
+          run_here(["on-post-tool-use"], stdin: input.to_json)[:status].should eq(0)
         end
 
         GalaxyLedger::Database.session_files(ledger_session_id).should be_empty
@@ -617,12 +613,12 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
 
     describe "with missing or invalid input" do
       it "handles empty input gracefully" do
-        result = run_binary(["on-post-tool-use"], stdin: "")
+        result = run_here(["on-post-tool-use"], stdin: "")
         result[:status].should eq(0)
       end
 
       it "handles invalid JSON gracefully" do
-        result = run_binary(["on-post-tool-use"], stdin: "not json")
+        result = run_here(["on-post-tool-use"], stdin: "not json")
         result[:status].should eq(0)
       end
 
@@ -633,7 +629,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "tool_response" => "contents",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
       end
 
@@ -648,7 +644,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
           "tool_response" => "result",
         }.to_json
 
-        result = run_binary(["on-post-tool-use"], stdin: input)
+        result = run_here(["on-post-tool-use"], stdin: input)
         result[:status].should eq(0)
 
         # No file should be recorded
@@ -662,7 +658,7 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
 
   describe "CLI help" do
     it "shows help with -h flag" do
-      result = run_binary(["on-post-tool-use", "-h"])
+      result = run_here(["on-post-tool-use", "-h"])
       result[:status].should eq(0)
 
       result[:output].should contain("on-post-tool-use")
@@ -672,14 +668,14 @@ describe GalaxyLedger::Hooks::OnPostToolUse do
     end
 
     it "names agent_id as an optional input" do
-      result = run_binary(["on-post-tool-use", "--help"])
+      result = run_here(["on-post-tool-use", "--help"])
 
       result[:output].should contain("\"agent_id\"")
       result[:output].should contain("Optional")
     end
 
     it "shows help with --help flag" do
-      result = run_binary(["on-post-tool-use", "--help"])
+      result = run_here(["on-post-tool-use", "--help"])
       result[:status].should eq(0)
       result[:output].should contain("on-post-tool-use")
     end
