@@ -1,4 +1,4 @@
-.PHONY: build install clean test test-serial test-all lint format check check-all dev deps sandbox e2e
+.PHONY: build install clean test test-serial test-all lint format check check-all dev deps sandbox e2e spec-timeline
 
 PREFIX ?= $(HOME)/.claude/galaxy
 BINDIR ?= $(PREFIX)/bin
@@ -6,6 +6,7 @@ LOCAL_BINDIR ?= $(HOME)/.local/bin
 BUILDDIR ?= build
 # The largest suite, and mostly waiting on the processes its specs start.
 SPEC_PROCESSES ?= 8
+SPEC_TIMELINE = $(BUILDDIR)/spec-timeline
 
 include ../build.mk
 
@@ -18,10 +19,21 @@ lib/.shards-installed: shard.yml
 
 # Development
 test: deps
-	../../vendor/ReleaseKit/bin/spec-split --processes $(SPEC_PROCESSES) --beside dev --tmpdir /tmp
+	../../vendor/ReleaseKit/bin/spec-split --processes $(SPEC_PROCESSES) --beside dev --beside spec-timeline --tmpdir /tmp
 
-test-serial: dev
+test-serial: dev spec-timeline
 	crystal spec
+
+# The timeline's check runs beside this one, and two `shards install` into its
+# lib/ can remove each other's files, so this build has libraries of its own.
+spec-timeline: $(SPEC_TIMELINE)/lib/.shards-installed
+	CRYSTAL_PATH="$(abspath $(SPEC_TIMELINE))/lib:$$(crystal env CRYSTAL_PATH)" \
+	  $(MAKE) --no-print-directory -C ../timeline -o lib/.shards-installed \
+	  dev BUILDDIR="$(abspath $(SPEC_TIMELINE))"
+
+$(SPEC_TIMELINE)/lib/.shards-installed: ../timeline/shard.yml
+	cd ../timeline && SHARDS_INSTALL_PATH="$(abspath $(SPEC_TIMELINE))/lib" shards install
+	@touch $@
 
 # End-to-end accrual checks against a throwaway database.
 # Requires a current $(BUILDDIR)/galaxy-ledger — run `make dev` first.
@@ -36,7 +48,7 @@ sandbox:
 e2e:
 	python3 script/e2e/turn-tracking.py $(if $(LEDGER),--ledger $(LEDGER)) $(if $(CWD),--cwd $(CWD))
 
-test-all: dev
+test-all: dev spec-timeline
 	crystal spec
 
 lint:

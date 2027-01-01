@@ -1454,13 +1454,9 @@ end
 # This checkout's timeline program, built into this tool's build folder so that
 # nothing else writes over it.
 private def real_timeline : String
-  build = BINARY_PATH.parent / "spec-timeline"
-  source = (Path[__DIR__] / ".." / ".." / ".." / "timeline").normalize
-  output = IO::Memory.new
-  status = Process.run("make", ["--no-print-directory", "-C", source.to_s, "dev", "BUILDDIR=#{build}"],
-    output: output, error: output)
-  raise "galaxy-timeline didn't build:\n#{output}" unless status.success?
-  (build / "galaxy-timeline").to_s
+  program = BINARY_PATH.parent / "spec-timeline" / "galaxy-timeline"
+  raise "galaxy-timeline not found at #{program}. Run 'make spec-timeline' first." unless File.exists?(program)
+  program.to_s
 end
 
 describe "OnStop with the real timeline" do
