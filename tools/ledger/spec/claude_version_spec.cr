@@ -63,6 +63,21 @@ describe GalaxyLedger::ClaudeVersion do
       ClaudeVersion.takes_hook_args?([recent, old]).should be_false
       ClaudeVersion.takes_hook_args?([old, recent]).should be_false
     end
+
+    it "is false for one that answers and goes, leaving a child that holds its output" do
+      pids = FOLDER / "pids"
+      # A minute, in case it is stopped before it can write the child's pid.
+      left = stand_in("left", "echo 2.1.200\n/bin/sleep 60 &\necho $! >> '#{pids}'")
+
+      # The limit has to pass after it has gone, however slow the laptop.
+      limit = 250.milliseconds
+      until File.exists?(pids)
+        ClaudeVersion.takes_hook_args?([left], limit: limit).should be_false
+        limit *= 2
+      end
+    ensure
+      File.each_line(pids) { |pid| Process.signal(Signal::KILL, pid.to_i64) } if pids && File.exists?(pids)
+    end
   end
 
   describe ".answer" do

@@ -10,8 +10,8 @@ module GalaxyLedger
 
     # Whether every `claude` found takes `args`: they all read the same settings.
     # One whose version can't be read counts as too old.
-    def self.takes_hook_args?(claudes : Array(String) = installed) : Bool
-      !claudes.empty? && claudes.all? { |claude| hook_args?(answer(claude)) }
+    def self.takes_hook_args?(claudes : Array(String) = installed, limit : Time::Span = ANSWER_LIMIT) : Bool
+      !claudes.empty? && claudes.all? { |claude| hook_args?(answer(claude, limit)) }
     end
 
     # Whether `claude --version` said 2.1.139 or later, as in "2.1.139 (Claude Code)".
@@ -44,17 +44,22 @@ module GalaxyLedger
     def self.answer(claude : String, limit : Time::Span = ANSWER_LIMIT) : String?
       process = Process.new(claude, ["--version"], output: Process::Redirect::Pipe)
       printed = Channel(String).new(1)
-      spawn { printed.send(process.output.gets_to_end) }
+      spawn do
+        printed.send(process.output.gets_to_end)
+      rescue IO::Error
+        # Given up on: `wait` below closes the output while this still reads it.
+      end
 
       select
       when text = printed.receive
         text if process.wait.success?
       when timeout(limit)
-        process.terminate(graceful: false)
+        # It can have gone and left a child of its own holding the output.
+        process.terminate(graceful: false) unless process.terminated?
         process.wait
         nil
       end
-    rescue IO::Error
+    rescue IO::Error | RuntimeError
       nil
     end
   end
