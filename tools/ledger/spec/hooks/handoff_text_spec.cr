@@ -55,6 +55,26 @@ private def gone_guideline(session : Int64, name : String)
   File.delete(guide_path(name))
 end
 
+# Records many files in one commit, each seen a second after the one before. An
+# upsert each is a commit each, which a busy disk makes slow.
+private def record_files(session : Int64, files : Array({String, Symbol, String}))
+  GalaxyLedger::Database.open do |db|
+    GalaxyLedger::Database.write_transaction(db) do |cnn|
+      files.each_with_index do |(path, operation, file_type), i|
+        cnn.exec(
+          "INSERT INTO ledger_session_files (ledger_session_id, file_path, is_read, is_edited, file_type, last_seen_at) " \
+          "VALUES (?, ?, ?, ?, ?, ?)",
+          session, path, operation == :read ? 1 : 0, operation == :edit ? 1 : 0, file_type,
+          (Time.utc(2026, 1, 1) + i.seconds).to_s("%Y-%m-%d %H:%M:%S"))
+      end
+    end
+  end
+end
+
+private def guideline_records(names : Enumerable(String)) : Array({String, Symbol, String})
+  names.map { |name| {write_guide(name), :read, "guideline"} }.to_a
+end
+
 private def agents_guideline(session : Int64, name : String)
   GalaxyLedger::Database.upsert_session_file(
     session, write_guide(name), :read,
@@ -498,11 +518,10 @@ describe GalaxyLedger::Hooks::HandoffText do
   it "stays within what Claude Code shows, whatever the session held" do
     session = handoff_session
     names = (1..30).map { |i| "guideline-with-a-long-name-#{i}" }
-    names.each { |name| guideline(session, name) }
-    600.times do |i|
-      GalaxyLedger::Database.upsert_session_file(
-        session, "/private/tmp/a-very-long-scratch-folder-name/" + "x" * 80 + "/file-#{i}.cr", i.even? ? :edit : :read)
-    end
+    # The guides first, so the manifest's newest are all long paths.
+    record_files(session, guideline_records(names) + (0...600).map do |i|
+      {"/private/tmp/a-very-long-scratch-folder-name/" + "x" * 80 + "/file-#{i}.cr", i.even? ? :edit : :read, "other"}
+    end)
 
     text = handoff(session, artifacts(1300, "A title that goes on " + "😀" * 200))
 
@@ -567,7 +586,7 @@ describe GalaxyLedger::Hooks::HandoffText do
 
   it "keeps every guideline even when they alone are too long" do
     session = handoff_session
-    200.times { |i| guideline(session, "g" * 60 + i.to_s) }
+    record_files(session, guideline_records((0...200).map { |i| "g" * 60 + i.to_s }))
 
     text = handoff(session)
 
