@@ -32,14 +32,24 @@ end
 
 STAND_INS = Path.new(File.realpath(SPEC_GALAXY_DIR)) / "stand-ins"
 
-# A dash script written once for each spec process, since a script just written
-# costs several times more to start. What differs comes from its env or args.
+# Every stand-in is a link to this one checked-in script, which runs the file
+# beside the link. macOS checks a newly written program at its first start, for
+# over a second on a busy Mac; a new link to one it has run isn't checked.
+SPEC_STAND_IN = File.join(__DIR__, "fixtures", "stand-in")
+
+# Writing to `path` itself would follow the link into the checked-in script.
+def write_stand_in(path : Path, body : String)
+  Dir.mkdir_p(path.parent)
+  File.write("#{path}.body", "#{START_CHECK}\n#{body}\n")
+  File.delete?(path)
+  File.symlink(SPEC_STAND_IN, path.to_s)
+end
+
+# The stand-in of this name, made once for each spec process. What differs comes
+# from its env or args.
 def stand_in(name : String, body : String) : String
   path = STAND_INS / name
-  unless File.exists?(path)
-    Dir.mkdir_p(path.parent)
-    write_script(path, body, shell: "/bin/dash")
-  end
+  write_stand_in(path, body) unless File.symlink?(path)
   path.to_s
 end
 

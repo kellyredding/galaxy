@@ -185,6 +185,19 @@ describe "the built program" do
   end
 end
 
+describe "a spec's stand-ins" do
+  it "are links to the one checked-in dash script, never programs written anew" do
+    script = File.read(SPEC_STAND_IN)
+    paths = [stand_in("check/program", "exit 0"), CLITestHelper.open_stand_in,
+             "#{CLITestHelper.persona_home}/.local/bin/claude-persona"]
+
+    paths.each { |path| File.realpath(path).should eq(File.realpath(SPEC_STAND_IN)) }
+    File.read(SPEC_STAND_IN).should eq(script)
+    script.lines.first.should eq("#!/bin/dash")
+    File::Info.executable?(SPEC_STAND_IN).should be_true
+  end
+end
+
 describe "a launch's link and its one-use file" do
   it "holds the folder, persona, vibe and resume as JSON, in HOME wherever GALAXY_DIR is" do
     CLITestHelper.with_launcher do |launcher|

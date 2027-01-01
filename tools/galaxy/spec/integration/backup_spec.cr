@@ -12,24 +12,23 @@ module BackupTestHelper
     "GALAXY_AGENTS_BIN"    => "galaxy-agents",
   }
 
-  # Env vars pointing all 4 tools at one stand-in, through a link named for each.
-  # It logs its args under that name, and fails as the tool `fails` names.
-  def self.stub_env(fails : String = "") : Hash(String, String)
-    script = stand_in("backup/tool", <<-'SH')
-      printf '%s\n' "$*" >> "$STAND_IN_LOGS/${0##*/}.log"
-      if [ "${0##*/}" = "$STAND_IN_FAILS" ]; then
-        echo "simulated failure" >&2
-        exit 1
-      fi
-      SH
+  # Logs its args under the name it was started by, and fails as the tool
+  # STAND_IN_FAILS names.
+  TOOL_STAND_IN = <<-'SH'
+    printf '%s\n' "$*" >> "$STAND_IN_LOGS/${0##*/}.log"
+    if [ "${0##*/}" = "$STAND_IN_FAILS" ]; then
+      echo "simulated failure" >&2
+      exit 1
+    fi
+    SH
 
+  # Env vars pointing each of the 4 tools at a stand-in named for it.
+  def self.stub_env(fails : String = "") : Hash(String, String)
     logs = SPEC_GALAXY_DIR / "backup-logs-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(logs)
     env = {"STAND_IN_LOGS" => logs.to_s, "STAND_IN_FAILS" => fails}
     TOOLS.each do |variable, tool|
-      link = Path[script].parent / tool
-      File.symlink(script, link) unless File.symlink?(link)
-      env[variable] = link.to_s
+      env[variable] = stand_in("backup/#{tool}", TOOL_STAND_IN)
     end
     env
   end
