@@ -296,8 +296,12 @@ def dead_pid : Int64
   SharedProcesses.dead_pid
 end
 
-# What `start`, `stop` and a stop with work outstanding write, written by this
-# process. agent_spec.cr holds each to the program's.
+def saved_row(agent_id : String, ledger_session_id : Int64 = 1_i64) : GalaxyAgents::Database::Agent
+  GalaxyAgents::Database.get_agent(ledger_session_id, agent_id).not_nil!
+end
+
+# What `start`, `stop`, a stop with work outstanding and `abandon` write, written
+# by this process. agent_spec.cr holds each to the program's.
 def seed_start(
   agent_id : String,
   ledger_session_id : Int64 = 1_i64,
@@ -343,9 +347,12 @@ def seed_wait(
   ).should be_true
 end
 
+def seed_abandon(agent_id : String, ledger_session_id : Int64 = 1_i64) : Nil
+  GalaxyAgents::Database.abandon_agent(ledger_session_id, agent_id).should_not be_nil
+end
+
 private def ms_since_start(agent_id : String, ledger_session_id : Int64) : Int64
-  agent = GalaxyAgents::Database.get_agent(ledger_session_id, agent_id).not_nil!
-  started = Time.parse_utc(agent.started_at, "%Y-%m-%d %H:%M:%S")
+  started = Time.parse_utc(saved_row(agent_id, ledger_session_id).started_at, "%Y-%m-%d %H:%M:%S")
   (Time.utc - started).total_milliseconds.to_i64
 end
 

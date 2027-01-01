@@ -751,10 +751,8 @@ describe "CLI artifact commands", tags: "integration" do
       parsed["resaved"].as_bool.should be_true
 
       # Verify stored content was updated
-      view_result = run_binary([
-        "view", "--ledger-session-id", "1", "1",
-      ])
-      view_result[:output].should contain("updated content")
+      stored = GalaxyArtifacts::Database.get_artifact_by_number(1_i64, 1).not_nil!.stored_path
+      File.read(stored).should eq("updated content")
     end
 
     it "handles artifact with no source_path" do
@@ -1028,8 +1026,7 @@ describe "CLI artifact commands", tags: "integration" do
       result[:output].should contain("Artifact #1 deleted")
 
       # Verify it's gone
-      list_result = run_binary(["list", "--ledger-session-id", "1"])
-      list_result[:output].should contain("No artifacts")
+      GalaxyArtifacts::Database.list_artifacts(1_i64).should be_empty
     end
 
     it "errors when artifact not found" do

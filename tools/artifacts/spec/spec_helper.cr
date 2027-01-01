@@ -188,6 +188,52 @@ def seed_artifact(
   result.number
 end
 
+# The rows `annotation create` and `review create` write, written by this
+# process. review_spec.cr holds them to the program's.
+def seed_annotation(
+  artifact_id : Int64,
+  content : String,
+  anchor_data : String = %({"type":"whole_file"}),
+) : Nil
+  content_hash = GalaxyArtifacts::Database.open do |db|
+    db.query_one("SELECT content_hash FROM artifacts WHERE id = ?", artifact_id, as: String)
+  end
+  GalaxyArtifacts::Database.save_annotation(
+    artifact_id, content, JSON.parse(anchor_data).to_json, content_hash,
+  ).should_not be_nil
+end
+
+def seed_review(artifact_id : Int64) : Nil
+  GalaxyArtifacts::Database.save_review(artifact_id).should_not be_nil
+end
+
+# Installs a timeline that writes down each record it is given, and yields a
+# wait for the record holding the given text: publishing is detached.
+def with_recording_timeline(& : Proc(String, String) ->)
+  log = (SPEC_GALAXY_DIR / "recorded_timeline.log").to_s
+  recorder = stand_in(
+    "detail-recorder",
+    "#!/bin/dash\nIFS= read -r detail\nprintf '%s %s\\n' \"$*\" \"$detail\" >> '#{log}'\n",
+  )
+  File.delete?(log)
+  File.symlink(recorder, SPEC_TIMELINE_BIN.to_s)
+  wait_for = ->(text : String) do
+    deadline = Time.monotonic + 1.minute
+    loop do
+      records = File.exists?(log) ? File.read_lines(log, chomp: false) : [] of String
+      found = records.find { |line| line.includes?(text) && line.ends_with?('\n') }
+      break found.chomp if found
+      raise "no timeline record holding #{text}" if Time.monotonic > deadline
+      sleep 25.milliseconds
+    end
+  end
+  begin
+    yield wait_for
+  ensure
+    File.delete?(SPEC_TIMELINE_BIN)
+  end
+end
+
 # Create a temporary test file and return its path.
 def create_test_file(
   filename : String = "test-artifact.csv",

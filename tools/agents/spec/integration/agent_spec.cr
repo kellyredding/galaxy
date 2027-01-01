@@ -127,17 +127,23 @@ private def waiting_agent_path(agent_id : String) : String
     "agent-#{agent_id}.jsonl").to_s
 end
 
-private def agent_status(agent_id : String, lsid : String = "1") : String
-  detail = run_binary([
-    "show", "--ledger-session-id", lsid, "--agent-id", agent_id, "--json",
-  ])
-  JSON.parse(detail[:output])["status"].as_s
-end
-
 # Uninstall the stub so later tests start no timeline
 # program.
 private def remove_timeline_stub
   File.delete?(SPEC_TIMELINE_BIN)
+end
+
+# In session 2: one agent still running, and one stopped with every field. The
+# stopped one's namesake in session 1 is there to be passed over.
+private def seed_for_show
+  seed_start("stopped", agent_type: "general-purpose")
+  seed_start("running", 2_i64)
+  seed_start("stopped", 2_i64, description: "Find refs")
+  GalaxyAgents::Database.stop_agent(
+    2_i64, "stopped", "stopped",
+    prompt: "Watch CI", last_message: "All green",
+    transcript_path: "/nowhere/agent-stopped.jsonl", duration_ms: 3_200_i64,
+  ).should be_true
 end
 
 # Every column of a row, with what differs from one write to the next taken out.
@@ -164,8 +170,8 @@ end
 
 describe "CLI agent commands", tags: "integration" do
   # Other examples, here and in reconcile_spec.cr, set rows up with these.
-  describe "the rows `seed_start`, `seed_stop` and `seed_wait` write" do
-    it "are the ones `start` and `stop` write" do
+  describe "the rows `seed_start`, `seed_stop`, `seed_wait` and `seed_abandon` write" do
+    it "are the ones `start`, `stop` and `abandon` write" do
       session = SPEC_GALAXY_DIR / "seed-parity"
       Dir.mkdir_p(session / "subagents")
       File.write(session / "subagents" / "agent-described.meta.json",
@@ -208,11 +214,19 @@ describe "CLI agent commands", tags: "integration" do
       seed_wait("pausing", 2_i64, "Done", pausing)
       same.call("pausing")
       row_columns(1_i64, "pausing")["status"].should eq(%("waiting"))
+
+      run_binary(["abandon", "--ledger-session-id", "1", "--agent-id", "pausing"])[:status]
+        .should eq(0)
+      seed_abandon("pausing", 2_i64)
+      same.call("pausing")
+      row_columns(1_i64, "pausing")["status"].should eq(%("abandoned"))
     end
   end
 
   describe "start" do
-    it "starts an agent" do
+    it "starts an agent, and publishes its start" do
+      log_path = build_timeline_logging_stub
+
       result = run_binary([
         "start",
         "--ledger-session-id", "1",
@@ -222,6 +236,13 @@ describe "CLI agent commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("Agent test123 started")
+      wait_for_log_line(log_path) do |line|
+        line.includes?("agent:started") && line.includes?("agent--test123")
+      end.should_not be_nil
+    ensure
+      File.delete(log_path) if log_path &&
+                               File.exists?(log_path)
+      remove_timeline_stub
     end
 
     it "reads description from .meta.json" do
@@ -255,16 +276,7 @@ describe "CLI agent commands", tags: "integration" do
       result[:status].should eq(0)
       result[:output].should contain("Agent m1 started")
 
-      # Verify description stored
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "m1",
-        "--json",
-      ])
-      show[:status].should eq(0)
-      parsed = JSON.parse(show[:output])
-      parsed["description"].as_s.should eq(
+      saved_row("m1").description.should eq(
         "Find timeline refs",
       )
 
@@ -306,7 +318,8 @@ describe "CLI agent commands", tags: "integration" do
       )
     end
 
-    it "updates description on duplicate start" do
+    it "updates the description on a duplicate start, and publishes no second start" do
+      log_path = build_timeline_logging_stub
       seed_start("dup2")
 
       # Create meta file for second start
@@ -322,7 +335,7 @@ describe "CLI agent commands", tags: "integration" do
         %({"agentType":"Explore","description":"Updated desc"}),
       )
 
-      run_binary([
+      result = run_binary([
         "start",
         "--ledger-session-id", "1",
         "--agent-id", "dup2",
@@ -331,110 +344,60 @@ describe "CLI agent commands", tags: "integration" do
         (tmp / "transcript.jsonl").to_s,
       ])
 
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "dup2",
-        "--json",
-      ])
-      parsed = JSON.parse(show[:output])
-      parsed["description"].as_s.should eq(
-        "Updated desc",
-      )
-      parsed["status"].as_s.should eq("running")
-
-      # Verify only one agent listed
-      list = run_binary([
-        "list",
-        "--ledger-session-id", "1",
-        "--json",
-      ])
-      agents = JSON.parse(list[:output])["agents"]
-        .as_a
-      dup_agents = agents.select do |a|
-        a["agent_id"].as_s == "dup2"
-      end
-      dup_agents.size.should eq(1)
-
-      FileUtils.rm_rf(tmp.to_s)
-    end
-
-    it "publishes no timeline event when already running" do
-      log_path = build_timeline_logging_stub
-      seed_start("sd1")
-
-      result = run_binary([
-        "start",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd1",
-        "--agent-type", "Explore",
-      ])
-
       result[:status].should eq(0)
       result[:output].should contain(
         "was already running",
       )
 
-      wait_past_detached(log_path, "marker-sd1")
+      row = saved_row("dup2")
+      row.description.should eq(
+        "Updated desc",
+      )
+      row.status.should eq("running")
 
-      count_calls(read_timeline_log(log_path), "sd1", "agent:started").should eq(0)
+      # Verify only one agent listed
+      GalaxyAgents::Database.list_agents(1_i64)
+        .count(&.agent_id.== "dup2").should eq(1)
+
+      wait_past_detached(log_path, "marker-dup2")
+
+      count_calls(read_timeline_log(log_path), "dup2", "agent:started").should eq(0)
+
+      FileUtils.rm_rf(tmp.to_s)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
       remove_timeline_stub
     end
 
-    it "still publishes timeline event on a fresh start" do
+    it "publishes a resume and the stop that follows it, and no third start" do
       log_path = build_timeline_logging_stub
-
-      pre_start = read_timeline_log(log_path).size
-
-      run_binary([
-        "start",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd2",
-        "--agent-type", "Explore",
-      ])
-
-      wait_for_log_line(log_path, skip: pre_start) do |line|
-        line.includes?("agent:started") && line.includes?("agent--sd2")
-      end.should_not be_nil
-    ensure
-      File.delete(log_path) if log_path &&
-                               File.exists?(log_path)
-      remove_timeline_stub
-    end
-
-    it "publishes the stop that follows a resume" do
-      log_path = build_timeline_logging_stub
-
-      run_binary([
+      seed_start("sd4")
+      seed_stop("sd4", last_message: "First run done")
+      start_args = [
         "start",
         "--ledger-session-id", "1",
         "--agent-id", "sd4",
         "--agent-type", "Explore",
-      ])
-      run_binary(
-        [
-          "stop",
-          "--ledger-session-id", "1",
-          "--agent-id", "sd4",
-          "--last-message-stdin",
-        ],
-        stdin: "First run done",
-      )
+      ]
 
       # Resume: the row must return to running, or the stop
       # below reads as a repeat of an already-terminal stop
       # and publishes nothing — leaving the agent started
       # once more than it was ever stopped, which is what
       # strands it in the running set of anything counting.
-      run_binary([
-        "start",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd4",
-        "--agent-type", "Explore",
-      ])
+      run_binary(start_args)
+      # Waited for before the third start, so the one counted below is the
+      # resume's.
+      wait_for_log_line(log_path) do |line|
+        line.includes?("agent:started") && line.includes?("agent--sd4")
+      end.should_not be_nil
+
+      third = run_binary(start_args)
+      third[:output].should contain(
+        "was already running",
+      )
+
       run_binary(
         [
           "stop",
@@ -445,52 +408,9 @@ describe "CLI agent commands", tags: "integration" do
         stdin: "Second run done",
       )
 
-      calls = wait_for_timeline_calls(log_path, "sd4", 4)
-      count_calls(calls, "sd4", "agent:started").should eq(2)
-      count_calls(calls, "sd4", "agent:stopped").should eq(2)
-    ensure
-      File.delete(log_path) if log_path &&
-                               File.exists?(log_path)
-      remove_timeline_stub
-    end
-
-    it "suppresses a third start after a resume" do
-      log_path = build_timeline_logging_stub
-
-      run_binary([
-        "start",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd5",
-        "--agent-type", "Explore",
-      ])
-      run_binary(
-        [
-          "stop",
-          "--ledger-session-id", "1",
-          "--agent-id", "sd5",
-          "--last-message-stdin",
-        ],
-        stdin: "Done",
-      )
-      run_binary([
-        "start",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd5",
-        "--agent-type", "Explore",
-      ])
-
-      result = run_binary([
-        "start",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd5",
-        "--agent-type", "Explore",
-      ])
-      result[:output].should contain(
-        "was already running",
-      )
-
-      calls = wait_for_timeline_calls(log_path, "sd5", 3)
-      count_calls(calls, "sd5", "agent:started").should eq(2)
+      calls = wait_for_timeline_calls(log_path, "sd4", 2)
+      count_calls(calls, "sd4", "agent:started").should eq(1)
+      count_calls(calls, "sd4", "agent:stopped").should eq(1)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -511,14 +431,7 @@ describe "CLI agent commands", tags: "integration" do
         "/nowhere/transcript.jsonl",
       ])
 
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "sd3",
-        "--json",
-      ])
-      parsed = JSON.parse(show[:output])
-      parsed["description"].as_s.should eq("First desc")
+      saved_row("sd3").description.should eq("First desc")
     end
   end
 
@@ -542,7 +455,8 @@ describe "CLI agent commands", tags: "integration" do
   end
 
   describe "stop" do
-    it "stops a running agent with success" do
+    it "stops a running agent with success, and publishes its stop" do
+      log_path = build_timeline_logging_stub
       seed_start("s1")
 
       result = run_binary(
@@ -557,6 +471,13 @@ describe "CLI agent commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("Agent s1 stopped")
+      wait_for_log_line(log_path) do |line|
+        line.includes?("agent:stopped") && line.includes?("agent--s1")
+      end.should_not be_nil
+    ensure
+      File.delete(log_path) if log_path &&
+                               File.exists?(log_path)
+      remove_timeline_stub
     end
 
     it "marks as failed with empty stdin" do
@@ -599,14 +520,7 @@ describe "CLI agent commands", tags: "integration" do
 
       result[:status].should eq(0)
 
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "t1",
-        "--json",
-      ])
-      parsed = JSON.parse(show[:output])
-      parsed["prompt"].as_s.should eq(
+      saved_row("t1").prompt.should eq(
         "Search for timeline files",
       )
 
@@ -659,20 +573,14 @@ describe "CLI agent commands", tags: "integration" do
       )
       second[:status].should eq(0)
 
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "ids2",
-        "--json",
-      ])
-      parsed = JSON.parse(show[:output])
+      row = saved_row("ids2")
       # Status unchanged from first stop
-      parsed["status"].as_s.should eq("stopped")
+      row.status.should eq("stopped")
       # Second call's non-blank fields updated
-      parsed["last_message"].as_s.should eq(
+      row.last_message.should eq(
         "Second msg",
       )
-      parsed["prompt"].as_s.should eq(
+      row.prompt.should eq(
         "Second prompt",
       )
 
@@ -706,151 +614,62 @@ describe "CLI agent commands", tags: "integration" do
         stdin: "",
       )
 
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "ids3",
-        "--json",
-      ])
-      parsed = JSON.parse(show[:output])
+      row = saved_row("ids3")
       # Original values preserved
-      parsed["prompt"].as_s.should eq(
+      row.prompt.should eq(
         "Original prompt",
       )
-      parsed["last_message"].as_s.should eq(
+      row.last_message.should eq(
         "Original msg",
       )
 
       FileUtils.rm_rf(tmp.to_s)
     end
 
-    it "saves transcript artifact with --skip-event" do
-      log_path = build_artifacts_logging_stub
-      File.delete(log_path) if File.exists?(log_path)
-
-      tmp = Path.new(Dir.tempdir) /
-            "galaxy-agents-skipevt-#{Random.rand(100000)}"
-      Dir.mkdir_p(tmp)
-      transcript = tmp / "agent-skipevt.jsonl"
-      File.write(
-        transcript,
-        %({"type":"assistant",) +
-        %("message":{"role":"assistant",) +
-        %("content":"ok"}}\n),
-      )
-
-      seed_start("skipevt")
-
-      result = run_binary(
-        [
-          "stop",
-          "--ledger-session-id", "1",
-          "--agent-id", "skipevt",
-          "--agent-transcript-path",
-          transcript.to_s,
-          "--last-message-stdin",
-        ],
-        stdin: "ok",
-      )
-
-      result[:status].should eq(0)
-
-      # The save for OUR transcript specifically: earlier tests in this
-      # describe block fire the same detached save, which can land after the
-      # logging stub is installed.
-      save_call = wait_for_log_line(log_path) do |line|
-        line.includes?("save") &&
-          line.includes?(transcript.to_s)
-      end
-
-      save_call.should_not be_nil
-      call = save_call.not_nil!
-      call.should contain("--skip-event")
-      call.should contain("--artifact-type")
-      call.should contain("jsonl")
-
-      FileUtils.rm_rf(tmp.to_s)
-    ensure
-      File.delete(log_path) if log_path &&
-                               File.exists?(log_path)
-      remove_artifacts_stub
-    end
-
-    it "saves no transcript artifact when GALAXY_DRIVEN=1, and still stops the agent" do
+    it "saves the transcript artifact with --skip-event, unless GALAXY_DRIVEN=1" do
       log_path = build_artifacts_logging_stub
       File.delete(log_path) if File.exists?(log_path)
 
       tmp = Path.new(Dir.tempdir) /
             "galaxy-agents-driven-#{Random.rand(100000)}"
       Dir.mkdir_p(tmp)
-      driven_transcript = tmp / "agent-driven.jsonl"
-      plain_transcript = tmp / "agent-plain.jsonl"
-      [driven_transcript, plain_transcript].each do |path|
-        File.write(path, %({"type":"assistant","message":{"role":"assistant","content":"ok"}}\n))
-      end
 
-      {"driven" => driven_transcript, "plain" => plain_transcript}.each do |agent_id, transcript|
+      # The driven agent stops first, so the others' saves landing in the log
+      # shows its own would have by now.
+      transcripts = [{"driven", "1"}, {"zero", "0"}, {"unset", ""}].map do |(agent_id, driven)|
+        transcript = (tmp / "agent-#{agent_id}.jsonl").to_s
+        File.write(transcript, %({"type":"assistant","message":{"role":"assistant","content":"ok"}}\n))
         seed_start(agent_id)
         result = run_binary(
           [
             "stop", "--ledger-session-id", "1",
             "--agent-id", agent_id,
-            "--agent-transcript-path", transcript.to_s,
+            "--agent-transcript-path", transcript,
             "--last-message-stdin",
           ],
           stdin: "ok",
-          extra_env: agent_id == "driven" ? {"GALAXY_DRIVEN" => "1"} : {} of String => String,
+          extra_env: {"GALAXY_DRIVEN" => driven},
         )
         result[:status].should eq(0)
+        transcript
       end
 
-      # The save is detached, so the plain agent's landing in the log shows
-      # the driven agent's would have by now.
-      plain_save = wait_for_log_line(log_path) do |line|
-        line.includes?("save") && line.includes?(plain_transcript.to_s)
+      saves_of = ->(transcript : String) do
+        read_artifacts_log(log_path).select do |line|
+          line.includes?("save") && line.includes?(transcript)
+        end
       end
-      plain_save.should_not be_nil
-
-      read_artifacts_log(log_path).none?(&.includes?(driven_transcript.to_s)).should be_true
-      agent_status("driven").should eq("stopped")
-
-      FileUtils.rm_rf(tmp.to_s)
-    ensure
-      File.delete(log_path) if log_path &&
-                               File.exists?(log_path)
-      remove_artifacts_stub
-    end
-
-    it "still saves the transcript artifact when GALAXY_DRIVEN is not 1" do
-      log_path = build_artifacts_logging_stub
-      File.delete(log_path) if File.exists?(log_path)
-
-      tmp = Path.new(Dir.tempdir) /
-            "galaxy-agents-undriven-#{Random.rand(100000)}"
-      Dir.mkdir_p(tmp)
-      transcript = tmp / "agent-undriven.jsonl"
-      File.write(transcript, %({"type":"assistant","message":{"role":"assistant","content":"ok"}}\n))
-
-      ["0", ""].each_with_index do |value, index|
-        agent_id = "undriven#{index}"
-        seed_start(agent_id)
-        run_binary(
-          [
-            "stop", "--ledger-session-id", "1",
-            "--agent-id", agent_id,
-            "--agent-transcript-path", transcript.to_s,
-            "--last-message-stdin",
-          ],
-          stdin: "ok",
-          extra_env: {"GALAXY_DRIVEN" => value},
-        )
-      end
-
       deadline = Time.monotonic + 1.minute
-      while read_artifacts_log(log_path).count(&.includes?(transcript.to_s)) < 2 && Time.monotonic < deadline
+      while transcripts.skip(1).any? { |path| saves_of.call(path).empty? } && Time.monotonic < deadline
         sleep 25.milliseconds
       end
-      read_artifacts_log(log_path).count(&.includes?(transcript.to_s)).should eq(2)
+
+      transcripts.map { |path| saves_of.call(path).size }.should eq([0, 1, 1])
+      call = saves_of.call(transcripts.last).first
+      call.should contain("--skip-event")
+      call.should contain("--artifact-type")
+      call.should contain("jsonl")
+      saved_row("driven").status.should eq("stopped")
 
       FileUtils.rm_rf(tmp.to_s)
     ensure
@@ -859,13 +678,10 @@ describe "CLI agent commands", tags: "integration" do
       remove_artifacts_stub
     end
 
-    it "preserves abandoned status on a later stop" do
+    it "keeps an abandoned agent abandoned on a later stop, and publishes no end for it" do
+      log_path = build_timeline_logging_stub
       seed_start("sa1")
-      run_binary([
-        "abandon",
-        "--ledger-session-id", "1",
-        "--agent-id", "sa1",
-      ])
+      seed_abandon("sa1")
 
       result = run_binary(
         [
@@ -882,81 +698,17 @@ describe "CLI agent commands", tags: "integration" do
         "was already abandoned",
       )
 
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "sa1",
-        "--json",
-      ])
-      sa1 = JSON.parse(show[:output])
-      sa1["status"].as_s.should eq("abandoned")
+      sa1 = saved_row("sa1")
+      sa1.status.should eq("abandoned")
       # The idempotent stop path still captures the
       # final response so the detail view can show it.
-      sa1["last_message"].as_s.should eq("Done!")
-    end
+      sa1.last_message.should eq("Done!")
 
-    it(
-      "skips lifecycle timeline event when " \
-      "stop arrives after abandon",
-    ) do
-      log_path = build_timeline_logging_stub
+      wait_past_detached(log_path, "marker-sa1")
+      calls = read_timeline_log(log_path)
 
-      seed_start("sa2")
-      run_binary([
-        "abandon",
-        "--ledger-session-id", "1",
-        "--agent-id", "sa2",
-      ])
-
-      # Snapshot the log just before the stop call, once the abandon's own
-      # record has landed, so we can isolate which records came from stop.
-      wait_for_log_line(log_path) do |line|
-        line.includes?("agent:abandoned") && line.includes?("agent--sa2")
-      end.should_not be_nil
-      pre_stop = read_timeline_log(log_path).size
-
-      run_binary(
-        [
-          "stop",
-          "--ledger-session-id", "1",
-          "--agent-id", "sa2",
-          "--last-message-stdin",
-        ],
-        stdin: "Late finish",
-      )
-
-      wait_past_detached(log_path, "marker-sa2")
-      post_stop = read_timeline_log(log_path)
-      stop_calls = post_stop.skip(pre_stop)
-
-      count_calls(stop_calls, "sa2", "agent:stopped").should eq(0)
-      count_calls(stop_calls, "sa2", "agent:failed").should eq(0)
-    ensure
-      File.delete(log_path) if log_path &&
-                               File.exists?(log_path)
-      remove_timeline_stub
-    end
-
-    it "still publishes timeline event on normal stop" do
-      log_path = build_timeline_logging_stub
-
-      seed_start("sa3")
-
-      pre_stop = read_timeline_log(log_path).size
-
-      run_binary(
-        [
-          "stop",
-          "--ledger-session-id", "1",
-          "--agent-id", "sa3",
-          "--last-message-stdin",
-        ],
-        stdin: "Finished cleanly",
-      )
-
-      wait_for_log_line(log_path, skip: pre_stop) do |line|
-        line.includes?("agent:stopped") && line.includes?("agent--sa3")
-      end.should_not be_nil
+      count_calls(calls, "sa1", "agent:stopped").should eq(0)
+      count_calls(calls, "sa1", "agent:failed").should eq(0)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -982,24 +734,28 @@ describe "CLI agent commands", tags: "integration" do
           "--last-message-stdin",
         ]
 
-        run_binary(start_args)
+        seed_start("w1", agent_type: "fork")
         write_transcript("w1", [launch_record("ci")])
         paused = run_binary(stop_args, stdin: "CI is still running")
         paused[:output].should contain("waiting on 1 background task")
-        agent_status("w1").should eq("waiting")
+        saved_row("w1").status.should eq("waiting")
         run_binary(["running", "--ledger-session-id", "1"])[:output]
           .should contain(%("count":1))
 
         File.write(waiting_agent_path("w1"), notification_record("ci") + "\n", mode: "a")
         run_binary(start_args)
-        agent_status("w1").should eq("running")
+        saved_row("w1").status.should eq("running")
 
         done = run_binary(stop_args, stdin: "All 19 PRs green")
         done[:output].should contain("Agent w1 stopped")
-        agent_status("w1").should eq("stopped")
+        saved_row("w1").status.should eq("stopped")
 
-        calls = wait_for_timeline_calls(log_path, "w1", 2)
-        count_calls(calls, "w1", "agent:started").should eq(1)
+        wait_for_log_line(log_path) do |line|
+          line.includes?("agent:stopped") && line.includes?("agent--w1")
+        end.should_not be_nil
+        calls = read_timeline_log(log_path)
+        # The wake is the same life resuming, so it published no start.
+        count_calls(calls, "w1", "agent:started").should eq(0)
         count_calls(calls, "w1", "agent:stopped").should eq(1)
       ensure
         File.delete(log_path) if log_path && File.exists?(log_path)
@@ -1026,7 +782,7 @@ describe "CLI agent commands", tags: "integration" do
 
         run_binary(["abandon", "--ledger-session-id", "1"])[:output]
           .should contain("Abandoned 1 agents")
-        agent_status("w3").should eq("abandoned")
+        saved_row("w3").status.should eq("abandoned")
       end
     end
 
@@ -1038,8 +794,8 @@ describe "CLI agent commands", tags: "integration" do
         "--last-message-stdin",
       ], stdin: "done")
 
-      agent_status("dup", "2").should eq("stopped")
-      agent_status("dup", "1").should eq("running")
+      saved_row("dup", 2_i64).status.should eq("stopped")
+      saved_row("dup", 1_i64).status.should eq("running")
     end
   end
 
@@ -1067,7 +823,8 @@ describe "CLI agent commands", tags: "integration" do
       result[:output].should contain("Abandoned 0 agents")
     end
 
-    it "abandons a single agent by id" do
+    it "abandons a single agent by id, and publishes it" do
+      log_path = build_timeline_logging_stub
       seed_start("ab1")
       seed_start("ab2", agent_type: "general-purpose")
 
@@ -1081,26 +838,20 @@ describe "CLI agent commands", tags: "integration" do
       result[:output].should contain("Abandoned agent ab1")
 
       # ab2 is still running
-      list = run_binary([
-        "list",
-        "--ledger-session-id", "1",
-        "--json",
-      ])
-      parsed = JSON.parse(list[:output])
-      statuses = parsed["agents"].as_a.map do |a|
-        {a["agent_id"].as_s, a["status"].as_s}
-      end
-      statuses.should contain({"ab1", "abandoned"})
-      statuses.should contain({"ab2", "running"})
+      saved_row("ab1").status.should eq("abandoned")
+      saved_row("ab2").status.should eq("running")
+      wait_for_log_line(log_path) do |line|
+        line.includes?("agent:abandoned") && line.includes?("agent--ab1")
+      end.should_not be_nil
+    ensure
+      File.delete(log_path) if log_path &&
+                               File.exists?(log_path)
+      remove_timeline_stub
     end
 
     it "exits 0 with no-op message for already terminal" do
       seed_start("ab1")
-      run_binary([
-        "abandon",
-        "--ledger-session-id", "1",
-        "--agent-id", "ab1",
-      ])
+      seed_abandon("ab1")
 
       result = run_binary([
         "abandon",
@@ -1140,8 +891,13 @@ describe "CLI agent commands", tags: "integration" do
       result[:output].should contain("l2")
     end
 
-    it "lists in JSON format" do
+    # Galaxy refreshes this list on every agent lifecycle event, and each
+    # decode kept every prompt and reply alive in the app. `show` carries
+    # them for the one agent being read.
+    it "lists in JSON format, leaving out each agent's prompt and last message" do
       seed_start("j1")
+      seed_start("t1")
+      seed_stop("t1", last_message: "A long final report.")
 
       result = run_binary([
         "list",
@@ -1150,38 +906,14 @@ describe "CLI agent commands", tags: "integration" do
       ])
 
       result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      agents = parsed["agents"].as_a
-      agents.size.should eq(1)
-      agents[0]["agent_id"].as_s.should eq("j1")
-      agents[0]["status"].as_s.should eq("running")
-    end
-
-    # Galaxy refreshes this list on every agent lifecycle event, and each
-    # decode kept every prompt and reply alive in the app. `show` carries
-    # them for the one agent being read.
-    it "leaves each agent's prompt and last message out of the JSON" do
-      seed_start("t1")
-      seed_stop("t1", last_message: "A long final report.")
-
-      list = run_binary([
-        "list",
-        "--ledger-session-id", "1",
-        "--json",
-      ])
-      listed = JSON.parse(list[:output])["agents"].as_a[0].as_h
-      listed.has_key?("prompt").should be_false
-      listed.has_key?("last_message").should be_false
-      listed.has_key?("transcript_path").should be_true
-
-      show = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "t1",
-        "--json",
-      ])
-      JSON.parse(show[:output])["last_message"].as_s
-        .should eq("A long final report.")
+      agents = JSON.parse(result[:output])["agents"].as_a
+      agents.size.should eq(2)
+      listed = agents.index_by(&.["agent_id"].as_s)
+      listed["j1"]["status"].as_s.should eq("running")
+      stopped = listed["t1"].as_h
+      stopped.has_key?("prompt").should be_false
+      stopped.has_key?("last_message").should be_false
+      stopped.has_key?("transcript_path").should be_true
     end
 
     it "shows empty message when no agents" do
@@ -1266,36 +998,71 @@ describe "CLI agent commands", tags: "integration" do
   end
 
   describe "show" do
-    it "shows full agent detail in JSON" do
-      seed_start("sh1")
+    # Other examples read rows straight from the database, so these are what
+    # hold `show` to every field of one, and to the session it is given.
+    it "shows full agent detail in JSON, from the session named" do
+      seed_for_show
 
-      result = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "sh1",
-        "--json",
-      ])
+      ["running", "stopped"].each do |agent_id|
+        result = run_binary([
+          "show",
+          "--ledger-session-id", "2",
+          "--agent-id", agent_id,
+          "--json",
+        ])
 
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["agent_id"].as_s.should eq("sh1")
-      parsed["agent_type"].as_s.should eq("Explore")
-      parsed["status"].as_s.should eq("running")
+        result[:status].should eq(0)
+        row = saved_row(agent_id, 2_i64)
+        row.status.should eq(agent_id)
+        JSON.parse(result[:output]).should eq(JSON.parse({
+          agent_id:        agent_id,
+          agent_type:      row.agent_type,
+          description:     row.description,
+          status:          row.status,
+          started_at:      row.started_at,
+          completed_at:    row.completed_at,
+          duration_ms:     row.duration_ms,
+          prompt:          row.prompt,
+          last_message:    row.last_message,
+          transcript_path: row.transcript_path,
+        }.to_json))
+      end
     end
 
-    it "shows human-readable detail" do
-      seed_start("sh2")
+    it "shows human-readable detail, with a line for each field the agent has" do
+      seed_for_show
+      show = ->(agent_id : String) do
+        run_binary([
+          "show",
+          "--ledger-session-id", "2",
+          "--agent-id", agent_id,
+        ])
+      end
 
-      result = run_binary([
-        "show",
-        "--ledger-session-id", "1",
-        "--agent-id", "sh2",
-      ])
+      running = show.call("running")
+      running[:status].should eq(0)
+      running[:output].should eq(<<-OUT + "\n")
+        Agent: running
+          Type:        Explore
+          Status:      running
+          Started:     #{saved_row("running", 2_i64).started_at}
+        OUT
 
-      result[:status].should eq(0)
-      result[:output].should contain("Agent: sh2")
-      result[:output].should contain("Explore")
-      result[:output].should contain("running")
+      row = saved_row("stopped", 2_i64)
+      stopped = show.call("stopped")
+      stopped[:status].should eq(0)
+      stopped[:output].should eq(<<-OUT + "\n")
+        Agent: stopped
+          Type:        Explore
+          Status:      stopped
+          Description: Find refs
+          Started:     #{row.started_at}
+          Completed:   #{row.completed_at}
+          Duration:    3.2s
+          Transcript:  /nowhere/agent-stopped.jsonl
+          Prompt:      Watch CI
+          Last msg:    All green
+        OUT
     end
 
     it "errors when agent not found" do
@@ -1339,11 +1106,12 @@ describe "CLI agent commands", tags: "integration" do
   end
 
   describe "help and version" do
-    it "shows help" do
-      result = run_binary(["help"])
+    it "shows help, naming each command" do
+      result = run_binary(["--help"])
       result[:status].should eq(0)
       result[:output].should contain("galaxy-agents")
       result[:output].should contain("COMMANDS")
+      result[:output].should contain("reconcile")
     end
 
     it "shows version" do

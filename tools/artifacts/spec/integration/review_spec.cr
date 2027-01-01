@@ -1,36 +1,120 @@
 require "../spec_helper"
 
 # Helper to save an artifact for review integration tests.
-def save_artifact_for_rev_integration : Int64
-  source = create_test_file("rev-test.csv", "name,value\nfoo,42")
+def save_artifact_for_rev_integration(filename : String = "rev-test.csv") : Int64
+  source = create_test_file(filename, "name,value\nfoo,42")
   number = seed_artifact(source, "Review test", "csv", "text/csv")
   GalaxyArtifacts::Database.get_artifact_by_number(1_i64, number).not_nil!.id
 end
 
-# Helper to create annotations via CLI.
-def create_annotation_via_cli(artifact_id : Int64, content : String)
-  run_binary(
-    ["annotation", "create", "--artifact-id", artifact_id.to_s],
-    stdin: %({"anchor_data":{"type":"whole_file"},"content":"#{content}"}),
-  )
+# Every column of an artifact's one row in a table, with what differs from one
+# write to the next taken out.
+private def row_columns(table : String, artifact_id : Int64) : Hash(String, String)
+  columns = {} of String => String
+  rows = 0
+  GalaxyArtifacts::Database.open do |db|
+    db.query("SELECT * FROM #{table} WHERE artifact_id = ?", artifact_id) do |rs|
+      rs.each do
+        rows += 1
+        rs.column_names.each { |name| columns[name] = rs.read.inspect }
+      end
+    end
+  end
+  rows.should eq(1)
+
+  columns.delete("id")
+  columns.delete("artifact_id")
+  ["created_at", "updated_at"].each do |name|
+    columns[name] = columns[name].sub(/\A"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"\z/, "a time")
+  end
+  columns
 end
 
 describe "CLI review commands", tags: "integration" do
+  # Other examples, here and in annotation_spec.cr, set rows up with these.
+  describe "the rows `seed_annotation` and `seed_review` write" do
+    it "are the ones `annotation create` and `review create` write" do
+      written = save_artifact_for_rev_integration("rev-written.csv")
+      seeded = save_artifact_for_rev_integration("rev-seeded.csv")
+      number = GalaxyArtifacts::Database.list_artifacts(1_i64).first.number
+      by_number = ["--ledger-session-id", "1", "--artifact", number.to_s]
+      anchor = %({ "type": "line_range", "start_line": 1, "end_line": 2 })
+
+      run_binary(
+        ["annotation", "create"] + by_number,
+        stdin: %({"anchor_data":#{anchor},"content":"Same note"}),
+      )[:status].should eq(0)
+      seed_annotation(seeded, "Same note", anchor)
+      row_columns("artifact_annotations", seeded)
+        .should eq(row_columns("artifact_annotations", written))
+
+      run_binary(["review", "create"] + by_number)[:status].should eq(0)
+      seed_review(seeded)
+      row_columns("artifact_reviews", seeded)
+        .should eq(row_columns("artifact_reviews", written))
+
+      # Each annotation now names its own artifact's review.
+      claimed = [written, seeded].map do |artifact_id|
+        review = GalaxyArtifacts::Database.get_review(artifact_id, 1).not_nil!
+        columns = row_columns("artifact_annotations", artifact_id)
+        columns["artifact_review_id"].should eq(review.id.inspect)
+        columns.reject("artifact_review_id")
+      end
+      claimed[1].should eq(claimed[0])
+    end
+  end
+
   describe "review create" do
-    it "creates a review batching unreviewed annotations" do
+    it "batches only the annotations not yet reviewed, and publishes the review" do
       artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Note 1")
-      create_annotation_via_cli(artifact_id, "Note 2")
-      create_annotation_via_cli(artifact_id, "Note 3")
+      ["Fix error handling", "Add logging", "Refactor loop"].each do |content|
+        seed_annotation(artifact_id, content)
+      end
+      id = ["--artifact-id", artifact_id.to_s]
+      has_pending = -> do
+        result = run_binary(["review", "has-pending"] + id)
+        result[:status].should eq(0)
+        parsed = JSON.parse(result[:output])
+        {parsed["has_pending"].as_bool, parsed["count"].as_i}
+      end
 
-      result = run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
+      has_pending.call.should eq({true, 3})
 
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["review"]["number"].as_i.should eq(1)
-      parsed["annotation_count"].as_i.should eq(3)
+      with_recording_timeline do |record_holding|
+        review = run_binary(["review", "create"] + id)
+        review[:status].should eq(0)
+        parsed = JSON.parse(review[:output])
+        parsed["review"]["number"].as_i.should eq(1)
+        parsed["annotation_count"].as_i.should eq(3)
+
+        detail = {
+          artifact_id:      artifact_id,
+          artifact_number:  1,
+          artifact_title:   "Review test",
+          review_number:    1,
+          annotation_count: 3,
+        }.to_json
+        record_holding.call("artifact.review:created").should eq(
+          "record --ledger-session-id 1 --event-type artifact.review:created " \
+          "--source galaxy-artifacts --detail-data-stdin #{detail}",
+        )
+      end
+
+      has_pending.call.should eq({false, 0})
+
+      repeated = run_binary(["review", "create"] + id)
+      repeated[:status].should_not eq(0)
+      repeated[:error].should contain("no unreviewed annotations")
+
+      seed_annotation(artifact_id, "New finding")
+      has_pending.call.should eq({true, 1})
+
+      second = JSON.parse(run_binary(["review", "create"] + id)[:output])
+      second["review"]["number"].as_i.should eq(2)
+      second["annotation_count"].as_i.should eq(1)
+
+      view = run_binary(["review", "view"] + id + ["1", "--json"])
+      JSON.parse(view[:output])["annotations"].as_a.size.should eq(3)
     end
 
     it "errors when no unreviewed annotations" do
@@ -43,52 +127,13 @@ describe "CLI review commands", tags: "integration" do
       result[:status].should_not eq(0)
       result[:error].should contain("no unreviewed annotations")
     end
-
-    it "errors after all annotations are reviewed" do
-      artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Only one")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-
-      result = run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-
-      result[:status].should_not eq(0)
-      result[:error].should contain("no unreviewed annotations")
-    end
-
-    it "only batches new annotations in second review" do
-      artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Batch 1a")
-      create_annotation_via_cli(artifact_id, "Batch 1b")
-
-      r1 = run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-      JSON.parse(r1[:output])["annotation_count"].as_i.should eq(2)
-
-      create_annotation_via_cli(artifact_id, "Batch 2a")
-
-      r2 = run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-      parsed = JSON.parse(r2[:output])
-      parsed["review"]["number"].as_i.should eq(2)
-      parsed["annotation_count"].as_i.should eq(1)
-    end
   end
 
   describe "review list" do
     it "lists reviews in human-readable format" do
       artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Note")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
+      seed_annotation(artifact_id, "Note")
+      seed_review(artifact_id)
 
       result = run_binary(
         ["review", "list", "--artifact-id", artifact_id.to_s],
@@ -102,11 +147,8 @@ describe "CLI review commands", tags: "integration" do
 
     it "lists reviews in JSON format" do
       artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Note")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
+      seed_annotation(artifact_id, "Note")
+      seed_review(artifact_id)
 
       result = run_binary(
         ["review", "list", "--artifact-id", artifact_id.to_s, "--json"],
@@ -118,27 +160,6 @@ describe "CLI review commands", tags: "integration" do
       reviews.size.should eq(1)
       reviews[0]["number"].as_i.should eq(1)
       reviews[0]["annotation_count"].as_i.should eq(1)
-    end
-
-    it "filters with --pending flag" do
-      artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Note 1")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-
-      # Mark as reviewed
-      run_binary(
-        ["review", "mark-reviewed", "--artifact-id", artifact_id.to_s, "1"],
-      )
-
-      result = run_binary(
-        ["review", "list", "--artifact-id", artifact_id.to_s, "--pending"],
-      )
-
-      result[:status].should eq(0)
-      result[:output].should contain("No pending reviews")
     end
 
     it "shows empty message when no reviews" do
@@ -156,11 +177,8 @@ describe "CLI review commands", tags: "integration" do
   describe "review view" do
     it "shows review with annotations" do
       artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "View this")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
+      seed_annotation(artifact_id, "View this")
+      seed_review(artifact_id)
 
       result = run_binary(
         ["review", "view", "--artifact-id", artifact_id.to_s, "1"],
@@ -174,11 +192,8 @@ describe "CLI review commands", tags: "integration" do
 
     it "shows review in JSON format with artifact context" do
       artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "JSON view")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
+      seed_annotation(artifact_id, "JSON view")
+      seed_review(artifact_id)
 
       result = run_binary(
         ["review", "view", "--artifact-id", artifact_id.to_s, "1", "--json"],
@@ -216,13 +231,10 @@ describe "CLI review commands", tags: "integration" do
   end
 
   describe "review mark-reviewed" do
-    it "marks review as reviewed" do
+    it "marks review as reviewed, and --pending then leaves it out" do
       artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Note")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
+      seed_annotation(artifact_id, "Note")
+      seed_review(artifact_id)
 
       result = run_binary(
         ["review", "mark-reviewed", "--artifact-id", artifact_id.to_s, "1"],
@@ -231,6 +243,13 @@ describe "CLI review commands", tags: "integration" do
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
       parsed["review"]["reviewed_at"].as_s?.should_not be_nil
+
+      pending = run_binary(
+        ["review", "list", "--artifact-id", artifact_id.to_s, "--pending"],
+      )
+
+      pending[:status].should eq(0)
+      pending[:output].should contain("No pending reviews")
     end
 
     it "errors when review not found" do
@@ -246,38 +265,6 @@ describe "CLI review commands", tags: "integration" do
   end
 
   describe "review has-pending" do
-    it "returns true when unreviewed annotations exist" do
-      artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Pending")
-
-      result = run_binary(
-        ["review", "has-pending", "--artifact-id", artifact_id.to_s],
-      )
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["has_pending"].as_bool.should be_true
-      parsed["count"].as_i.should eq(1)
-    end
-
-    it "returns false after all annotations are reviewed" do
-      artifact_id = save_artifact_for_rev_integration
-      create_annotation_via_cli(artifact_id, "Will review")
-
-      run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-
-      result = run_binary(
-        ["review", "has-pending", "--artifact-id", artifact_id.to_s],
-      )
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["has_pending"].as_bool.should be_false
-      parsed["count"].as_i.should eq(0)
-    end
-
     it "returns false when no annotations at all" do
       artifact_id = save_artifact_for_rev_integration
 
@@ -303,59 +290,6 @@ describe "CLI review commands", tags: "integration" do
       result[:output].should contain("view")
       result[:output].should contain("mark-reviewed")
       result[:output].should contain("has-pending")
-    end
-  end
-
-  describe "end-to-end workflow" do
-    it "full annotation-review lifecycle" do
-      artifact_id = save_artifact_for_rev_integration
-
-      # Create 3 annotations
-      create_annotation_via_cli(artifact_id, "Fix error handling")
-      create_annotation_via_cli(artifact_id, "Add logging")
-      create_annotation_via_cli(artifact_id, "Refactor loop")
-
-      # has-pending should be true with count 3
-      pending = run_binary(
-        ["review", "has-pending", "--artifact-id", artifact_id.to_s],
-      )
-      JSON.parse(pending[:output])["count"].as_i.should eq(3)
-
-      # Create review — batches all 3
-      review = run_binary(
-        ["review", "create", "--artifact-id", artifact_id.to_s],
-      )
-      JSON.parse(review[:output])["annotation_count"].as_i.should eq(3)
-
-      # has-pending should now be false
-      pending = run_binary(
-        ["review", "has-pending", "--artifact-id", artifact_id.to_s],
-      )
-      JSON.parse(pending[:output])["has_pending"].as_bool.should be_false
-
-      # Create new annotation
-      create_annotation_via_cli(artifact_id, "New finding")
-
-      # has-pending should be true again with count 1
-      pending = run_binary(
-        ["review", "has-pending", "--artifact-id", artifact_id.to_s],
-      )
-      parsed = JSON.parse(pending[:output])
-      parsed["has_pending"].as_bool.should be_true
-      parsed["count"].as_i.should eq(1)
-
-      # Mark review as reviewed
-      mark = run_binary(
-        ["review", "mark-reviewed", "--artifact-id", artifact_id.to_s, "1"],
-      )
-      JSON.parse(mark[:output])["review"]["reviewed_at"].as_s?.should_not be_nil
-
-      # View review with annotations
-      view = run_binary(
-        ["review", "view", "--artifact-id", artifact_id.to_s, "1", "--json"],
-      )
-      view_parsed = JSON.parse(view[:output])
-      view_parsed["annotations"].as_a.size.should eq(3)
     end
   end
 end

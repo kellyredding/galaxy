@@ -10,41 +10,44 @@ end
 
 describe "CLI annotation commands", tags: "integration" do
   describe "annotation create" do
-    it "creates an annotation from stdin JSON" do
+    it "creates annotations from stdin JSON, numbers them in turn and publishes them" do
       artifact_id = save_artifact_for_ann_integration
-      input = %({"anchor_data":{"type":"line_range","start_line":1,"end_line":2},"content":"Needs error handling"})
-
-      result = run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: input,
-      )
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      ann = parsed["annotation"]
-      ann["number"].as_i.should eq(1)
-      ann["content"].as_s.should eq("Needs error handling")
-      ann["stale"].as_bool.should be_false
-      ann["anchor_data"]["type"].as_s.should eq("line_range")
-    end
-
-    it "assigns sequential numbers" do
-      artifact_id = save_artifact_for_ann_integration
-
-      input1 = %({"anchor_data":{"type":"whole_file"},"content":"First"})
+      input1 = %({"anchor_data":{"type":"line_range","start_line":1,"end_line":2},"content":"Needs error handling"})
       input2 = %({"anchor_data":{"type":"whole_file"},"content":"Second"})
 
-      r1 = run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: input1,
-      )
-      r2 = run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: input2,
-      )
+      with_recording_timeline do |record_holding|
+        result = run_binary(
+          ["annotation", "create", "--artifact-id", artifact_id.to_s],
+          stdin: input1,
+        )
 
-      JSON.parse(r1[:output])["annotation"]["number"].as_i.should eq(1)
-      JSON.parse(r2[:output])["annotation"]["number"].as_i.should eq(2)
+        result[:status].should eq(0)
+        parsed = JSON.parse(result[:output])
+        ann = parsed["annotation"]
+        ann["number"].as_i.should eq(1)
+        ann["content"].as_s.should eq("Needs error handling")
+        ann["stale"].as_bool.should be_false
+        ann["anchor_data"]["type"].as_s.should eq("line_range")
+
+        detail = {
+          artifact_id:       artifact_id,
+          artifact_number:   1,
+          artifact_title:    "Ann test",
+          annotation_number: 1,
+          content:           "Needs error handling",
+        }.to_json
+        record_holding.call(%("annotation_number":1)).should eq(
+          "record --ledger-session-id 1 --event-type artifact.annotation:created " \
+          "--source galaxy-artifacts --detail-data-stdin #{detail}",
+        )
+
+        second = run_binary(
+          ["annotation", "create", "--artifact-id", artifact_id.to_s],
+          stdin: input2,
+        )
+        JSON.parse(second[:output])["annotation"]["number"].as_i.should eq(2)
+        record_holding.call(%("annotation_number":2))
+      end
     end
 
     it "errors with no stdin" do
@@ -109,15 +112,8 @@ describe "CLI annotation commands", tags: "integration" do
   describe "annotation list" do
     it "lists annotations in human-readable format" do
       artifact_id = save_artifact_for_ann_integration
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"whole_file"},"content":"First note"}),
-      )
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"whole_file"},"content":"Second note"}),
-      )
+      seed_annotation(artifact_id, "First note")
+      seed_annotation(artifact_id, "Second note")
 
       result = run_binary(
         ["annotation", "list", "--artifact-id", artifact_id.to_s],
@@ -133,11 +129,7 @@ describe "CLI annotation commands", tags: "integration" do
 
     it "lists annotations in JSON format" do
       artifact_id = save_artifact_for_ann_integration
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"whole_file"},"content":"JSON test"}),
-      )
+      seed_annotation(artifact_id, "JSON test")
 
       result = run_binary(
         ["annotation", "list", "--artifact-id", artifact_id.to_s, "--json"],
@@ -166,11 +158,7 @@ describe "CLI annotation commands", tags: "integration" do
   describe "annotation view" do
     it "returns annotation as JSON" do
       artifact_id = save_artifact_for_ann_integration
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"line_range","start_line":1,"end_line":3},"content":"View me"}),
-      )
+      seed_annotation(artifact_id, "View me", %({"type":"line_range","start_line":1,"end_line":3}))
 
       result = run_binary(
         ["annotation", "view", "--artifact-id", artifact_id.to_s, "1"],
@@ -208,13 +196,9 @@ describe "CLI annotation commands", tags: "integration" do
   end
 
   describe "annotation update" do
-    it "updates content from stdin" do
+    it "updates content from stdin, preserving anchor_data" do
       artifact_id = save_artifact_for_ann_integration
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"whole_file"},"content":"Original"}),
-      )
+      seed_annotation(artifact_id, "Original", %({"type":"line_range","start_line":5,"end_line":10}))
 
       result = run_binary(
         ["annotation", "update", "--artifact-id", artifact_id.to_s, "1"],
@@ -224,35 +208,13 @@ describe "CLI annotation commands", tags: "integration" do
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
       parsed["annotation"]["content"].as_s.should eq("Updated content")
-    end
-
-    it "preserves anchor_data on update" do
-      artifact_id = save_artifact_for_ann_integration
-      anchor = %({"type":"line_range","start_line":5,"end_line":10})
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":#{anchor},"content":"Original"}),
-      )
-
-      result = run_binary(
-        ["annotation", "update", "--artifact-id", artifact_id.to_s, "1"],
-        stdin: "New content",
-      )
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
       parsed["annotation"]["anchor_data"]["type"].as_s.should eq("line_range")
       parsed["annotation"]["anchor_data"]["start_line"].as_i.should eq(5)
     end
 
     it "errors with no stdin" do
       artifact_id = save_artifact_for_ann_integration
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"whole_file"},"content":"Original"}),
-      )
+      seed_annotation(artifact_id, "Original")
 
       result = run_binary(
         ["annotation", "update", "--artifact-id", artifact_id.to_s, "1"],
@@ -279,11 +241,7 @@ describe "CLI annotation commands", tags: "integration" do
   describe "annotation delete" do
     it "deletes an annotation" do
       artifact_id = save_artifact_for_ann_integration
-
-      run_binary(
-        ["annotation", "create", "--artifact-id", artifact_id.to_s],
-        stdin: %({"anchor_data":{"type":"whole_file"},"content":"Delete me"}),
-      )
+      seed_annotation(artifact_id, "Delete me")
 
       result = run_binary(
         ["annotation", "delete", "--artifact-id", artifact_id.to_s, "1"],
@@ -293,10 +251,7 @@ describe "CLI annotation commands", tags: "integration" do
       result[:output].should contain("Annotation #1 deleted")
 
       # Verify it's gone
-      list_result = run_binary(
-        ["annotation", "list", "--artifact-id", artifact_id.to_s],
-      )
-      list_result[:output].should contain("No annotations")
+      GalaxyArtifacts::Database.list_annotations(artifact_id).should be_empty
     end
 
     it "errors when annotation not found" do

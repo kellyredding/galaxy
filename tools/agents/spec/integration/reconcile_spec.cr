@@ -55,12 +55,6 @@ private def reconcile_live(grace : String) : JSON::Any
   )[:output])
 end
 
-private def show_agent(agent_id : String, lsid : String) : JSON::Any
-  JSON.parse(run_binary([
-    "show", "--ledger-session-id", lsid, "--agent-id", agent_id, "--json",
-  ])[:output])
-end
-
 describe "CLI reconcile command", tags: "integration" do
   before_each do
     ledger = SPEC_LEDGER_DATABASE_PATH.to_s
@@ -89,12 +83,7 @@ describe "CLI reconcile command", tags: "integration" do
     # emptied must not appear at all.
     parsed["running"].as_h.has_key?("1").should be_false
 
-    detail = run_binary([
-      "show", "--ledger-session-id", "1",
-      "--agent-id", "r1", "--json",
-    ])
-    JSON.parse(detail[:output])["status"]
-      .as_s.should eq("abandoned")
+    saved_row("r1", 1_i64).status.should eq("abandoned")
   end
 
   it "writes nothing under --dry-run" do
@@ -117,12 +106,7 @@ describe "CLI reconcile command", tags: "integration" do
     # announces.
     parsed["running"]["3"].as_i.should eq(1)
 
-    detail = run_binary([
-      "show", "--ledger-session-id", "3",
-      "--agent-id", "r3", "--json",
-    ])
-    JSON.parse(detail[:output])["status"]
-      .as_s.should eq("running")
+    saved_row("r3", 3_i64).status.should eq("running")
   end
 
   it "reports being disabled rather than doing nothing" do
@@ -149,12 +133,7 @@ describe "CLI reconcile command", tags: "integration" do
     parsed["waiting_on"].as_h.should be_empty
     parsed["last_write"].as_h.should be_empty
 
-    detail = run_binary([
-      "show", "--ledger-session-id", "4",
-      "--agent-id", "r4", "--json",
-    ])
-    JSON.parse(detail[:output])["status"]
-      .as_s.should eq("running")
+    saved_row("r4", 4_i64).status.should eq("running")
   end
 
   it "succeeds with nothing to do" do
@@ -166,6 +145,7 @@ describe "CLI reconcile command", tags: "integration" do
 
     parsed = JSON.parse(result[:output])
     parsed["swept"].as_a.should be_empty
+    parsed["running"].as_h.should be_empty
     parsed["last_write"].as_h.should be_empty
   end
 
@@ -181,15 +161,6 @@ describe "CLI reconcile command", tags: "integration" do
         result[:error].should contain("Error: could not read agents")
       end
     end
-  end
-
-  it "counts no agents in a database that has none" do
-    GalaxyAgents::Database.open { }
-
-    result = run_binary(["reconcile"])
-
-    result[:status].should eq(0)
-    JSON.parse(result[:output])["running"].as_h.should be_empty
   end
 
   it "counts no agents when there is no database yet" do
@@ -211,11 +182,6 @@ describe "CLI reconcile command", tags: "integration" do
     result[:output].should contain(%("last_write" gives, for each session))
     result[:output].should contain("in milliseconds since the epoch")
     result[:output].should contain(%("last_write":{"2":1796856338000}))
-  end
-
-  it "appears in the top-level command list" do
-    result = run_binary(["--help"])
-    result[:output].should contain("reconcile")
   end
 
   it "rejects an unknown option" do
@@ -251,12 +217,9 @@ describe "CLI reconcile command", tags: "integration" do
       parsed["swept"].as_a.should be_empty
       parsed["running"].as_h.has_key?("8").should be_false
 
-      detail = JSON.parse(run_binary([
-        "show", "--ledger-session-id", "8",
-        "--agent-id", "e1", "--json",
-      ])[:output])
-      detail["status"].as_s.should eq("failed")
-      detail["last_message"].as_s.should contain("API Error")
+      detail = saved_row("e1", 8_i64)
+      detail.status.should eq("failed")
+      detail.last_message.not_nil!.should contain("API Error")
     end
   end
 
@@ -289,14 +252,11 @@ describe "CLI reconcile command", tags: "integration" do
       parsed["swept"].as_a.should be_empty
       parsed["running"].as_h.has_key?("20").should be_false
 
-      detail = JSON.parse(run_binary([
-        "show", "--ledger-session-id", "20",
-        "--agent-id", "c1", "--json",
-      ])[:output])
-      detail["status"].as_s.should eq("canceled")
-      detail["completed_at"].as_s
+      detail = saved_row("c1", 20_i64)
+      detail.status.should eq("canceled")
+      detail.completed_at
         .should eq("2026-08-14 21:05:00")
-      detail["last_message"].as_s
+      detail.last_message.not_nil!
         .should contain("stopped by request")
     end
   end
@@ -321,17 +281,13 @@ describe "CLI reconcile command", tags: "integration" do
       # Still counted as running, because nothing was written.
       parsed["running"]["21"].as_i.should eq(1)
 
-      detail = JSON.parse(run_binary([
-        "show", "--ledger-session-id", "21",
-        "--agent-id", "c2", "--json",
-      ])[:output])
-      detail["status"].as_s.should eq("running")
+      saved_row("c2", 21_i64).status.should eq("running")
     end
   end
 
   # A cancellation naming a sibling must not take this row with
   # it — the marker is matched against one agent id.
-  it "leaves an agent alone when a sibling was cancelled" do
+  it "leaves a healthy agent alone when a sibling was cancelled" do
     with_live_process do |owner|
       seed_start("keep-me", 22_i64)
       build_ledger_db([{22_i64, owner}])
@@ -339,6 +295,8 @@ describe "CLI reconcile command", tags: "integration" do
       write_parent_transcript([cancel_record("some-other")])
       flush_wal
 
+      # The binary judges liveness by name, so it is told
+      # which name this live process actually has.
       result = run_binary(
         ["reconcile"],
         extra_env: {
@@ -347,6 +305,8 @@ describe "CLI reconcile command", tags: "integration" do
       )
       parsed = JSON.parse(result[:output])
       parsed["cancelled"].as_a.should be_empty
+      parsed["failed"].as_a.should be_empty
+      parsed["swept"].as_a.should be_empty
       parsed["running"]["22"].as_i.should eq(1)
     end
   end
@@ -371,11 +331,7 @@ describe "CLI reconcile command", tags: "integration" do
       parsed["failed"].as_a.size.should eq(1)
       parsed["cancelled"].as_a.should be_empty
 
-      detail = JSON.parse(run_binary([
-        "show", "--ledger-session-id", "23",
-        "--agent-id", "b1", "--json",
-      ])[:output])
-      detail["status"].as_s.should eq("failed")
+      saved_row("b1", 23_i64).status.should eq("failed")
     end
   end
 
@@ -395,33 +351,7 @@ describe "CLI reconcile command", tags: "integration" do
     parsed["cancelled"].as_a.size.should eq(1)
     parsed["swept"].as_a.should be_empty
 
-    detail = JSON.parse(run_binary([
-      "show", "--ledger-session-id", "24",
-      "--agent-id", "c3", "--json",
-    ])[:output])
-    detail["status"].as_s.should eq("canceled")
-  end
-
-  it "leaves a healthy agent alone under --dry-run and for real" do
-    with_live_process do |owner|
-      seed_start("h1", 9_i64)
-      build_ledger_db([{9_i64, owner}])
-      write_transcript("h1", [clean_record])
-      flush_wal
-
-      # The binary judges liveness by name, so it is told
-      # which name this live process actually has.
-      result = run_binary(
-        ["reconcile"],
-        extra_env: {
-          "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
-        },
-      )
-      parsed = JSON.parse(result[:output])
-      parsed["failed"].as_a.should be_empty
-      parsed["swept"].as_a.should be_empty
-      parsed["running"]["9"].as_i.should eq(1)
-    end
+    saved_row("c3", 24_i64).status.should eq("canceled")
   end
 
   describe "an agent waiting on its background work" do
@@ -436,7 +366,7 @@ describe "CLI reconcile command", tags: "integration" do
         write_parent_transcript([notification_record("ci")])
         age_waiting("wf1", 30_i64)
         flush_wal
-        paused_at = show_agent("wf1", "30")["completed_at"].as_s
+        paused_at = saved_row("wf1", 30_i64).completed_at.not_nil!
 
         parsed = reconcile_live(grace: "0")
         parsed["finished"].as_a.map(&.["agent_id"].as_s).should eq(["wf1"])
@@ -444,10 +374,10 @@ describe "CLI reconcile command", tags: "integration" do
         parsed["waiting"].as_h.has_key?("30").should be_false
         parsed["waiting_on"].as_h.has_key?("30").should be_false
 
-        detail = show_agent("wf1", "30")
-        detail["status"].as_s.should eq("stopped")
+        detail = saved_row("wf1", 30_i64)
+        detail.status.should eq("stopped")
         # Timed from the pause, not from the sweep seconds later.
-        detail["completed_at"].as_s.should eq(paused_at)
+        detail.completed_at.should eq(paused_at)
       end
     end
 
@@ -460,7 +390,7 @@ describe "CLI reconcile command", tags: "integration" do
         parsed = reconcile_live(grace: "0")
         parsed["finished"].as_a.should be_empty
         parsed["running"]["31"].as_i.should eq(1)
-        show_agent("wf2", "31")["status"].as_s.should eq("waiting")
+        saved_row("wf2", 31_i64).status.should eq("waiting")
       end
     end
 
@@ -476,11 +406,7 @@ describe "CLI reconcile command", tags: "integration" do
           described_launch("bu39b3uvr", "Wait until make check exits",
             timestamp: "2026-12-09T22:45:38.610Z") +
           [clean_record])
-        run_binary([
-          "stop", "--ledger-session-id", "35", "--agent-id", "wf6",
-          "--agent-transcript-path", agent_transcript("wf6"),
-          "--last-message-stdin",
-        ], stdin: "Landed; the checks passed.")
+        seed_wait("wf6", 35_i64, "Landed; the checks passed.", agent_transcript("wf6"))
         build_ledger_db([{35_i64, owner}])
         flush_wal
 
@@ -498,7 +424,7 @@ describe "CLI reconcile command", tags: "integration" do
         tasks[1]["launched_at"].as_s.should eq("2026-12-09T22:45:38Z")
         tasks[1]["age_s"].as_i64.should be >= 0
 
-        show_agent("wf6", "35")["status"].as_s.should eq("waiting")
+        saved_row("wf6", 35_i64).status.should eq("waiting")
       end
     end
 
@@ -511,7 +437,7 @@ describe "CLI reconcile command", tags: "integration" do
 
         parsed = reconcile_live(grace: "30")
         parsed["finished"].as_a.should be_empty
-        show_agent("wf3", "32")["status"].as_s.should eq("waiting")
+        saved_row("wf3", 32_i64).status.should eq("waiting")
       end
     end
 
@@ -530,7 +456,7 @@ describe "CLI reconcile command", tags: "integration" do
           },
         )[:output])
         parsed["finished"].as_a.map(&.["agent_id"].as_s).should eq(["wf5"])
-        show_agent("wf5", "34")["status"].as_s.should eq("stopped")
+        saved_row("wf5", 34_i64).status.should eq("stopped")
       end
     end
 
@@ -541,7 +467,7 @@ describe "CLI reconcile command", tags: "integration" do
 
       parsed = JSON.parse(run_binary(["reconcile"])[:output])
       parsed["swept"].as_a.map(&.["agent_id"].as_s).should eq(["wf4"])
-      show_agent("wf4", "33")["status"].as_s.should eq("abandoned")
+      saved_row("wf4", 33_i64).status.should eq("abandoned")
     end
   end
 
@@ -635,7 +561,7 @@ describe "CLI reconcile command", tags: "integration" do
         parsed = reconcile_live(grace: "0")
         parsed["cancelled"].as_a.should be_empty
         parsed["running"]["40"].as_i.should eq(1)
-        show_agent("rs1", "40")["status"].as_s.should eq("running")
+        saved_row("rs1", 40_i64).status.should eq("running")
       end
     end
 
@@ -674,7 +600,7 @@ describe "CLI reconcile command", tags: "integration" do
         writer.wait
 
         parsed["cancelled"].as_a.should be_empty
-        show_agent("rs3", "47")["status"].as_s.should eq("running")
+        saved_row("rs3", 47_i64).status.should eq("running")
       end
     ensure
       File.delete(pipe) if pipe && File.exists?(pipe)
@@ -696,9 +622,9 @@ describe "CLI reconcile command", tags: "integration" do
 
         parsed = reconcile_live(grace: "0")
         parsed["running"].as_h.has_key?("41").should be_false
-        detail = show_agent("rs2", "41")
-        detail["status"].as_s.should eq("canceled")
-        detail["completed_at"].as_s.should eq("2026-08-14 21:30:00")
+        detail = saved_row("rs2", 41_i64)
+        detail.status.should eq("canceled")
+        detail.completed_at.should eq("2026-08-14 21:30:00")
       end
     end
   end
@@ -715,7 +641,7 @@ describe "CLI reconcile command", tags: "integration" do
         "--agent-id", "tp1", "--agent-type", "Explore",
         "--parent-transcript-path", "#{File.dirname(File.dirname(path))}.jsonl",
       ])
-      show_agent("tp1", "42")["transcript_path"].as_s.should eq(path)
+      saved_row("tp1", 42_i64).transcript_path.should eq(path)
     end
 
     it "is found for a row without one, and kept until it goes quiet beside a newer copy" do
@@ -725,13 +651,12 @@ describe "CLI reconcile command", tags: "integration" do
         build_ledger_db([{43_i64, owner}])
         write_transcript("tp2", [clean_record])
         flush_wal
-        show_agent("tp2", "43")["transcript_path"].raw.should be_nil
+        saved_row("tp2", 43_i64).transcript_path.should be_nil
 
         reconcile_live(grace: "0")
         path = agent_transcript("tp2")
-        show_agent("tp2", "43")["transcript_path"].as_s.should eq(path)
-        GalaxyAgents::Database.get_agent(43_i64, "tp2")
-          .not_nil!.updated_at.should eq("2026-08-14 21:00:00")
+        saved_row("tp2", 43_i64).transcript_path.should eq(path)
+        saved_row("tp2", 43_i64).updated_at.should eq("2026-08-14 21:00:00")
 
         # A search would take this newer copy.
         newer = path.sub("11111111", "22222222")
@@ -739,13 +664,12 @@ describe "CLI reconcile command", tags: "integration" do
         File.write(newer, clean_record + "\n")
 
         reconcile_live(grace: "0")
-        show_agent("tp2", "43")["transcript_path"].as_s.should eq(path)
+        saved_row("tp2", 43_i64).transcript_path.should eq(path)
 
         File.touch(path, Time.utc - 1.hour)
         reconcile_live(grace: "0")
-        show_agent("tp2", "43")["transcript_path"].as_s.should eq(newer)
-        GalaxyAgents::Database.get_agent(43_i64, "tp2")
-          .not_nil!.updated_at.should eq("2026-08-14 21:00:00")
+        saved_row("tp2", 43_i64).transcript_path.should eq(newer)
+        saved_row("tp2", 43_i64).updated_at.should eq("2026-08-14 21:00:00")
       end
     end
 
@@ -760,7 +684,7 @@ describe "CLI reconcile command", tags: "integration" do
         write_moved("mv1", [clean_record, clean_record], written + 1.hour)
         parsed = reconcile_live(grace: "30")
         parsed["last_write"]["60"].as_i64.should eq((written + 1.hour).to_unix_ms)
-        show_agent("mv1", "60")["transcript_path"].as_s.should eq(moved_transcript("mv1"))
+        saved_row("mv1", 60_i64).transcript_path.should eq(moved_transcript("mv1"))
 
         File.touch(moved_transcript("mv1"), written + 90.minutes)
         reconcile_live(grace: "30")["last_write"]["60"].as_i64
@@ -781,7 +705,7 @@ describe "CLI reconcile command", tags: "integration" do
           extra_env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
         )[:output])
         dry["last_write"]["61"].as_i64.should eq((written + 1.hour).to_unix_ms)
-        show_agent("mv2", "61")["transcript_path"].as_s.should eq(agent_transcript("mv2"))
+        saved_row("mv2", 61_i64).transcript_path.should eq(agent_transcript("mv2"))
       end
     end
 
@@ -794,7 +718,7 @@ describe "CLI reconcile command", tags: "integration" do
         flush_wal
 
         reconcile_live(grace: "30")["last_write"]["62"].as_i64.should eq(written.to_unix_ms)
-        show_agent("mv3", "62")["transcript_path"].as_s.should eq(agent_transcript("mv3"))
+        saved_row("mv3", 62_i64).transcript_path.should eq(agent_transcript("mv3"))
       end
     end
 
@@ -819,8 +743,8 @@ describe "CLI reconcile command", tags: "integration" do
           "63" => written.to_unix_ms,
           "64" => written.to_unix_ms,
         })
-        show_agent("mv4", "63")["transcript_path"].as_s.should eq(agent_transcript("mv4"))
-        show_agent("mv5", "64")["transcript_path"].as_s.should eq(apart)
+        saved_row("mv4", 63_i64).transcript_path.should eq(agent_transcript("mv4"))
+        saved_row("mv5", 64_i64).transcript_path.should eq(apart)
       end
     end
 
@@ -834,7 +758,7 @@ describe "CLI reconcile command", tags: "integration" do
         flush_wal
 
         reconcile_live(grace: "30")["waiting"]["65"].as_i.should eq(1)
-        show_agent("mv6", "65")["transcript_path"].as_s.should eq(agent_transcript("mv6"))
+        saved_row("mv6", 65_i64).transcript_path.should eq(agent_transcript("mv6"))
       end
     end
 
@@ -853,7 +777,7 @@ describe "CLI reconcile command", tags: "integration" do
 
         parsed = reconcile_live(grace: "30")
         parsed["cancelled"].as_a.map(&.["agent_id"].as_s).should eq(["mv7"])
-        show_agent("mv7", "66")["status"].as_s.should eq("canceled")
+        saved_row("mv7", 66_i64).status.should eq("canceled")
       end
     end
 
@@ -865,11 +789,11 @@ describe "CLI reconcile command", tags: "integration" do
         flush_wal
 
         JSON.parse(run_binary(["reconcile", "--dry-run"])[:output])
-        show_agent("tp3", "44")["transcript_path"].as_s
+        saved_row("tp3", 44_i64).transcript_path
           .should eq("/nowhere/session/subagents/agent-tp3.jsonl")
 
         reconcile_live(grace: "0")
-        show_agent("tp3", "44")["transcript_path"].as_s
+        saved_row("tp3", 44_i64).transcript_path
           .should eq(agent_transcript("tp3"))
       end
     end
@@ -901,10 +825,10 @@ describe "CLI reconcile command", tags: "integration" do
       parsed["cancelled"].as_a.map(&.["agent_id"].as_s).should eq(["old1"])
       parsed["running"]["45"].as_i.should eq(1)
 
-      closed = show_agent("old1", "45")
-      closed["status"].as_s.should eq("canceled")
-      closed["transcript_path"].as_s.should eq(agent_transcript("old1"))
-      show_agent("old2", "45")["transcript_path"].as_s.should eq(agent_transcript("old2"))
+      closed = saved_row("old1", 45_i64)
+      closed.status.should eq("canceled")
+      closed.transcript_path.should eq(agent_transcript("old1"))
+      saved_row("old2", 45_i64).transcript_path.should eq(agent_transcript("old2"))
     end
   end
 
@@ -935,7 +859,7 @@ describe "CLI reconcile command", tags: "integration" do
       )
       begin
         deadline = Time.monotonic + 1.minute
-        until show_agent("ot1", "46")["status"].as_s == "canceled" || Time.monotonic > deadline
+        until saved_row("ot1", 46_i64).status == "canceled" || Time.monotonic > deadline
           sleep 25.milliseconds
         end
         sweep.terminated?.should be_false
@@ -944,8 +868,8 @@ describe "CLI reconcile command", tags: "integration" do
         sweep.wait
       end
 
-      show_agent("ot1", "46")["status"].as_s.should eq("canceled")
-      show_agent("ot2", "46")["status"].as_s.should eq("running")
+      saved_row("ot1", 46_i64).status.should eq("canceled")
+      saved_row("ot2", 46_i64).status.should eq("running")
     end
   ensure
     writer.try(&.close)
@@ -967,11 +891,7 @@ describe "CLI reconcile command", tags: "integration" do
       )[:output])
       parsed["failed"].as_a.size.should eq(1)
 
-      detail = JSON.parse(run_binary([
-        "show", "--ledger-session-id", "10",
-        "--agent-id", "d1", "--json",
-      ])[:output])
-      detail["status"].as_s.should eq("running")
+      saved_row("d1", 10_i64).status.should eq("running")
     end
   end
 end
