@@ -42,27 +42,27 @@ cp "$root/bin/release" "$r/bin/"
 cp "$root/scripts/check-disclosure.app.sh" "$root/scripts/check-disclosure.sh" "$r/scripts/"
 cp "$root/bin/lib/app.sh" "$root/bin/lib/signing-env.sh" "$r/bin/lib/"
 cp -R "$root/vendor/ReleaseKit" "$r/vendor/ReleaseKit"
-cp -R "$root/certificates" "$r/"
-cp "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$r/"
+cp -R "$root/certificates" "$root/releasekit.conf" "$root/install.app.sh" "$root/install.sh" "$r/"
 echo 1.2.3 >"$r/VERSION"
 printf 'name: galaxy\nversion: "1.2.3"\n' >"$r/tools/galaxy/shard.yml"
 echo "- a change" >"$r/release-notes/v1.2.3.md"
 # install-test is there for the release's check that the Makefile has one; the
 # stand-in bin/package stops the release before it would run.
+# Single quotes: make 3.81 starts a shell for double ones, not for these.
 cat >"$r/Makefile" <<'EOF'
 .PHONY: check app-check install-test
 check:
-	@"$(TR_STUB)" check
+	@'$(TR_STUB)' check
 app-check:
-	@"$(TR_STUB)" app-check
+	@'$(TR_STUB)' app-check
 install-test:
-	@"$(TR_STUB)" install-test
+	@'$(TR_STUB)' install-test
 EOF
 # bin/package: its preflight passes; it names a toolchain, for the gates'
 # records, recording nothing; packaging records itself and exits 3, which the
 # release passes on.
 # shellcheck disable=SC2016 # the stand-in's own $1 and $TR_DIR
-printf '#!/bin/sh\nif [ "$1" = --preflight ]; then echo preflight >>"$TR_DIR/calls"; exit 0; fi\nif [ "$1" = --toolchain ]; then echo "toolchain: the stand-in"; exit 0; fi\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
+printf '#!/bin/dash\nif [ "$1" = --preflight ]; then echo preflight >>"$TR_DIR/calls"; exit 0; fi\nif [ "$1" = --toolchain ]; then echo "toolchain: the stand-in"; exit 0; fi\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
 chmod +x "$r/bin/package"
 git init --quiet -b main "$r"
 git -C "$r" add -A
@@ -74,17 +74,17 @@ git -C "$r" push --quiet origin main
 # One stand-in check, run from the repository's root as make runs it: records
 # itself in $TR_DIR/calls and passes.
 cat >"$tmp/stub" <<'EOF'
-#!/usr/bin/env bash
+#!/bin/dash
 echo "$1" >>"$TR_DIR/calls"
 EOF
-chmod +x "$tmp/stub"
 
-mkdir -p "$tmp/bin"
+# d and t are each release's record and its TMPDIR.
+mkdir -p "$tmp/bin" "$tmp/d" "$tmp/t"
 # shellcheck disable=SC2016 # the stand-in's own $1 and $2
-printf '#!/bin/sh\n[ "$1 $2" = "auth status" ] && exit 0\n[ "$1 $2" = "release view" ] && { echo "release not found" >&2; exit 1; }\necho "gh $*" >>"$TR_DIR/calls"; exit 1\n' >"$tmp/bin/gh"
+printf '#!/bin/dash\n[ "$1 $2" = "auth status" ] && exit 0\n[ "$1 $2" = "release view" ] && { echo "release not found" >&2; exit 1; }\necho "gh $*" >>"$TR_DIR/calls"; exit 1\n' >"$tmp/bin/gh"
 # shellcheck disable=SC2016 # the stand-in's own $*
-printf '#!/bin/sh\necho "op $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/op"
-chmod +x "$tmp/bin/gh" "$tmp/bin/op"
+printf '#!/bin/dash\necho "op $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/op"
+chmod +x "$tmp/stub" "$tmp/bin/gh" "$tmp/bin/op"
 
 # --- Running it --------------------------------------------------------------
 
@@ -106,9 +106,7 @@ tr_check() {
 # goes to $tmp/out and its exit status to $status.
 status=0
 tr_release() {
-  rm -rf "${tmp:?}/d" "${tmp:?}/t"
   git -C "$r" clean --quiet -fdx
-  mkdir -p "$tmp/d" "$tmp/t"
   : >"$tmp/d/calls"
   status=0
   env PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" \
@@ -154,11 +152,10 @@ git -C "$r" reset --quiet --hard HEAD~1
 git -C "$r" push --quiet --force origin main
 
 # An rg that finds nothing, whatever it is asked.
-printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/rg"
+printf '#!/bin/dash\nexit 1\n' >"$tmp/bin/rg"
 chmod +x "$tmp/bin/rg"
 tr_release
 tr_check "refuses when the search can't run" tr_stopped "nothing is proved clean"
-rm -f "${tmp:?}/bin/rg"
 
 echo "release: $passed passed, $failed failed"
 [ "$failed" = 0 ]

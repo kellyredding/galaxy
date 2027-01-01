@@ -57,7 +57,7 @@ an_run() {
 # Usage: an_planted FILE TEXT: runs the check with FILE, tracked, holding TEXT,
 # then takes the file out again.
 an_planted() {
-  mkdir -p "$r/$(dirname "$1")"
+  [[ "$1" != */* ]] || mkdir -p "$r/${1%/*}"
   printf '%s\n' "$2" >"$r/$1"
   git -C "$r" add "$1"
   an_run
@@ -80,11 +80,15 @@ an_check "fails on the name in small letters, with 's" test "$status" = 1
 an_planted src/help.cr "# MARK: $upper"
 an_check "fails on the name in capitals" test "$status" = 1
 
-for kept in LICENSE tools/galaxy/LICENSE tools/statusline/LICENSE \
-  vendor/Kit/README.md release-notes/v9.9.9.md; do
-  an_planted "$kept" "Copyright (c) $name Redding"
-  an_check "passes the name in $kept" test "$status" = 0
-done
+# Each place that may keep it, all in one run: a failure lists the file.
+kept=(LICENSE tools/galaxy/LICENSE tools/statusline/LICENSE vendor/Kit/README.md release-notes/v9.9.9.md)
+mkdir -p "$r/tools/galaxy" "$r/tools/statusline" "$r/vendor/Kit" "$r/release-notes"
+for file in "${kept[@]}"; do echo "Copyright (c) $name Redding" >"$r/$file"; done
+git -C "$r" add "${kept[@]}"
+an_run
+git -C "$r" rm --quiet --force "${kept[@]}"
+an_check "passes the name in the LICENSE files, vendor/ and release-notes/" \
+  eval 'an_says "author'\''s name: clean" && test "$status" = 0'
 
 an_planted tools/files/shard.yml "$(printf 'authors:\n  - %s Redding' "$name")"
 an_check "passes the author's line in a tool's shard.yml" test "$status" = 0
@@ -99,7 +103,6 @@ an_check "passes ${lower}redding, in an address or an identifier" test "$status"
 echo "ask $name first" >"$r/untracked.txt"
 an_run
 an_check "passes over a file git doesn't track" test "$status" = 0
-rm -f "${r:?}/untracked.txt"
 
 mkdir -p "$tmp/loose/scripts"
 cp "$root/scripts/check-author-name" "$tmp/loose/scripts/"
