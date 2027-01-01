@@ -18,19 +18,24 @@ enum ClaudeTrust {
         guard let data = FileManager.default.contents(atPath: configPath) else {
             return .unreadable("could not read \(configPath)")
         }
-        return decide(directory: directory, config: data, home: NSHomeDirectory(), git: git)
+        return decide(directory: directory, config: data, home: NSHomeDirectory()) {
+            gitTopLevel(of: $0, git: git)
+        }
     }
 
     /// A start folder is trusted by its own entry, or as an extra folder is,
     /// except a plain one holding `projectFiles`. INFERRED from Claude Code's
     /// docs, not tested: trust through a parent still asks about those files.
-    static func decide(directory: String, config: Data, home: String, git: String) -> Decision {
+    /// `topLevel` is `gitTopLevel`, except in tests.
+    static func decide(
+        directory: String, config: Data, home: String, topLevel: (String) -> String?
+    ) -> Decision {
         guard let projects = projects(in: config) else {
             return .unreadable("could not parse \(configPath)")
         }
         if accepted(directory, in: projects) { return .trusted }
         guard let real = realPath(directory) else { return .untrusted }
-        let top = gitTopLevel(of: real, git: git).map { realPath($0) ?? $0 }
+        let top = topLevel(real).map { realPath($0) ?? $0 }
         guard lineage(of: real, repoTop: top, home: home).contains(where: { accepted($0, in: projects) })
         else { return .untrusted }
         if top != nil { return .trusted }
@@ -77,13 +82,17 @@ enum ClaudeTrust {
         guard let data = FileManager.default.contents(atPath: configPath) else {
             return .unreadable("could not read \(configPath)")
         }
-        return decide(folders: folders, config: data, home: NSHomeDirectory(), git: git)
+        return decide(folders: folders, config: data, home: NSHomeDirectory()) {
+            gitTopLevel(of: $0, git: git)
+        }
     }
 
     /// Each folder as Claude Code decides an `--add-dir`. MEASURED (Claude Code
     /// 2.1.341): inside a git repository only the top level and the folders
     /// below it count; outside one, an ancestor does.
-    static func decide(folders: [String], config: Data, home: String, git: String) -> FoldersDecision {
+    static func decide(
+        folders: [String], config: Data, home: String, topLevel: (String) -> String?
+    ) -> FoldersDecision {
         guard let projects = projects(in: config) else {
             return .unreadable("could not parse \(configPath)")
         }
@@ -91,7 +100,7 @@ enum ClaudeTrust {
         for folder in folders {
             let expanded = expand(folder, home: home)
             guard let real = realPath(expanded) else { continue }
-            let top = gitTopLevel(of: real, git: git).map { realPath($0) ?? $0 }
+            let top = topLevel(real).map { realPath($0) ?? $0 }
             if lineage(of: real, repoTop: top, home: home).contains(where: { accepted($0, in: projects) }) {
                 continue
             }

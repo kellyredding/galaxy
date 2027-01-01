@@ -1186,8 +1186,19 @@ func trustConfig(_ projects: [String: Any]) throws -> Data {
 let gitForSmoke = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"]
     .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/git"
 
+// Real git, asked once for each folder: every start of it can be held up, and
+// for longer on a busy machine than the 3s the app gives it.
+var gitAnswers: [[String]: String?] = [:]
+
+func topLevel(of folder: String, git: String = gitForSmoke) -> String? {
+    if let known = gitAnswers[[git, folder]] { return known }
+    let answer = ClaudeTrust.gitTopLevel(of: folder, git: git, timeout: 60)
+    gitAnswers[[git, folder]] = answer
+    return answer
+}
+
 func decideStart(_ directory: String, config: Data) -> ClaudeTrust.Decision {
-    ClaudeTrust.decide(directory: directory, config: config, home: "/h", git: gitForSmoke)
+    ClaudeTrust.decide(directory: directory, config: config, home: "/h") { topLevel(of: $0) }
 }
 
 check("a folder Claude Code trusts is trusted") {
@@ -1251,7 +1262,8 @@ check("the refusal names the folder and what to do, and a trusted folder has non
 // MARK: - A persona's extra folders
 
 // Scratch folders under /tmp, so each is given as /tmp/… while Claude Code keys
-// it by its /private/tmp/… realpath, and a fake home for `~`.
+// it by its /private/tmp/… realpath, and a fake home for `~`. No check writes
+// in them, so all share one set.
 struct FolderFixture {
     static let projectFiles = [
         "parent/mcp/.mcp.json", "parent/settings/.claude/settings.json",
@@ -1274,7 +1286,7 @@ struct FolderFixture {
             try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(home)/\(file)"))
         }
         for repo in ["trusted-repo", "mid-repo", "parent/nested-repo"] {
-            try Self.gitInit("\(home)/\(repo)")
+            try Self.emptyRepository("\(home)/\(repo)")
         }
         guard let real = realPathOf(URL(fileURLWithPath: home)), real.hasPrefix("/private/") else {
             throw CocoaError(.fileNoSuchFile)
@@ -1293,26 +1305,30 @@ struct FolderFixture {
     func decide(
         _ folders: [String], trusting: [String]? = nil, git: String = gitForSmoke
     ) throws -> ClaudeTrust.FoldersDecision {
-        ClaudeTrust.decide(folders: folders, config: try config(trusting: trusting), home: home, git: git)
+        ClaudeTrust.decide(folders: folders, config: try config(trusting: trusting), home: home) {
+            topLevel(of: $0, git: git)
+        }
     }
 
     func decideStart(_ directory: String, trusting: [String]? = nil) throws -> ClaudeTrust.Decision {
-        ClaudeTrust.decide(
-            directory: directory, config: try config(trusting: trusting), home: home, git: gitForSmoke)
+        ClaudeTrust.decide(directory: directory, config: try config(trusting: trusting), home: home) {
+            topLevel(of: $0)
+        }
     }
 
     func remove() { try? FileManager.default.removeItem(atPath: home) }
 
-    private static func gitInit(_ path: String) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: gitForSmoke)
-        process.arguments = ["init", "-q", path]
-        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    /// The least git takes for a repository, so that making one starts nothing.
+    private static func emptyRepository(_ path: String) throws {
+        for folder in ["objects", "refs"] {
+            try FileManager.default.createDirectory(
+                atPath: "\(path)/.git/\(folder)", withIntermediateDirectories: true)
+        }
+        try Data("ref: refs/heads/main\n".utf8).write(to: URL(fileURLWithPath: "\(path)/.git/HEAD"))
     }
 }
+
+let sharedFolders = Result { try FolderFixture() }
 
 check("a persona's JSON lists its folders, and one without any lists none") {
     let listed = Data(#"{"name":"galaxy-dev","directories":["~/projects/a","/work/b"]}"#.utf8)
@@ -1329,31 +1345,34 @@ check("~ expands against the home it is given") {
         && ClaudeTrust.expand("/work/b", home: "/h") == "/work/b"
 }
 
+// A longer wait in the app would hold a driven session's start as long.
+check("the app's own trust decisions give git 3s") {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/Driven/ClaudeTrust.swift")
+    return source.contains("git: String, timeout: TimeInterval = 3) -> String? {")
+        && source.components(separatedBy: "gitTopLevel(of: $0, git: git)").count == 3
+}
+
 check("git finds a scratch repo's top level from a folder inside it, and none outside one") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
-    let top = ClaudeTrust.gitTopLevel(of: "\(fixture.home)/trusted-repo/sub", git: gitForSmoke)
+    let fixture = try sharedFolders.get()
+    let top = topLevel(of: "\(fixture.home)/trusted-repo/sub")
     return top.flatMap { realPathOf(URL(fileURLWithPath: $0)) } == "\(fixture.real)/trusted-repo"
-        && ClaudeTrust.gitTopLevel(of: "\(fixture.home)/loose", git: gitForSmoke) == nil
+        && topLevel(of: "\(fixture.home)/loose") == nil
 }
 
 check("a trusted repo top level, and a folder inside that repo, are trusted") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide(["\(fixture.home)/trusted-repo"]) == .trusted
         && fixture.decide(["\(fixture.home)/trusted-repo/sub"]) == .trusted
 }
 
 check("inside a repo, a trusted folder between the top level and the folder covers it") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide(["\(fixture.home)/mid-repo/mid/deep"]) == .trusted
         && fixture.decide(["\(fixture.home)/mid-repo"]) == .untrusted(["\(fixture.real)/mid-repo"])
 }
 
 check("a repo inside a trusted parent is untrusted, named by its top level once") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     let nested = "\(fixture.real)/parent/nested-repo"
     return try fixture.decide(["\(fixture.home)/parent/nested-repo"]) == .untrusted([nested])
         && fixture.decide([
@@ -1362,21 +1381,18 @@ check("a repo inside a trusted parent is untrusted, named by its top level once"
 }
 
 check("a plain folder under a trusted ancestor is trusted") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide(["\(fixture.home)/parent/plain"]) == .trusted
         && fixture.decide(["\(fixture.home)/parent/plain/deeper"]) == .trusted
 }
 
 check("a plain folder no ancestor of which is trusted is untrusted, named as given") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide(["~/loose"]) == .untrusted(["\(fixture.home)/loose"])
 }
 
 check("an extra folder is never trusted through home or a folder above it") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     let above = (fixture.real as NSString).deletingLastPathComponent
     return try fixture.decide(["~/loose"], trusting: [fixture.real])
         == .untrusted(["\(fixture.home)/loose"])
@@ -1385,8 +1401,7 @@ check("an extra folder is never trusted through home or a folder above it") {
 }
 
 check("~, /tmp and /private/tmp spellings decide alike") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide(["~/trusted-repo/sub", "~/parent/plain"]) == .trusted
         && fixture.decide(["\(fixture.real)/trusted-repo/sub", "\(fixture.real)/parent/plain"])
             == .trusted
@@ -1395,16 +1410,14 @@ check("~, /tmp and /private/tmp spellings decide alike") {
 }
 
 check("every untrusted folder is named, and a missing folder is skipped") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide([
         "~/trusted-repo", "~/loose", "~/parent/nested-repo", "~/absent",
     ]) == .untrusted(["\(fixture.home)/loose", "\(fixture.real)/parent/nested-repo"])
 }
 
 check("a git that fails is taken as no repository") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decide(["~/parent/nested-repo"], git: "/nonexistent/git") == .trusted
         && fixture.decide(["~/loose"], git: "/nonexistent/git")
             == .untrusted(["\(fixture.home)/loose"])
@@ -1413,7 +1426,7 @@ check("a git that fails is taken as no repository") {
 check("an unreadable config decides no folder") {
     guard
         case .unreadable = ClaudeTrust.decide(
-            folders: ["/tmp"], config: Data("{".utf8), home: "/h", git: gitForSmoke)
+            folders: ["/tmp"], config: Data("{".utf8), home: "/h", topLevel: { topLevel(of: $0) })
     else { return false }
     return ClaudeTrust.refusal(persona: "p", decision: .unreadable("could not parse"))?
         .contains("cannot tell whether Claude Code trusts persona p's folders") == true
@@ -1432,61 +1445,55 @@ check("the folders refusal names each folder with what to do, once") {
 // MARK: - A start folder under a trusted parent
 
 check("a plain start folder under a trusted parent is trusted") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decideStart("\(fixture.home)/parent/plain") == .trusted
         && fixture.decideStart("\(fixture.home)/parent/plain/deeper") == .trusted
 }
 
 check("a git repo under a trusted parent is an untrusted start folder") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decideStart("\(fixture.home)/parent/nested-repo") == .untrusted
         && fixture.decideStart("\(fixture.home)/parent/nested-repo/sub") == .untrusted
 }
 
 check("inside a repo, a start folder is trusted by the top level or a folder between") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decideStart("\(fixture.home)/trusted-repo/sub") == .trusted
         && fixture.decideStart("\(fixture.home)/mid-repo/mid/deep") == .trusted
         && fixture.decideStart("\(fixture.home)/mid-repo") == .untrusted
 }
 
 check("a plain start folder holding .mcp.json is untrusted under a trusted parent") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decideStart("\(fixture.home)/parent/mcp") == .untrusted
 }
 
 check("a plain start folder holding .claude/settings.json is untrusted under a trusted parent") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decideStart("\(fixture.home)/parent/settings") == .untrusted
 }
 
 check("a plain start folder holding .claude/settings.local.json is untrusted under a trusted parent") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     return try fixture.decideStart("\(fixture.home)/parent/local") == .untrusted
 }
 
 check("a start folder is never trusted through home or a folder above it") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     let above = (fixture.real as NSString).deletingLastPathComponent
     return try fixture.decideStart("\(fixture.home)/loose", trusting: [fixture.real]) == .untrusted
         && fixture.decideStart("\(fixture.home)/loose", trusting: [above]) == .untrusted
 }
 
 check("a start folder's own entry trusts it, project files and all") {
-    let fixture = try FolderFixture()
-    defer { fixture.remove() }
+    let fixture = try sharedFolders.get()
     let own = ["\(fixture.real)/parent/mcp", "\(fixture.real)/parent/nested-repo", fixture.real]
     return try fixture.decideStart("\(fixture.home)/parent/mcp", trusting: own) == .trusted
         && fixture.decideStart("\(fixture.home)/parent/nested-repo", trusting: own) == .trusted
         && fixture.decideStart(fixture.home, trusting: own) == .trusted
 }
+
+(try? sharedFolders.get())?.remove()
 
 // MARK: - Resuming a conversation
 
