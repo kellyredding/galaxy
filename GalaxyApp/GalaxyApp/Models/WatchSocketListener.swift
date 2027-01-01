@@ -54,7 +54,8 @@ final class WatchSocketListener {
         /// every line, and the session it names.
         var requestedID: String?
         var sessionID: UUID?
-        var followsSidebar = false
+        /// Followed in place of a session.
+        var stream: WatchStream?
         var backpressure = WatchBackpressure()
 
         init(connection: UnixStreamServer.Connection) { self.connection = connection }
@@ -156,15 +157,24 @@ final class WatchSocketListener {
         }
     }
 
-    /// Hands one sidebar change to the sidebar's subscribers. Encoded here,
-    /// on the main queue, so only bytes cross to `queue`.
+    /// Hands one sidebar change to the sidebar's subscribers.
     func publishSidebar(event: String, ts: Int64, detail: [String: Any]) {
+        publish(event, ts: ts, detail: detail, to: .sidebar)
+    }
+
+    /// Tells the layout's subscribers to read it again.
+    func publishLayoutChange(ts: Int64) {
+        publish("layout:changed", ts: ts, detail: nil, to: .layout)
+    }
+
+    /// Encoded here, on the caller's queue, so only bytes cross to `queue`.
+    private func publish(_ event: String, ts: Int64, detail: [String: Any]?, to stream: WatchStream) {
         let line = WatchLine.encode(
-            event: event, ref: nil, ts: ts, sessionID: WatchSubscribeRequest.sidebar, detail: detail)
+            event: event, ref: nil, ts: ts, sessionID: stream.rawValue, detail: detail)
         guard !line.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            for subscriber in self.subscribers.values where subscriber.followsSidebar {
+            for subscriber in self.subscribers.values where subscriber.stream == stream {
                 self.send(line, to: subscriber)
             }
         }
@@ -221,10 +231,10 @@ final class WatchSocketListener {
             return
         }
         let line = subscriber.handshake[..<newline]
-        if WatchSubscribeRequest.subscribesToSidebar(Data(line)) {
-            subscriber.requestedID = WatchSubscribeRequest.sidebar
-            subscriber.followsSidebar = true
-            send(WatchLine.subscribed(WatchSubscribeRequest.sidebar), to: subscriber)
+        if let stream = WatchSubscribeRequest.stream(from: Data(line)) {
+            subscriber.requestedID = stream.rawValue
+            subscriber.stream = stream
+            send(WatchLine.subscribed(stream.rawValue), to: subscriber)
             return
         }
         guard let requestedID = WatchSubscribeRequest.sessionID(from: Data(line)),

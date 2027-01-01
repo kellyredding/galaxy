@@ -183,6 +183,9 @@ final class EventCoordinator {
             self?.watchListener.publishSidebar(
                 event: event, ts: Int64(Date().timeIntervalSince1970), detail: detail)
         }
+        SessionsSnapshotStore.shared.onLayoutChange = { [weak self] in
+            self?.watchListener.publishLayoutChange(ts: Int64(Date().timeIntervalSince1970))
+        }
         DrivenWatch.finisher = { [weak self] event, sessionID, detail in
             SessionsSnapshotStore.shared.noteClosing(sessionID)
             self?.watchListener.finish(

@@ -59,9 +59,26 @@ struct SessionsSnapshot {
     }
 }
 
+/// Tells when a copy changes what `sidebar.layout` answers. The whole answer is
+/// compared, so a field added to it counts without more code.
+struct LayoutChanges {
+    private var last: NSDictionary?
+
+    /// False for the first copy, which has none before it to differ from.
+    mutating func note(_ snapshot: SessionsSnapshot) -> Bool {
+        let answer = SidebarPlanner.layout(snapshot, as: nil) as NSDictionary
+        defer { last = answer }
+        return last != nil && last != answer
+    }
+}
+
 /// The latest snapshot, replaced only on the main thread and read from any.
 final class SessionsSnapshotStore: @unchecked Sendable {
     static let shared = SessionsSnapshotStore()
+
+    /// Called on the main thread, once the store holds the copy that changed it.
+    var onLayoutChange: (() -> Void)?
+    private var layout = LayoutChanges()
 
     private struct State {
         var snapshot = SessionsSnapshot.empty
@@ -85,6 +102,7 @@ final class SessionsSnapshotStore: @unchecked Sendable {
             let generation = state.generation
             state.closing = state.closing.filter { $0.value >= generation }
         }
+        if layout.note(snapshot) { onLayoutChange?() }
     }
 
     /// Called on the main thread as a session starts to leave the sidebar,

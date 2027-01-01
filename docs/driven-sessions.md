@@ -92,6 +92,13 @@ A subscriber can follow the whole sidebar instead of one session
 only, each line with `"session_id":"sidebar"` and its facts in `detail`, since
 markers have no timeline to read them from.
 
+Or it can follow the layout (`galaxy session watch layout`): a `layout:changed`
+line whenever `layout --json` would answer differently, sent once the copy holds
+the new answer. The command adds `layout:connected` and `layout:disconnected`
+itself. A line carries no state, so read the layout on `layout:connected` and
+`layout:changed`; `wait layout` ends on the first change. `wait layout`
+sees only changes made while it's connected; to miss none, use `watch layout`.
+
 ## Arranging the sidebar
 
 `galaxy session layout`, `galaxy session move` and `galaxy marker` let any

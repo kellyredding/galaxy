@@ -56,6 +56,9 @@ module Galaxy
       @initial_backoff : Time::Span = 500.milliseconds,
       @max_backoff : Time::Span = 10.seconds,
       @log : IO = STDERR,
+      # Prints <id>:connected and <id>:disconnected, for a stream with no
+      # timeline to fill a gap from.
+      @announces_connection : Bool = false,
     )
       @seen = Set(Int64).new
       @waiting_logged = false
@@ -68,6 +71,7 @@ module Galaxy
 
       loop do
         socket : UNIXSocket? = nil
+        connected = false
         begin
           sock = UNIXSocket.new(@socket_path)
           socket = sock
@@ -83,6 +87,8 @@ module Galaxy
           end
           backoff = @initial_backoff
           @waiting_logged = false
+          connected = true
+          return Outcome::OutputClosed unless announce("connected")
 
           @resume_point ||= starting_point
           if from = @resume_point
@@ -108,6 +114,8 @@ module Galaxy
           socket.try(&.close) rescue nil
         end
 
+        # Only a lost connection gets here connected: every other end returned.
+        return Outcome::OutputClosed if connected && !announce("disconnected")
         return Outcome::TimedOut if expired?
         @sleeper.call(capped(backoff))
         backoff = {backoff * 2, @max_backoff}.min
@@ -158,6 +166,15 @@ module Galaxy
       id = line.event_id
       rp = @resume_point
       !id.nil? && !rp.nil? && id <= rp
+    end
+
+    # Never for a `wait`, which must not end on one. False once the reader is gone.
+    private def announce(state : String) : Bool
+      return true unless @announces_connection && !@stop_on_first
+      emit(WatchLine.new(nil, "#{@session_id}:#{state}", @session_id, Time.utc.to_rfc3339))
+      true
+    rescue OutputClosed
+      false
     end
 
     private def emit(line : WatchLine) : Bool

@@ -621,11 +621,16 @@ check("an unknown sidebar request is refused") {
     failure(change("sidebar.marker.explode", [:]))?.message == "unknown request: sidebar.marker.explode"
 }
 
-check("a sidebar subscription is told apart from a session's") {
-    WatchSubscribeRequest.subscribesToSidebar(Data(#"{"v":1,"subscribe":"sidebar"}"#.utf8))
-        && WatchSubscribeRequest.sessionID(from: Data(#"{"v":1,"subscribe":"sidebar"}"#.utf8)) == nil
-        && !WatchSubscribeRequest.subscribesToSidebar(
-            Data(#"{"v":1,"subscribe":"00000000-0000-4000-8000-000000000001"}"#.utf8))
+check("a subscribe line names one stream, the sidebar or the layout, told apart from a session's") {
+    func line(_ name: String) -> Data { Data(#"{"v":1,"subscribe":"\#(name)"}"#.utf8) }
+    return WatchStream.allCases == [.sidebar, .layout]
+        && WatchStream.allCases.allSatisfy {
+            WatchSubscribeRequest.stream(from: line($0.rawValue)) == $0
+                && WatchSubscribeRequest.sessionID(from: line($0.rawValue)) == nil
+        }
+        && ["windows", "Layout", "00000000-0000-4000-8000-000000000001", ""].allSatisfy {
+            WatchSubscribeRequest.stream(from: line($0)) == nil
+        }
 }
 
 check("a sidebar line echoes the subscription and carries its facts") {
@@ -635,7 +640,7 @@ check("a sidebar line echoes the subscription and carries its facts") {
         let event = moved.events.first
     else { return false }
     let data = WatchLine.encode(
-        event: event.type, ref: nil, ts: 1_800_000_000, sessionID: WatchSubscribeRequest.sidebar,
+        event: event.type, ref: nil, ts: 1_800_000_000, sessionID: WatchStream.sidebar.rawValue,
         detail: event.detail)
     let line = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
     let detail = line["detail"] as? [String: Any] ?? [:]

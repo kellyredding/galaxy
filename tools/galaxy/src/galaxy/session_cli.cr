@@ -98,6 +98,10 @@ module Galaxy
   #   null otherwise. Events with no row to read carry "detail":{...}.
   #   A slow subscriber may be disconnected; it reconnects and backfills,
   #   so dropping is always safe.
+  #   In place of an id, {"v":1,"subscribe":"sidebar"|"layout"} follows one
+  #   stream. "layout" sends "layout:changed" when sidebar.layout's answer
+  #   changes; layout:connected and layout:disconnected are the command's own.
+  #   A named stream has nothing to backfill, so its reader reads again instead.
   module SessionCLI
     class Failure < Exception
       getter exit_code : Int32
@@ -362,9 +366,9 @@ module Galaxy
         end
       end
       raw = positional.first? || fail("#{name} needs a session id")
-      client = if raw == SIDEBAR
-                 fail("--after doesn't apply to the sidebar, which has no timeline") if after
-                 sidebar_watch_client(STDOUT, EventFilter.new(events), stop_on_first, timeout)
+      client = if raw.in?(SIDEBAR, LAYOUT)
+                 fail("--after doesn't apply to the #{raw}, which has no timeline") if after
+                 stream_watch_client(raw, STDOUT, EventFilter.new(events), stop_on_first, timeout)
                else
                  watch_client(resolve_id(raw), STDOUT, EventFilter.new(events), stop_on_first, timeout)
                end
@@ -465,27 +469,29 @@ module Galaxy
       )
     end
 
-    # Follows every sidebar change: live only, since nothing records a
-    # marker's history to fill a gap from.
-    private def self.sidebar_watch_client(
+    # A named stream is live only, since nothing records it to fill a gap from.
+    private def self.stream_watch_client(
+      name : String,
       output : IO,
       filter : EventFilter,
       stop_on_first : Bool,
       timeout : Time::Span?,
     ) : WatchClient
       WatchClient.new(
-        SIDEBAR, output, filter,
+        name, output, filter,
         ->(_cursor : Int64) { ([] of WatchLine).as(Array(WatchLine)?) },
         -> { nil.as(Int64?) },
         stop_on_first: stop_on_first,
         deadline: timeout.try { |t| Time.monotonic + t },
+        announces_connection: name == LAYOUT,
       )
     end
 
     # --- plumbing ---
 
-    # `watch sidebar` and `wait sidebar` follow the sidebar instead of a session.
+    # Names `watch` and `wait` take in place of a session id.
     SIDEBAR = "sidebar"
+    LAYOUT  = "layout"
 
     private def self.seconds(value : String) : Time::Span
       s = value.to_f?
@@ -645,6 +651,7 @@ module Galaxy
         galaxy session wait    <id> [--after EVENT_ID] [--events TYPES] [--timeout SECONDS]
         galaxy session watch   <id> [--after EVENT_ID] [--events TYPES]
         galaxy session watch   sidebar [--events TYPES]
+        galaxy session watch   layout [--events TYPES]
 
       A session made by `new` is driven: it is locked to its owner from the
       start, launches in vibe mode with no permission prompts, question UI or
@@ -867,6 +874,22 @@ module Galaxy
         with "session_id":"sidebar" and its facts in "detail". While the user
         is dragging in the sidebar a change waits up to 2s, then exits #{EXIT_BUSY}; try
         again in a moment.
+
+      WATCHING THE LAYOUT:
+        watch layout prints a line whenever layout --json would answer
+        differently, so a script needn't keep asking. Its lines have an event's
+        form (EVENTS), with "session_id":"layout" and no "detail":
+          layout:connected     it's listening to Galaxy
+          layout:changed       the layout's answer differs
+          layout:disconnected  the connection is lost; it keeps trying
+        A line carries no state: read the layout on layout:connected and
+        layout:changed. watch ends with 0 when whoever reads its output has
+        gone, noticed at its next line, and with 1 when Galaxy refuses it (a
+        Galaxy without this stream, or too many watchers). wait layout ends
+        with 0 on the first layout:changed, never on the other two, and with
+        #{EXIT_TIMEOUT} on --timeout. wait layout sees only changes made while it's
+        connected; to miss none, use watch layout. --events filters all three;
+        --after doesn't apply.
 
       WHOAMI:
         whoami prints the Galaxy session the command runs inside, driven or

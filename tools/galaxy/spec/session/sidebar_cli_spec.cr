@@ -62,13 +62,122 @@ private class FakeSidebar
   end
 end
 
+private def spec_env(env : Hash(String, String)) : Hash(String, String)
+  {"HOME" => ENV["HOME"], "PATH" => ENV["PATH"], "GALAXY_DIR" => SPEC_GALAXY_DIR.to_s,
+   "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}.merge(env)
+end
+
 private def galaxy(args : Array(String), env = {} of String => String) : {Int32, String, String}
   out_io = IO::Memory.new
   err_io = IO::Memory.new
-  base = {"HOME" => ENV["HOME"], "PATH" => ENV["PATH"], "GALAXY_DIR" => SPEC_GALAXY_DIR.to_s,
-          "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}
-  status = Process.run(BINARY, args: args, output: out_io, error: err_io, env: base.merge(env), clear_env: true)
+  status = Process.run(BINARY, args: args, output: out_io, error: err_io, env: spec_env(env), clear_env: true)
   {status.exit_code, out_io.to_s, err_io.to_s}
+end
+
+# How long to wait for anything that should happen, on a busy machine.
+private LIMIT = 60.seconds
+
+# A made-up galaxy-watch.sock, taking one connection at a time.
+private class MadeUpWatch
+  getter path : String = "/tmp/gxw-ly-#{Random.rand(1_000_000)}.sock"
+  @server : UNIXServer? = nil
+
+  def listen : self
+    server = UNIXServer.new(path)
+    server.read_timeout = LIMIT
+    @server = server
+    self
+  end
+
+  # The next connection and the line it subscribed with.
+  def accept : {UNIXSocket, String}
+    client = @server.not_nil!.accept
+    client.read_timeout = LIMIT
+    {client, client.gets || ""}
+  end
+
+  def subscribed(name = "layout") : UNIXSocket
+    client, _ = accept
+    client.puts %({"v":1,"subscribed":"#{name}"})
+    client
+  end
+
+  def refuse(message = "no more")
+    client, _ = accept
+    client.puts({"v" => 1, "error" => message}.to_json)
+    client.close
+  end
+
+  def close
+    @server.try(&.close)
+  end
+end
+
+# `galaxy` still running, its output read from a pipe as it comes.
+private class PipedGalaxy
+  getter process : Process
+  @ended = false
+
+  def initialize(args : Array(String), watch : MadeUpWatch)
+    env = {"GALAXY_WATCH_SOCKET_PATH" => watch.path,
+           "GALAXY_SOCKET_PATH"       => "/tmp/gxr-none-#{Random.rand(1_000_000)}.sock"}
+    @process = Process.new(BINARY, args: args, output: :pipe, error: :pipe, env: spec_env(env), clear_env: true)
+    output.read_timeout = LIMIT
+    errors.read_timeout = LIMIT
+  end
+
+  def output : IO::FileDescriptor
+    process.output
+  end
+
+  def errors : IO::FileDescriptor
+    process.error
+  end
+
+  def line : String
+    output.gets || raise "galaxy ended: #{errors.gets_to_end}"
+  end
+
+  # Once it ends by itself: its exit status, and what was left unread.
+  def finish : {Int32?, String, String}
+    rest = output.closed? ? "" : output.gets_to_end
+    complaints = errors.gets_to_end
+    status = process.wait
+    @ended = true
+    {status.exit_code?, rest, complaints}
+  end
+
+  def stop
+    return if @ended
+    process.terminate unless process.terminated?
+    process.wait
+  end
+end
+
+private CHANGED = %({"v":1,"event_id":null,"type":"layout:changed","session_id":"layout","occurred_at":"2027-01-01T12:00:00Z"})
+
+# A line the command writes itself, which has its own clock's time.
+private def own_line(state : String) : Regex
+  /\A\{"v":1,"event_id":null,"type":"layout:#{state}","session_id":"layout","occurred_at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"\}\z/
+end
+
+# `watch layout` over two connections that each see a change and are lost, then
+# a refusal that ends it. Every line it printed, by type.
+private def watched_types(events : String) : Array(String)
+  watch = MadeUpWatch.new.listen
+  run = PipedGalaxy.new(["session", "watch", "layout", "--events", events], watch)
+  2.times do
+    client = watch.subscribed
+    client.puts CHANGED
+    client.close
+  end
+  watch.refuse
+  code, stdout, _ = run.finish
+  code.should eq(1)
+  stdout.lines.map { |l| JSON.parse(l)["type"].as_s }
+ensure
+  run.try(&.stop)
+  watch.try(&.close)
 end
 
 private GUIDANCE = "Read `galaxy session layout` before moving anything in the sidebar. Ask\n" \
@@ -110,6 +219,30 @@ describe "galaxy session's sidebar commands" do
       section.should contain("ledger_session_id, null until the ledger names the session")
       section.should contain("turn_started_at, UTC, null outside a turn")
       section.should contain("git_branch is the one the session's status line last reported, so it can trail the row")
+    end
+
+    it "shows watch layout, its three lines, how to use them and what ends it" do
+      _, stdout, _ = galaxy(["session", "--help"])
+      stdout.should contain("galaxy session watch   layout [--events TYPES]")
+      section = stdout.split("WATCHING THE LAYOUT:")[1].split("WHOAMI:")[0].split.join(" ")
+      section.should contain("layout --json would answer differently")
+      %w[layout:connected layout:changed layout:disconnected].each { |type| section.should contain(type) }
+      section.should contain("read the layout on layout:connected and layout:changed")
+      section.should contain("ends with 0 when whoever reads its output has gone")
+      section.should contain("with 1 when Galaxy refuses it")
+      section.should contain("wait layout ends with 0 on the first layout:changed, never on the other two")
+      section.should contain("with 2 on --timeout")
+      section.should contain("--events filters all three; --after doesn't apply")
+      section.should contain("wait layout sees only changes made while it's connected; to miss none, use watch layout")
+    end
+
+    it "names the layout's stream in the contract comment" do
+      source = File.read(File.join(__DIR__, "../../src/galaxy/session_cli.cr"))
+      contract = source.split("module SessionCLI")[0].gsub(/\n\s*#/, " ").split.join(" ")
+      contract.should contain(%({"v":1,"subscribe":"sidebar"|"layout"}))
+      contract.should contain(%("layout:changed"))
+      contract.should contain("layout:connected and layout:disconnected are the command's own")
+      contract.should contain("A named stream has nothing to backfill, so its reader reads again instead")
     end
 
     it "says the same in the contract comment" do
@@ -380,6 +513,137 @@ describe "galaxy session's sidebar commands" do
       code, _, err = galaxy(["session", "watch", "sidebar", "--after", "3"])
       code.should eq(1)
       err.should contain("--after doesn't apply to the sidebar")
+    end
+  end
+
+  # The connection lines are the layout's alone.
+  {"sidebar" => "sidebar", "a session" => SESSION}.each do |kind, name|
+    it "watch of #{kind} prints only Galaxy's lines through a lost connection" do
+      watch = MadeUpWatch.new.listen
+      run = PipedGalaxy.new(["session", "watch", name], watch)
+      sent = ["first", "second"].map do |type|
+        %({"v":1,"event_id":null,"type":"#{type}","session_id":"#{name}","occurred_at":"x"})
+      end
+      sent.each do |line|
+        client = watch.subscribed(name)
+        client.puts line
+        run.line.should eq(line)
+        client.close
+      end
+      watch.refuse
+      run.finish.should eq({1, "", "Error: no more\n"})
+    ensure
+      run.try(&.stop)
+      watch.try(&.close)
+    end
+  end
+
+  describe "watch layout" do
+    it "prints each line as it comes: connected, changed, disconnected, and again once back" do
+      watch = MadeUpWatch.new.listen
+      run = PipedGalaxy.new(["session", "watch", "layout"], watch)
+      2.times do
+        client, subscribe = watch.accept
+        subscribe.should eq(%({"v":1,"subscribe":"layout"}))
+        client.puts %({"v":1,"subscribed":"layout"})
+        run.line.should match(own_line("connected"))
+        client.puts CHANGED
+        run.line.should eq(CHANGED)
+        client.close
+        run.line.should match(own_line("disconnected"))
+      end
+    ensure
+      run.try(&.stop)
+      watch.try(&.close)
+    end
+
+    it "prints nothing while Galaxy is closed, says it's retrying, and connects once it opens" do
+      watch = MadeUpWatch.new
+      run = PipedGalaxy.new(["session", "watch", "layout"], watch)
+      run.errors.gets.should eq("galaxy session watch: Galaxy is not reachable at #{watch.path}, retrying")
+      watch.listen
+      watch.subscribed
+      run.line.should match(own_line("connected"))
+    ensure
+      run.try(&.stop)
+      watch.try(&.close)
+    end
+
+    {"connected", "changed", "disconnected"}.each do |state|
+      it "ends with 0 when its reader has gone, found while printing layout:#{state}" do
+        watch = MadeUpWatch.new.listen
+        run = PipedGalaxy.new(["session", "watch", "layout"], watch)
+        client, _ = watch.accept
+        run.output.close if state == "connected"
+        client.puts %({"v":1,"subscribed":"layout"})
+        unless state == "connected"
+          run.line.should match(own_line("connected"))
+          run.output.close
+          state == "changed" ? client.puts(CHANGED) : client.close
+        end
+        code, _, complaints = run.finish
+        code.should eq(0)
+        complaints.should eq("")
+      ensure
+        run.try(&.stop)
+        watch.try(&.close)
+      end
+    end
+
+    it "filters all three types with --events" do
+      watched_types("layout:changed").should eq(["layout:changed", "layout:changed"])
+      watched_types("layout:connected,layout:disconnected").should eq(
+        ["layout:connected", "layout:disconnected", "layout:connected", "layout:disconnected"])
+      watched_types("layout:*").size.should eq(6)
+      watched_types("lock:*").should be_empty
+    end
+
+    it "refuses --after, since the layout has no timeline" do
+      ["watch", "wait"].each do |command|
+        code, stdout, err = galaxy(["session", command, "layout", "--after", "3"])
+        code.should eq(1)
+        stdout.should eq("")
+        err.should eq("Error: --after doesn't apply to the layout, which has no timeline\n")
+      end
+    end
+
+    # What a Galaxy from before this stream answers to any name it doesn't know.
+    it "ends with 1 and an Error: line when Galaxy refuses the stream" do
+      refusal = %(expected {"v":1,"subscribe":"<session id>"})
+      watch = MadeUpWatch.new.listen
+      run = PipedGalaxy.new(["session", "watch", "layout"], watch)
+      watch.refuse(refusal)
+      run.finish.should eq({1, "", "Error: #{refusal}\n"})
+    ensure
+      run.try(&.stop)
+      watch.try(&.close)
+    end
+  end
+
+  describe "wait layout" do
+    it "ends on the first layout:changed, never printing or ending on a connection line" do
+      watch = MadeUpWatch.new.listen
+      run = PipedGalaxy.new(
+        ["session", "wait", "layout", "--events", "layout:connected,layout:disconnected,layout:changed"], watch)
+      watch.subscribed.close
+      watch.subscribed.puts CHANGED
+      run.finish.should eq({0, "#{CHANGED}\n", ""})
+    ensure
+      run.try(&.stop)
+      watch.try(&.close)
+    end
+
+    it "exits 2 on --timeout, having printed nothing" do
+      watch = MadeUpWatch.new.listen
+      run = PipedGalaxy.new(["session", "wait", "layout", "--timeout", "2"], watch)
+      client, _ = watch.accept
+      # A spec stalled past the timeout finds the command gone: no one to tell.
+      client.puts %({"v":1,"subscribed":"layout"}) rescue nil
+      run.finish.should eq({2, "", ""})
+    ensure
+      client.try(&.close)
+      run.try(&.stop)
+      watch.try(&.close)
     end
   end
 end

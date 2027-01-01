@@ -2452,16 +2452,20 @@ check("a session leaving the sidebar reads as dismissed to a watcher until the n
 
 // MARK: - The layout's sessions
 
-/// The layout's answer over one row for each session, below `above`.
-func layoutReply(
-    _ sessions: [LiveSessionFacts], above: [SidebarEntry] = [], now: Date = fixedTime
-) -> DrivenReply {
+/// A copy with one row for each session, below `above`.
+func layoutCopy(_ sessions: [LiveSessionFacts], above: [SidebarEntry] = []) -> SessionsSnapshot {
     let rows = above + sessions.map {
         SidebarEntry.session($0.id, name: $0.name, owner: $0.driven?.owner, token: $0.driven?.token)
     }
-    return DrivenReads.answer(
-        event: "sidebar.layout", detail: [:],
-        in: SessionsSnapshot(live: sessions, dismissed: [], sidebar: rows), now: now)!
+    return SessionsSnapshot(live: sessions, dismissed: [], sidebar: rows)
+}
+
+/// The layout's answer over that copy.
+func layoutReply(
+    _ sessions: [LiveSessionFacts], above: [SidebarEntry] = [], now: Date = fixedTime
+) -> DrivenReply {
+    DrivenReads.answer(
+        event: "sidebar.layout", detail: [:], in: layoutCopy(sessions, above: above), now: now)!
 }
 
 func layoutItems(_ reply: DrivenReply) -> [[String: Any]] {
@@ -2611,6 +2615,98 @@ check("the driven sessions doc says what the layout gives for each session") {
         "`turn_started_at` is null outside a turn",
         "`persona`, `git_branch` and `ledger_session_id` are null when there is none",
         "`git_branch` is the one the session's status line last reported, so it can trail the row",
+    ].allSatisfy { section.contains($0) }
+}
+
+// MARK: - Watching the layout
+
+/// Whether each copy in turn changed the layout, starting from none.
+func layoutChanged(_ copies: [SessionsSnapshot]) -> [Bool] {
+    var changes = LayoutChanges()
+    return copies.map { changes.note($0) }
+}
+
+check("the first copy after launch is no change, and nor is one that answers the same") {
+    let copy = layoutCopy([liveFacts(liveID)])
+    return layoutChanged([copy, copy, copy]) == [false, false, false]
+        && layoutChanged([.empty, copy]) == [false, true]
+}
+
+check("anything the layout answers counts once: names, rows, markers and order") {
+    let first = liveFacts(liveID), second = liveFacts(name: "Other")
+    let base = layoutCopy([first, second], above: [fixesMarker])
+    let others = [
+        layoutCopy([liveFacts(liveID, name: "Renamed"), second], above: [fixesMarker]),
+        layoutCopy([liveFacts(liveID, inTurn: false), second], above: [fixesMarker]),
+        layoutCopy([liveFacts(liveID, locked: false), second], above: [fixesMarker]),
+        layoutCopy([liveFacts(liveID, ledgerGitBranch: "main"), second], above: [fixesMarker]),
+        layoutCopy([second, first], above: [fixesMarker]),
+        layoutCopy([first, second]),
+    ]
+    return others.allSatisfy {
+        layoutChanged([base, $0, $0, base]) == [false, true, false, true]
+    }
+}
+
+check("what the layout doesn't say is no change: a dismissed session, which work waits") {
+    let other = WaitingTask(
+        agentId: "a2", taskId: "b2", description: "another wait", launchedAt: fixedTime)
+    let base = layoutCopy([liveFacts(liveID, waitingOn: [launched])])
+    var changed = layoutCopy([liveFacts(liveID, waitingOn: [other])])
+    changed.sidebar = base.sidebar
+    changed.dismissed = [dismissedFacts()]
+    return layoutChanged([base, changed]) == [false, false]
+}
+
+check("the whole answer is compared, asked by nobody, so a field added to it counts") {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/Driven/SessionsSnapshot.swift")
+    return source.contains("SidebarPlanner.layout(snapshot, as: nil) as NSDictionary")
+}
+
+check("a layout change is told only once the store holds it") {
+    let store = SessionsSnapshotStore()
+    var held: [String] = []
+    store.onLayoutChange = { held.append(store.current.sidebar.first?.name ?? "") }
+    store.publish(layoutCopy([liveFacts(liveID)]))
+    store.publish(layoutCopy([liveFacts(liveID)]))
+    store.publish(layoutCopy([liveFacts(liveID, name: "Renamed")]))
+    return held == ["Renamed"]
+}
+
+check("the app hands each change to the watch socket, and a turn's copy is a full one") {
+    let coordinator = try repoFile("GalaxyApp/GalaxyApp/Models/EventCoordinator.swift")
+    let snapshotter = try repoFile("GalaxyApp/GalaxyApp/Models/SessionsSnapshotter.swift")
+    return inOrder(coordinator, [
+        "SessionsSnapshotStore.shared.onLayoutChange = {", "watchListener.publishLayoutChange(",
+    ])
+        && inOrder(coordinator, ["WatchRelay.relay(", "copy: { SessionsSnapshotter.shared.rebuild() },"])
+        && snapshotter.contains("SessionsSnapshotStore.shared.publish(snapshot)")
+}
+
+check("comparing 25 rows, each in a turn with work waiting, finds no change") {
+    let copy = layoutCopy((1...25).map { liveFacts(name: "Worker \($0)", waitingOn: [launched]) })
+    var changes = LayoutChanges()
+    _ = changes.note(copy)
+    let rounds = 1000
+    let start = DispatchTime.now().uptimeNanoseconds
+    let unchanged = (0..<rounds).allSatisfy { _ in !changes.note(copy) }
+    let each = Double(DispatchTime.now().uptimeNanoseconds - start) / Double(rounds) / 1_000_000
+    print("      one comparison of 25 rows: \(String(format: "%.3f", each)) ms")
+    return unchanged
+}
+
+check("the driven sessions doc says how to watch the layout") {
+    let doc = try repoFile("docs/driven-sessions.md")
+    guard let start = doc.range(of: "## Two sockets"),
+        let end = doc.range(of: "\n## ", range: start.upperBound..<doc.endIndex)
+    else { return false }
+    let section = doc[start.upperBound..<end.lowerBound]
+        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return [
+        "`galaxy session watch layout`", "`layout:changed`", "`layout:connected`",
+        "`layout:disconnected`", "read the layout on `layout:connected` and `layout:changed`",
+        "`wait layout`",
+        "`wait layout` sees only changes made while it's connected; to miss none, use `watch layout`",
     ].allSatisfy { section.contains($0) }
 }
 

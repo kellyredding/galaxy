@@ -612,6 +612,135 @@ check("a driver's send or clear takes the busy hold before main answers, a stop 
         && busyHoldsTaken("session.stop") == 0
 }
 
+// MARK: - The watch socket's named streams
+
+/// One subscriber of the watch socket, its lines read as they come.
+final class Watcher {
+    private let fd: Int32
+    private var pending = Data()
+
+    init?(_ path: String, following name: String) {
+        guard let fd = connectUnix(path) else { return nil }
+        self.fd = fd
+        _ = subscribe(name)
+    }
+
+    deinit { close(fd) }
+
+    func subscribe(_ name: String) -> Bool {
+        writeAll(fd, Array((#"{"v":1,"subscribe":"\#(name)"}"# + "\n").utf8))
+    }
+
+    /// The next line, or nil once Galaxy hangs up or a generous limit passes.
+    func next() -> [String: Any]? {
+        let deadline = StallClock.now() + 30
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            if let newline = pending.firstIndex(of: 0x0A) {
+                let text = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
+                pending = Data(pending[pending.index(after: newline)...])
+                return object(text)
+            }
+            let left = deadline - StallClock.now()
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard left > 0, poll(&poller, 1, Int32(left * 1000)) > 0 else { return nil }
+            let count = read(fd, &chunk, chunk.count)
+            guard count > 0 else { return nil }
+            pending.append(contentsOf: chunk[0..<count])
+        }
+    }
+}
+
+let watchPath = "/tmp/galaxy-watch-smoke-\(getpid()).sock"
+let watch = WatchSocketListener(socketPath: watchPath)
+check("the watch listener starts on a /tmp socket") { watch.start() }
+
+/// The smoke session's row under another name.
+func named(_ name: String) -> SessionsSnapshot {
+    var snapshot = smokeSnapshot(inTurn: false)
+    snapshot.sidebar = [.session(sessionID, name: name, owner: "Smoke lead")]
+    return snapshot
+}
+
+/// What a `sidebar.layout` request over galaxy.sock says of the session.
+func layoutRow() -> [String: Any]? {
+    guard let reply = exchange(socketPath, envelope("sidebar.layout"), replies: 1).first else { return nil }
+    return (object(reply.text)?["items"] as? [[String: Any]])?.first
+}
+
+snapshots.publish(named("Smoke worker"))
+// Wired as EventCoordinator wires it, each line stamped with its change's number.
+var changes: Int64 = 0
+snapshots.onLayoutChange = {
+    changes += 1
+    watch.publishLayoutChange(ts: changes)
+}
+
+/// Whether a line is the layout's, for change number `n`, in a watch's form
+/// with no `detail`.
+func isChange(_ line: [String: Any]?, _ n: Int) -> Bool {
+    guard let line else { return false }
+    return NSDictionary(dictionary: line).isEqual(to: [
+        "v": 1, "event_id": NSNull(), "type": "layout:changed", "session_id": "layout",
+        "occurred_at": "1970-01-01T00:00:0\(n)Z",
+    ])
+}
+
+let layoutWatcher = Watcher(watchPath, following: "layout")
+let sidebarWatcher = Watcher(watchPath, following: "sidebar")
+
+check("a layout and a sidebar subscriber are each acknowledged by name") {
+    layoutWatcher?.next()?["subscribed"] as? String == "layout"
+        && sidebarWatcher?.next()?["subscribed"] as? String == "sidebar"
+}
+
+check("a change straight after the acknowledgement sends a line, and the new state reads back") {
+    snapshots.publish(named("Renamed"))
+    return isChange(layoutWatcher?.next(), 1) && layoutRow()?["name"] as? String == "Renamed"
+}
+
+check("a copy that answers the same sends nothing: the next line is the next change's") {
+    snapshots.publish(named("Renamed"))
+    snapshots.publish(named("Renamed"))
+    snapshots.publish(named("Again"))
+    return isChange(layoutWatcher?.next(), 2) && changes == 2
+}
+
+// A subscriber follows the one stream it first named.
+_ = layoutWatcher?.subscribe("sidebar")
+
+check("a layout subscriber gets no sidebar or session lines, and a sidebar one no layout lines") {
+    watch.publishSidebar(event: "sidebar:marker-created", ts: 0, detail: ["marker_id": "m"])
+    watch.publish(event: "session.idle", ref: nil, ts: 0, sessionID: sessionID)
+    snapshots.publish(named("Third"))
+    // Each was sent the other's lines first, so one that got them would read them first.
+    let sidebar = sidebarWatcher?.next()
+    return isChange(layoutWatcher?.next(), 3) && sidebar?["type"] as? String == "sidebar:marker-created"
+        && sidebar?["session_id"] as? String == "sidebar"
+}
+
+check("a turn starting or ending sends its line from the relay's own copy") {
+    liveInTurn = false
+    snapshots.publish(smokeSnapshot(inTurn: false))
+    guard isChange(layoutWatcher?.next(), 4) else { return false }
+    let started = relayReading(leavingTurn: true)
+    guard started.copies == 1, isChange(layoutWatcher?.next(), 5),
+        layoutRow()?["in_turn"] as? Bool == true
+    else { return false }
+    let ended = relayReading(leavingTurn: false)
+    return ended.copies == 1 && isChange(layoutWatcher?.next(), 6)
+        && layoutRow()?["in_turn"] as? Bool == false
+}
+
+// An app without a stream does this with its name: it reads as a bad session id.
+check("a name that is no stream is refused and hung up on") {
+    let unknown = Watcher(watchPath, following: "windows")
+    return unknown?.next()?["error"] as? String == #"expected {"v":1,"subscribe":"<session id>"}"#
+        && unknown?.next() == nil
+}
+
+snapshots.onLayoutChange = nil
+watch.stop()
 listener.stop()
 
 if failures == 0 {

@@ -65,14 +65,18 @@ private def client_for(
   stop_on_first = false,
   within : Time::Span = 1.minute,
   log : IO = IO::Memory.new,
+  name = "abc",
+  sleeper : Proc(Time::Span, Nil) = ->(_s : Time::Span) { sleep(5.milliseconds); nil },
+  announces_connection = false,
 ) : Galaxy::WatchClient
   Galaxy::WatchClient.new(
-    "abc", output, Galaxy::EventFilter.new(filter), backfill, latest,
+    name, output, Galaxy::EventFilter.new(filter), backfill, latest,
     socket_path: server.path,
     stop_on_first: stop_on_first,
     deadline: Time.monotonic + within,
-    sleeper: ->(_s : Time::Span) { sleep(5.milliseconds); nil },
+    sleeper: sleeper,
     log: log,
+    announces_connection: announces_connection,
   )
 end
 
@@ -376,6 +380,28 @@ describe Galaxy::WatchClient do
     client.run.should eq(Galaxy::WatchClient::Outcome::TimedOut)
     log.to_s.lines.size.should eq(1)
     log.to_s.should contain("not reachable")
+  end
+
+  it "says connected and disconnected once per connection made, never per try, and backs off as ever" do
+    lost_before_answering = ->(_c : UNIXSocket) { nil }
+    server = FakeWatchServer.new([
+      ->(c : UNIXSocket) { c.puts ack("layout"); c.puts %({"v":1,"event_id":null,"type":"layout:changed","session_id":"layout","occurred_at":"x"}); nil },
+    ] + Array.new(6, lost_before_answering) + [
+      ->(c : UNIXSocket) { c.puts ack("layout"); nil },
+    ])
+    output = IO::Memory.new
+    waits = [] of Time::Span
+
+    client_for(server, output, name: "layout", announces_connection: true,
+      sleeper: ->(span : Time::Span) { waits << span; nil }).run
+
+    lines_of(output).map(&.["type"].as_s).should eq([
+      "layout:connected", "layout:changed", "layout:disconnected",
+      "layout:connected", "layout:disconnected",
+    ])
+    waits.should eq([0.5, 1, 2, 4, 8, 10, 10, 0.5].map(&.seconds))
+  ensure
+    server.try(&.close)
   end
 
   describe "a dismissed session" do
