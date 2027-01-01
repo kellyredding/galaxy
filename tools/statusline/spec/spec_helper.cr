@@ -28,6 +28,9 @@ Dir.mkdir_p(SPEC_CLAUDE_DIR.to_s)
 # before calling run_binary; they're responsible for restoring it.
 ENV["GALAXY_STATUSLINE_FORCE_WIDTH"] = "80"
 
+# Claude Code sets this, and it would keep a render from reaching `ps`.
+ENV.delete("COLUMNS")
+
 # Skip CLI auto-run when loading module for specs
 ENV["GALAXY_STATUSLINE_SKIP_CLI"] = "1"
 
@@ -49,7 +52,9 @@ BINARY_PATH = Path[__DIR__].parent / "build" / "galaxy-statusline"
 def run_binary(
   args : Array(String) = [] of String,
   stdin : String? = nil,
-) : NamedTuple(output: String, error: String, status: Int32)
+  env : Process::Env = nil,
+  detached : Bool = false,
+) : NamedTuple(output: String, error: String, status: Int32, pid: Int64)
   unless File.exists?(BINARY_PATH)
     raise "Binary not found at #{BINARY_PATH}. Run 'make dev' first."
   end
@@ -66,9 +71,19 @@ def run_binary(
     input_io = IO::Memory.new(stdin)
   end
 
+  command = BINARY_PATH.to_s
+  if detached
+    # A new session has no controlling terminal, as a hook may not.
+    leave = "POSIX::setsid() > 0 or die qq(setsid: $!); " \
+            "exec @ARGV or die qq(exec: $!)"
+    args = ["-MPOSIX", "-e", leave, command] + args
+    command = "/usr/bin/perl"
+  end
+
   process = Process.new(
-    BINARY_PATH.to_s,
+    command,
     args: args,
+    env: env,
     input: input_io,
     output: Process::Redirect::Pipe,
     error: Process::Redirect::Pipe
@@ -84,6 +99,7 @@ def run_binary(
     output: output_content,
     error:  error_content,
     status: status.exit_code,
+    pid:    process.pid,
   }
 end
 

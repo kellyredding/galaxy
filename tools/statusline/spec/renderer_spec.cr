@@ -4,6 +4,136 @@ def strip_ansi(text : String) : String
   text.gsub(/\e\[[0-9;]*m/, "")
 end
 
+lib PtyLib
+  fun posix_openpt(flags : Int32) : Int32
+  fun grantpt(fd : Int32) : Int32
+  fun unlockpt(fd : Int32) : Int32
+  fun ptsname(fd : Int32) : UInt8*
+end
+
+TIOCSWINSZ = 0x80087467_u64
+
+def with_terminal(columns : UInt16, &)
+  master = PtyLib.posix_openpt(LibC::O_RDWR)
+  PtyLib.grantpt(master)
+  PtyLib.unlockpt(master)
+  path = String.new(PtyLib.ptsname(master))
+
+  File.open(path, "r+") do |tty|
+    size = GalaxyStatusline::Renderer::TerminalLib::Winsize.new
+    size.ws_col = columns
+    GalaxyStatusline::Renderer::TerminalLib.ioctl(
+      tty.fd, TIOCSWINSZ, pointerof(size),
+    )
+    yield path.lchop("/dev/")
+  end
+ensure
+  LibC.close(master) if master
+end
+
+# Stands in for the controlling terminal, so no spec has to take a real one.
+class GalaxyStatusline::Renderer
+  class_property spec_terminal_width : Int32?
+
+  private def read_tty_width(path : String) : Int32?
+    return @@spec_terminal_width if path == "/dev/tty" && @@spec_terminal_width
+    previous_def
+  end
+end
+
+# One stand-in `ps` for the process, answering as its environment says. With
+# no answers there, it is the real `ps`.
+module PsStandIn
+  SCRIPT = <<-'DASH'
+    #!/bin/dash
+    echo "$PPID ${SHLVL-direct} $*" >> "$PS_LOG"
+    [ -n "${PS_ANCESTOR-}" ] || exec /bin/ps "$@"
+    echo 'ps: a warning' >&2
+    case "$2" in
+      tty=) echo "$PS_SESSION_LEADER" ;;
+      *) echo "$PS_ANCESTOR" ;;
+    esac
+    exit "$PS_STATUS"
+    DASH
+
+  class_getter dir : String do
+    dir = File.join(SPEC_GALAXY_DIR, "ps-stand-in")
+    Dir.mkdir_p(dir)
+    File.write(File.join(dir, "ps"), SCRIPT)
+    File.chmod(File.join(dir, "ps"), 0o755)
+    dir
+  end
+
+  class_getter log : String { File.join(dir, "calls") }
+
+  def self.calls : Array(String)
+    File.exists?(log) ? File.read_lines(log) : [] of String
+  end
+end
+
+SESSION_INPUT = %({"cwd": "/x", "model": {"display_name": "Sonnet"}, "context_window": {"used_percentage": 50}, "cost": {"total_cost_usd": 1.23}})
+
+def answers(
+  session_leader : String,
+  ancestor : String,
+  status : Int32 = 0,
+) : Hash(String, String)
+  {
+    "PS_SESSION_LEADER" => session_leader,
+    "PS_ANCESTOR"       => ancestor,
+    "PS_STATUS"         => status.to_s,
+  }
+end
+
+# A shell between the program and `ps` would set SHLVL, unset for this render,
+# and, if it forked, be the stand-in's parent.
+def render_through_stand_in(
+  env : Hash(String, String),
+  path : String = PsStandIn.dir,
+)
+  File.delete?(PsStandIn.log)
+  base = {
+    "PATH"                          => path,
+    "PS_LOG"                        => PsStandIn.log,
+    "PS_ANCESTOR"                   => nil,
+    "SHLVL"                         => nil,
+    "GALAXY_STATUSLINE_FORCE_WIDTH" => nil,
+  }
+
+  result = run_binary(
+    ["render"],
+    stdin: SESSION_INPUT,
+    env: base.merge(env),
+    detached: true,
+  )
+  result.merge(output: strip_ansi(result[:output]), calls: PsStandIn.calls)
+end
+
+# Renders in this process, beside a controlling terminal of that width.
+def render_beside_terminal(columns : Int32, env : Hash(String, String)) : String
+  overrides = {
+    "PATH"                          => PsStandIn.dir,
+    "PS_LOG"                        => PsStandIn.log,
+    "GALAXY_STATUSLINE_FORCE_WIDTH" => nil,
+  }.merge(env)
+  originals = overrides.keys.to_h { |key| {key, ENV[key]?} }
+
+  File.delete?(PsStandIn.log)
+  overrides.each { |key, value| ENV[key] = value }
+  GalaxyStatusline::Renderer.spec_terminal_width = columns
+
+  input = GalaxyStatusline::ClaudeInput.parse(SESSION_INPUT)
+  config = GalaxyStatusline::Config.load
+  strip_ansi(GalaxyStatusline::Renderer.new(input, config).render)
+ensure
+  originals.try &.each { |key, value| ENV[key] = value }
+  GalaxyStatusline::Renderer.spec_terminal_width = nil
+end
+
+def session_leader_pid : Int32
+  GalaxyStatusline::Renderer::TerminalLib.getsid(Process.pid.to_i32)
+end
+
 describe GalaxyStatusline::Renderer do
   describe "git branch styles all have brackets" do
     # Note: In spec context (no git repo), git info won't appear
@@ -246,22 +376,117 @@ describe GalaxyStatusline::Renderer do
       wide_output.should match(/\d{1,2}:\d{2} (AM|PM)/)
     end
 
-    it "ignores GALAXY_STATUSLINE_FORCE_WIDTH when value is non-positive" do
-      # Empty / zero / non-numeric force-width values must fall
-      # through to the real detection chain rather than crashing
-      # or producing zero-width output. We verify by rendering a
-      # minimal payload and asserting the bar still appears.
-      json = %({"cwd": "/x", "context_window": {"used_percentage": 50}})
-
+    it "ignores a forced width or COLUMNS that is no width, and asks ps" do
+      # Empty / zero / non-numeric values must fall through to the
+      # detection chain rather than crashing or producing zero-width
+      # output.
       ["0", "-5", "abc", ""].each do |bad_value|
-        with_force_width.call(bad_value, -> {
-          result = run_binary(["render"], stdin: json)
-          result[:status].should eq(0)
-          output = strip_ansi(result[:output])
-          output.should contain("%")
-          nil
-        })
+        env = {
+          "GALAXY_STATUSLINE_FORCE_WIDTH" => bad_value,
+          "COLUMNS"                       => bad_value,
+        }
+        # "0" is left to the real `ps`, whose answers vary by machine.
+        real = bad_value == "0"
+        env.merge!(answers("??", "?? 1")) unless real
+
+        result = render_through_stand_in(env)
+
+        result[:status].should eq(0)
+        result[:error].should eq("")
+        result[:output].should contain("%")
+        result[:calls].should_not be_empty
+        next if real
+
+        result[:calls].size.should eq(2)
+        result[:output].should_not match(/\d{1,2}:\d{2} (AM|PM)/)
       end
+    end
+  end
+
+  describe "terminal width lookups through ps" do
+    it "starts ps itself with no shell, and takes an ancestor's width" do
+      with_terminal(200_u16) do |tty|
+        result = render_through_stand_in(answers("??", "#{tty} 1"))
+
+        result[:calls].should eq([
+          "#{result[:pid]} direct -o tty= -p #{session_leader_pid}",
+          "#{result[:pid]} direct -o tty=,ppid= -p #{Process.pid}",
+        ])
+        result[:error].should eq("")
+        result[:output].should match(/\d{1,2}:\d{2} (AM|PM)/)
+      end
+    end
+
+    it "asks for the session leader, then at most ten ancestors" do
+      result = render_through_stand_in(answers("??", "?? 500"))
+
+      result[:calls].map(&.split(" ", 3).last).should eq(
+        [
+          "-o tty= -p #{session_leader_pid}",
+          "-o tty=,ppid= -p #{Process.pid}",
+        ] + ["-o tty=,ppid= -p 500"] * 9
+      )
+    end
+
+    it "takes the width of the terminal ps names for the session leader" do
+      with_terminal(200_u16) do |tty|
+        result = render_through_stand_in(answers(tty, "?? 1"))
+
+        result[:calls].size.should eq(1)
+        result[:output].should match(/\d{1,2}:\d{2} (AM|PM)/)
+      end
+    end
+
+    it "takes nothing from a ps that fails" do
+      result = render_through_stand_in(answers("?? 500", "?? 500", status: 1))
+
+      # A second ancestor would mean the first one's answer was read.
+      result[:calls].size.should eq(2)
+      result[:status].should eq(0)
+      result[:error].should eq("")
+      result[:output].should contain("%")
+    end
+
+    it "renders with no error when there is no ps" do
+      result = render_through_stand_in({} of String => String, "/nonexistent")
+
+      result[:status].should eq(0)
+      result[:error].should eq("")
+      result[:output].should contain("%")
+      result[:output].should_not match(/\d{1,2}:\d{2} (AM|PM)/)
+    end
+  end
+
+  describe "terminal width from COLUMNS" do
+    it "takes it, starting no ps" do
+      result = render_through_stand_in({"COLUMNS" => "200"})
+
+      result[:calls].should be_empty
+      result[:output].should match(/\d{1,2}:\d{2} (AM|PM)/)
+    end
+
+    it "takes it when only the forced width is no width" do
+      result = render_through_stand_in(
+        {"GALAXY_STATUSLINE_FORCE_WIDTH" => "abc", "COLUMNS" => "200"},
+      )
+
+      result[:calls].should be_empty
+      result[:output].should match(/\d{1,2}:\d{2} (AM|PM)/)
+    end
+
+    it "gives way to the controlling terminal" do
+      output = render_beside_terminal(200, {"COLUMNS" => "60"})
+
+      output.should match(/\d{1,2}:\d{2} (AM|PM)/)
+      PsStandIn.calls.should be_empty
+    end
+
+    it "gives way, as the controlling terminal does, to the forced width" do
+      output = render_beside_terminal(
+        60, {"GALAXY_STATUSLINE_FORCE_WIDTH" => "200", "COLUMNS" => "60"},
+      )
+
+      output.should match(/\d{1,2}:\d{2} (AM|PM)/)
     end
   end
 

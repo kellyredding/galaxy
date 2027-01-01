@@ -374,9 +374,9 @@ module GalaxyStatusline
       Colors.colorize(formatted, @config.colors.time)
     end
 
-    # Resolve the columns of the controlling terminal. Tries four
+    # Resolve the columns of the controlling terminal. Tries five
     # tiers in order; only the slow paths (ps forks) run when the
-    # cheap controlling-TTY lookup fails.
+    # cheap lookups fail.
     #
     # Tier 0: GALAXY_STATUSLINE_FORCE_WIDTH env override. Primarily
     # an escape hatch for tests (deterministic width regardless of
@@ -386,14 +386,17 @@ module GalaxyStatusline
     # Tier 1: ioctl on /dev/tty. Zero-cost when the hook subprocess
     # still has a controlling TTY.
     #
-    # Tier 2: getsid(getppid()) → ps → ioctl. Deterministic single
+    # Tier 2: COLUMNS, which Claude Code 2.1.153 and later sets for
+    # status line commands.
+    #
+    # Tier 3: getsid(getppid()) → ps → ioctl. Deterministic single
     # hop to the parent's session leader. Handles the typical
     # detached-hook case where claude inherited the shell's TTY
     # and the shell is still the session leader.
     #
-    # Tier 3: walk ancestors until we find one whose ps tty column
+    # Tier 4: walk ancestors until we find one whose ps tty column
     # is a real PTY name, then ioctl that. Crosses setsid
-    # boundaries that tier 2 cannot — the user's actual terminal
+    # boundaries that tier 3 cannot — the user's actual terminal
     # TTY may be held by an older-session ancestor when an
     # intermediate process created its own session. Bounded at 10
     # hops as defense against pathological process trees.
@@ -404,6 +407,10 @@ module GalaxyStatusline
       end
 
       if cols = read_tty_width("/dev/tty")
+        return cols
+      end
+
+      if (cols = ENV["COLUMNS"]?.try(&.to_i?)) && cols > 0
         return cols
       end
 
@@ -441,7 +448,7 @@ module GalaxyStatusline
       pid = TerminalLib.getppid
       10.times do
         break if pid <= 1
-        line = `ps -o tty=,ppid= -p #{pid} 2>/dev/null`.strip
+        line = ps("tty=,ppid=", pid)
         break if line.empty?
 
         tty, _, ppid_str = line.partition(/\s+/)
@@ -461,9 +468,16 @@ module GalaxyStatusline
     end
 
     private def pid_tty_width(pid : Int32) : Int32?
-      line = `ps -o tty= -p #{pid} 2>/dev/null`.strip
+      line = ps("tty=", pid)
       return nil if line.empty? || line == "??" || line == "-"
       read_tty_width("/dev/#{line}")
+    end
+
+    private def ps(columns : String, pid : Int32) : String
+      output = IO::Memory.new
+      status = Process.run("ps", ["-o", columns, "-p", pid.to_s],
+        output: output, error: Process::Redirect::Close)
+      status.success? ? output.to_s.strip : ""
     end
 
     private def strip_ansi(text : String) : String
