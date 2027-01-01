@@ -22,12 +22,27 @@ describe "the programs a hook may start" do
 
   it "takes an installed stand-in away again, or puts back the one it replaced" do
     with_silent_timeline do
-      silent = File.read(SPEC_TIMELINE_NOOP)
-      with_recorded_timeline { |_| File.read(SPEC_TIMELINE_NOOP).should_not eq(silent) }
-      File.read(SPEC_TIMELINE_NOOP).should eq(silent)
+      silent = stand_in_script(SPEC_TIMELINE_NOOP).should_not be_nil
+      with_recorded_timeline { |_| stand_in_script(SPEC_TIMELINE_NOOP).should_not eq(silent) }
+      stand_in_script(SPEC_TIMELINE_NOOP).should eq(silent)
       File::Info.executable?(SPEC_TIMELINE_NOOP).should be_true
     end
     File.exists?(SPEC_TIMELINE_NOOP).should be_false
+  end
+
+  # A newly written program is checked at its first start, which on a busy Mac
+  # takes over a second.
+  it "is a link to the one checked-in script, never a program written anew" do
+    script = File.read(SPEC_STAND_IN)
+    checked_in = File.realpath(SPEC_STAND_IN)
+
+    with_silent_timeline do
+      File.realpath(SPEC_TIMELINE_NOOP).should eq(checked_in)
+      with_recorded_timeline { |_| File.realpath(SPEC_TIMELINE_NOOP).should eq(checked_in) }
+    end
+    StandIn.open { |program| File.realpath(program.bin).should eq(checked_in) }
+
+    File.read(SPEC_STAND_IN).should eq(script)
   end
 end
 

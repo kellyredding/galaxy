@@ -1229,22 +1229,6 @@ describe "OnStop turns name what they took in" do
   end
 end
 
-# Runs the program and returns once everything it started has ended too, which
-# a hook doesn't wait for: each inherits the write end of this pipe.
-private def run_binary_to_the_last_child(args : Array(String), stdin : String)
-  reader, writer = IO.pipe
-  writer.close_on_exec = false
-  begin
-    result = run_binary(args, stdin: stdin)
-    writer.close
-    reader.gets_to_end
-    result
-  ensure
-    writer.close
-    reader.close
-  end
-end
-
 describe "OnStop usage reading" do
   it "counts the turn's tokens from transcript_path" do
     with_transcript_dir do |dir|
@@ -1254,7 +1238,8 @@ describe "OnStop usage reading" do
       path = (dir / "#{sid}.jsonl").to_s
       File.write(path, usage_record("req-1", Time.local - 1.minute, [1, 2, 3, 4], session: sid) + "\n")
 
-      result = run_binary_to_the_last_child(["on-stop"], {"session_id" => sid, "transcript_path" => path}.to_json)
+      stdin = {"session_id" => sid, "transcript_path" => path}.to_json
+      result = to_the_last_child { run_binary(["on-stop"], stdin: stdin) }
 
       result[:status].should eq(0)
       transcript_tokens(lid).should eq([1, 2, 3, 4])
@@ -1266,7 +1251,7 @@ describe "OnStop usage reading" do
     lid = GalaxyLedger::Database.create_session(sid)
     flush_wal
 
-    run_binary_to_the_last_child(["on-stop"], {"session_id" => sid}.to_json)[:status].should eq(0)
+    to_the_last_child { run_binary(["on-stop"], stdin: {"session_id" => sid}.to_json) }[:status].should eq(0)
     transcript_tokens(lid).should eq([0, 0, 0, 0])
   end
 end

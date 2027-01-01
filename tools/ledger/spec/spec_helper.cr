@@ -651,26 +651,62 @@ def with_transcript_dir(&)
   end
 end
 
-private def write_executable(path : Path, script : String)
-  File.write(path, script)
-  File.chmod(path, 0o755)
+# Every stand-in is a link to this one script, which runs the file beside the
+# link. macOS checks a newly written program at its first start, for over a
+# second on a busy Mac; a new link to one it has run isn't checked.
+SPEC_STAND_IN = SPEC_FIXTURES / "stand-in"
+
+# Writing to `path` itself would follow the link into the checked-in script.
+def write_stand_in(path : Path, script : String)
+  File.write("#{path}.body", script)
+  File.delete?(path)
+  File.symlink(SPEC_STAND_IN.to_s, path.to_s)
+end
+
+# What the stand-in at `path` runs, or nil where there is none.
+def stand_in_script(path : Path) : String?
+  File.read("#{path}.body") if File.symlink?(path)
 end
 
 # Puts `script` at `path` for the block, then what was there before, if anything.
 def with_stand_in(path : Path, script : String, &)
-  before = File.read(path) if File.exists?(path)
-  write_executable(path, script)
+  before = stand_in_script(path)
+  write_stand_in(path, script)
   begin
     yield
   ensure
-    before ? write_executable(path, before) : File.delete?(path)
+    if before
+      write_stand_in(path, before)
+    else
+      File.delete?(path)
+      File.delete?("#{path}.body")
+    end
   end
 end
 
 # A timeline program that does nothing, for where the ledger's next step hangs
 # on one having run: with none, it writes no queued turn and drops no orphan.
 def with_silent_timeline(&)
-  with_stand_in(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n") { yield }
+  with_stand_in(SPEC_TIMELINE_NOOP, "exit 0\n") { yield }
+end
+
+# Runs the block and returns once every program it started, and all those they
+# started, have ended: each inherits the write end of a pipe, read to its end.
+def to_the_last_child(&)
+  reader, writer = IO.pipe
+  # F_DUPFD: an inherited copy above 9, where no stand-in's redirection closes it.
+  held = IO::FileDescriptor.new(LibC.fcntl(writer.fd, 0, 10))
+  writer.close
+  reader.read_timeout = 2.minutes
+  begin
+    result = yield
+    held.close
+    reader.gets_to_end
+    result
+  ensure
+    held.close
+    reader.close
+  end
 end
 
 # Yields the log of a stand-in timeline, which appends each record under a lock
@@ -689,7 +725,6 @@ def with_recorded_timeline(then_run : String = "", &)
   ENV["GALAXY_SPEC_TIMELINE_LOG"] = log.to_s
 
   script = <<-SH
-  #!/bin/dash
   [ "$GALAXY_SPEC_TIMELINE_LOG" = "#{log}" ] && [ -p "#{lock}" ] || exit 0
   body=
   separator=
@@ -769,8 +804,7 @@ class StandIn
     @bin = @dir / "program"
     @tmp = @dir / "tmp"
     Dir.mkdir_p(@tmp)
-    File.write(@bin, <<-SH)
-    #!/bin/dash
+    write_stand_in(@bin, <<-SH)
     dir='#{@dir}'
     case " $* " in
       *-stdin" "*) ;;
@@ -786,7 +820,6 @@ class StandIn
     /usr/bin/stat -f '%HT %Hr,%Lr' <&2 > "$dir/stderr"
     cat > "$dir/text.part" && mv "$dir/text.part" "$dir/text"
     SH
-    File.chmod(@bin, 0o755)
   end
 
   # Removing the folder also ends a stand-in still holding its input.
@@ -835,9 +868,11 @@ class StandIn
     when status = ended.receive
       status.success?.should be_true
     when timeout(2.minutes)
-      hook.signal(Signal::KILL)
+      # Gone already if it's the stand-in that still holds the hook's output.
+      hook.signal(Signal::KILL) rescue nil
+      read
       ended.receive
-      raise "#{handover.hook} was still running after 2 minutes"
+      raise "#{handover.hook} hadn't ended and let go of its output after 2 minutes"
     end
     output.to_s
   end
@@ -847,22 +882,7 @@ end
 # leaves the session as the hook should find it, and says what the hook is
 # given and what should come of it.
 def it_hands_over_whole(file = __FILE__, line = __LINE__, end_line = __END_LINE__, &setup : -> Handover)
-  it "hands over a long text whole, as a file only its owner can read", file, line, end_line do
-    handover = setup.call
-    StandIn.open do |program|
-      program.read
-      output = program.run(handover)
-      received = program.wait_for("text")
-
-      handover.check.call(program.wait_for("args").lines, received, output)
-      program.wait_for("stdin").should start_with("Regular File 600 ")
-      program.wait_for("stdout").strip.should eq(null_device)
-      program.wait_for("stderr").strip.should eq(null_device)
-      Dir.children(program.tmp).should be_empty
-    end
-  end
-
-  it "is gone long before a slow program reads, which still gets it whole", file, line, end_line do
+  it "is gone before a slow program reads a long text, which gets it whole as a file only its owner can read", file, line, end_line do
     handover = setup.call
     StandIn.open do |program|
       output = program.run(handover)
@@ -873,6 +893,10 @@ def it_hands_over_whole(file = __FILE__, line = __LINE__, end_line = __END_LINE_
       handover.check.call(program.wait_for("args").lines, received, output)
       # No links left: its name was gone before the program read it.
       program.wait_for("stdin").strip.should eq("Regular File 600 0")
+      null = null_device
+      program.wait_for("stdout").strip.should eq(null)
+      program.wait_for("stderr").strip.should eq(null)
+      Dir.children(program.tmp).should be_empty
     end
   end
 

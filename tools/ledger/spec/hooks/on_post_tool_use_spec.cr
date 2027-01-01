@@ -9,12 +9,10 @@ private def build_artifacts_logging_stub : {Path, Path}
   log_path = SPEC_GALAXY_DIR / "artifacts_invocations.log"
   stub_path = SPEC_GALAXY_DIR / "bin" / "galaxy-artifacts"
 
-  File.write(stub_path, <<-SH)
-  #!/bin/dash
+  write_stand_in(stub_path, <<-SH)
   printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
   SH
-  File.chmod(stub_path, 0o755)
 
   {stub_path, log_path}
 end
