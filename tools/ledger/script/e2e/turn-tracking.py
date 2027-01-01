@@ -671,10 +671,11 @@ class Session:
 
     def fate(self, text, since):
         """What Claude Code did with a queued prompt: (fate, when)."""
-        ops = self.queue_ops(since)
         enqueued = self.enqueued(text, since)
         if not enqueued:
             return "never-queued", None
+        # Read after it was found: the transcript only grows, so the record is here.
+        ops = self.queue_ops(since)
         for d in self.deliveries():
             if d.folded and d.text.startswith(text):
                 return "absorbed", d.at
@@ -886,22 +887,27 @@ def queued_interrupt(s):
             return status, detail
         return "INCONCLUSIVE", "the turn ended before it could be interrupted"
     ended_at, done_at = s.interrupt_like_galaxy()
+    missed = s.pending_path.exists()
     rows = s.quiet(first)
     fate, picked_up = s.fate(queued, since)
     if fate != "dequeued":
         return "INCONCLUSIVE", f"the queued message was {fate}"
     if picked_up <= ended_at:
         return "INCONCLUSIVE", "picked up before the Escape; the turn had already ended"
+    if missed:
+        return "FAIL", "the queued message was still waiting after Galaxy's command"
     interrupted = next((r for r in rows if r.type == "turn:interrupted"), None)
+    # A late display hook of the interrupted reply can take the message first.
+    openers = ("galaxy-app/interrupt", "galaxy-ledger/message-display")
     hit = next((r for r in rows if r.type == "turn:initiated"
-                and r.source == "galaxy-app/interrupt" and r.msg.startswith(queued)), None)
+                and r.source in openers and r.msg.startswith(queued)), None)
     if not interrupted or not hit:
         opened = s.opened(queued, first)
         replied = any(r.get("type") == "assistant"
                       and picked_up < parse_ts(r["timestamp"]) < done_at for r in s.records())
         if interrupted and opened and replied:
             return "INCONCLUSIVE", "the agent answered before Galaxy's command had run"
-        return "FAIL", "no galaxy-app/interrupt turn opened for the queued message" + from_else(opened)
+        return "FAIL", "no turn opened for the queued message" + from_else(opened)
     if hit.id < interrupted.id:
         return "FAIL", "the new turn's start was recorded before the interrupt"
     if not any(r.type == "turn:completed" and r.did == hit.did for r in rows):
@@ -909,7 +915,7 @@ def queued_interrupt(s):
     if s.left_open(first):
         return "FAIL", s.left_open(first)
     margin = (picked_up - ended_at).total_seconds() * 1000
-    return "PASS", f"keystroke timestamp {margin:.0f}ms before the pickup"
+    return "PASS", f"keystroke timestamp {margin:.0f}ms before the pickup" + from_else(hit)
 
 
 def batched(s):

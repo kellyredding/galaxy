@@ -1,5 +1,60 @@
 require "../spec_helper"
 
+# The hook in a process group of its own, as Claude Code can stop it, with
+# SIGTERM at its default. Its pid names the group, which it hands to what it runs.
+private def start_in_own_group(recorder : Path, input : Process::Stdio) : Process
+  ENV.delete("GALAXY_LEDGER_SKIP_CLI")
+  lead = %(setpgrp(0, 0) or die; $SIG{TERM} = "DEFAULT"; $ENV{SPEC_HOOK_GROUP} = $$; exec @ARGV or die)
+  Process.new(
+    "/usr/bin/perl",
+    ["-e", lead, BINARY_PATH.to_s, "on-message-display"],
+    env: binary_env.merge({"GALAXY_TIMELINE_BIN" => recorder.to_s}),
+    input: input,
+    output: Process::Redirect::Close,
+    error: Process::Redirect::Close,
+  )
+end
+
+# A stand-in recording program that runs `first`, then leaves its input unread
+# until `dir / "read"` is there. Removing the folder ends it.
+private def with_held_recorder(first : String = "", &)
+  dir = Path.new(File.tempname("galaxy-ledger-recorder", nil))
+  Dir.mkdir_p(dir)
+  recorder = dir / "record"
+  File.write(recorder, <<-SH)
+  #!/bin/sh
+  dir='#{dir}'
+  #{first}
+  printf '%s\\n' "$@" > "$dir/args"
+  while [ ! -e "$dir/read" ]; do [ -e "$0" ] || exit 0; sleep 0.02; done
+  cat > "$dir/text.part" && mv "$dir/text.part" "$dir/text"
+  SH
+  File.chmod(recorder, 0o755)
+  begin
+    yield dir, recorder
+  ensure
+    FileUtils.rm_rf(dir.to_s)
+  end
+end
+
+private def group_alive?(group : Int64) : Bool
+  LibC.kill(-group.to_i32, 0) == 0
+end
+
+# Long, because a loaded machine makes a hook slow.
+private def status_of(hook : Process) : Process::Status
+  ended = Channel(Process::Status).new(1)
+  spawn { ended.send(hook.wait) }
+  select
+  when status = ended.receive
+    status
+  when timeout(1.minute)
+    hook.signal(Signal::KILL)
+    ended.receive
+    raise "the hook was still running after a minute"
+  end
+end
+
 # The hook that opens a turn nobody else will.
 #
 # Its whole job is conditional: do nothing when a turn is already
@@ -190,6 +245,100 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
         GalaxyLedger::Hooks::TurnState.delete(s)
         GalaxyLedger::Hooks::TurnState.delete_pending(s)
         GalaxyLedger::Hooks::TurnState.clear_closed_by_stop(s)
+      end
+    end
+  end
+
+  describe "when its group is told to stop" do
+    it "leaves the message waiting if it hasn't taken it" do
+      sid = "md-stopearly-#{Random.rand(100000)}"
+      GalaxyLedger::Database.create_session(sid)
+      flush_wal_for(sid)
+      GalaxyLedger::Hooks::TurnState.write_pending(sid, "queued prompt")
+
+      with_held_recorder do |_dir, recorder|
+        reader, writer = IO.pipe
+        hook = start_in_own_group(recorder, reader)
+        reader.close
+        # Far more than a pipe holds, so this returns once the hook is reading.
+        writer.print({"session_id" => sid, "padding" => "x" * 1_000_000}.to_json)
+        writer.flush
+        LibC.kill(-hook.pid.to_i32, Signal::TERM.value).should eq(0)
+        # A hook that ignored the stop would now read to the end and go on.
+        writer.close
+
+        status_of(hook).exit_signal?.should eq(Signal::TERM)
+        GalaxyLedger::Hooks::TurnState.peek_pending(sid).should eq("queued prompt")
+        GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
+      end
+    ensure
+      if s = sid
+        GalaxyLedger::Hooks::TurnState.delete(s)
+        GalaxyLedger::Hooks::TurnState.delete_pending(s)
+      end
+    end
+
+    it "still writes the record whole once it has taken the message" do
+      sid = "md-stoptaken-#{Random.rand(100000)}"
+      GalaxyLedger::Database.create_session(sid)
+      flush_wal_for(sid)
+      text = long_text
+      GalaxyLedger::Hooks::TurnState.write_pending(sid, text)
+
+      # The stand-in stops the group itself, so the message has been taken.
+      with_held_recorder(%(kill -s TERM -- "-${SPEC_HOOK_GROUP:?}")) do |dir, recorder|
+        hook = start_in_own_group(recorder, IO::Memory.new({"session_id" => sid}.to_json))
+        status = status_of(hook)
+        File.write(dir / "read", "")
+        # An empty group means the stand-in ended, with its record or without.
+        deadline = Time.monotonic + 1.minute
+        while group_alive?(hook.pid) && !File.exists?(dir / "text") && Time.monotonic < deadline
+          sleep 20.milliseconds
+        end
+
+        File.exists?(dir / "text").should be_true
+        should_be_detail(File.read(dir / "text"), {"user_message" => text})
+        status.success?.should be_true
+        state = GalaxyLedger::Hooks::TurnState.read(sid).not_nil!
+        (state.user_message == text).should be_true
+        File.read(dir / "args").lines.should contain("turn--#{state.uuid}")
+      end
+    ensure
+      if s = sid
+        GalaxyLedger::Hooks::TurnState.delete(s)
+        GalaxyLedger::Hooks::TurnState.delete_pending(s)
+      end
+    end
+
+    it "finishes opening the turn when stopped as it takes the message" do
+      sid = "md-stopstuck-#{Random.rand(100000)}"
+      GalaxyLedger::Database.create_session(sid)
+      flush_wal_for(sid)
+      Dir.mkdir_p(GalaxyLedger::Hooks::TurnState.pending_dir)
+      # A pipe for the set-aside file holds the hook as it takes the message, so
+      # the stop reaches a hook that is still running.
+      pipe = GalaxyLedger::Hooks::TurnState.pending_path(sid).to_s
+      Process.run("mkfifo", [pipe]).success?.should be_true
+
+      with_held_recorder do |_dir, recorder|
+        hook = start_in_own_group(recorder, IO::Memory.new({"session_id" => sid}.to_json))
+        script = %(exec 3>"$0"; kill -s TERM -- "-$1"; printf '%s' "$2" >&3)
+        stash = {"user_message" => "queued prompt"}.to_json
+        stopper = Process.new("/bin/sh", ["-c", script, pipe, hook.pid.to_s, stash])
+
+        status_of(hook).success?.should be_true
+        File.exists?(pipe).should be_false
+        stopper.wait.success?.should be_true
+        # The stand-in, which nothing has let go.
+        group_alive?(hook.pid).should be_true
+        GalaxyLedger::Hooks::TurnState.read(sid).not_nil!.user_message.should eq("queued prompt")
+      ensure
+        stopper.signal(Signal::KILL) if stopper && !stopper.terminated?
+      end
+    ensure
+      if s = sid
+        GalaxyLedger::Hooks::TurnState.delete(s)
+        GalaxyLedger::Hooks::TurnState.delete_pending(s)
       end
     end
   end

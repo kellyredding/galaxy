@@ -49,8 +49,11 @@ upgrading Claude Code.
   not covered: on Claude Code 2.1.358 the turn a background task's notice starts
   is opened like any prompt's, and ends as `turn:completed`
 - `queued-interrupt` — a message queued before an Escape must open its own
-  turn, using the same sequence as `SessionManager.recordEscapeInterrupt`;
-  reports how far ahead of Claude Code's pickup the keystroke time was taken
+  turn after the interrupt, carrying its text, using the same sequence as
+  `SessionManager.recordEscapeInterrupt`. A late display hook of the
+  interrupted reply can take the message before Galaxy's command does, and its
+  turn is as right as Galaxy's. Reports who opened the turn, and how far ahead
+  of Claude Code's pickup the keystroke time was taken
 - `batched` — two background tasks released to finish on the same instant, whose
   notifications Claude Code delivers as one turn; the second must not open a
   turn of its own
@@ -81,10 +84,10 @@ can't become the next one's failure: the last turn over, nothing queued, no
 background task running, every prompt's own hook heard from, and no turn state
 left behind.
 
-The two `queued` scenarios can still fail now and then, because the hooks
-themselves race: display hooks from the reply that just ended or was
-interrupted can open the waiting message's turn before Stop or Galaxy's
-command does. The FAIL then names `galaxy-ledger/message-display`.
+`queued-at-stop` can still fail now and then, because the hooks themselves
+race: display hooks from the reply that just ended can open the waiting
+message's turn before Stop does. The FAIL then names
+`galaxy-ledger/message-display`.
 
 ## Isolation
 
@@ -133,8 +136,10 @@ sqlite3 <sandbox>/galaxy/data/timeline.db \
 
 Galaxy's own Escape handler and the app's idle backstop both live in the app,
 so no harness outside it reaches them. Check them by hand: queue a message
-mid-turn, press Escape, and look for `turn:initiated | galaxy-app/interrupt`
-carrying the queued text.
+mid-turn, press Escape, and look for a `turn:initiated` after the interrupt,
+carrying the queued text, from `galaxy-app/interrupt` or
+`galaxy-ledger/message-display`. A `message-display` start counts only if it
+comes at once, not when the new reply begins.
 
 ## Writing a scenario of your own
 

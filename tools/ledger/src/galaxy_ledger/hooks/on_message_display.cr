@@ -62,6 +62,10 @@ module GalaxyLedger
         return unless ledger_session_id
         return unless ledger_session_id > 0
 
+        # Claude Code can stop a hook's whole group, which here would lose the
+        # message's record. The recording program inherits the ignore.
+        Signal::TERM.ignore
+
         # The prompt that was set aside when it arrived mid-turn, if
         # this is that message being picked up. Empty when the agent is
         # speaking for some other reason — a turn with no text is still
