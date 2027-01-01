@@ -28,6 +28,8 @@ galaxy-ledger uninstall       # Remove both
 
 With Claude Code 2.1.139 or later, which takes `args` in a hook, each one starts through `/bin/dash`. An install asks every `claude` it finds for its version: in `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and on `PATH`. If one is older or doesn't say, or there is none, it writes the plain commands that any version runs. Going back to an older Claude Code? Run `galaxy-ledger install` again once it's in place.
 
+Going back to Galaxy 0.5.0 or older? Those versions don't recognize hooks that start through `/bin/dash`, so run `galaxy-ledger uninstall` while the newer version is still installed. Otherwise installing the older one adds every hook a second time, and each runs twice.
+
 ## Commands
 
 ```bash
