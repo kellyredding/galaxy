@@ -1,7 +1,8 @@
 require "../spec_helper"
 
 # Runs each hook in turn as a child of one shell, the way one claude runs its
-# hooks, so all of them see the same parent pid. Returns that pid.
+# hooks, so all of them see the same parent pid. Returns that pid once all that
+# the hooks started has ended too, so a record that shouldn't be there shows.
 private def run_hooks_as_one_claude(
   env_id : String,
   hooks : Array(Tuple(String, Hash(String, String))),
@@ -16,16 +17,17 @@ private def run_hooks_as_one_claude(
   end
 
   ENV.delete("GALAXY_LEDGER_SKIP_CLI")
-  process = Process.new(
-    "/bin/dash",
-    args: ["-c", commands.join("; ") + "; true"],
-    env: binary_env.merge({"CLAUDE_CLI_SESSION_ID" => env_id}).merge(extra_env),
-    output: Process::Redirect::Close,
-    error: Process::Redirect::Close,
-  )
-  pid = process.pid.to_i64
-  process.wait
-  pid
+  to_the_last_child do
+    process = Process.new(
+      "/bin/dash",
+      args: ["-c", commands.join("; ") + "; true"],
+      env: binary_env.merge({"CLAUDE_CLI_SESSION_ID" => env_id}).merge(extra_env),
+      output: Process::Redirect::Close,
+      error: Process::Redirect::Close,
+    )
+    process.wait
+    process.pid.to_i64
+  end
 ensure
   FileUtils.rm_rf(dir.to_s) if dir
 end
@@ -645,6 +647,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
           end
           GalaxyLedger::Database.get_session_by_id(nested).not_nil!
             .current_session_identifier.should eq(cleared_id)
+          recorded_sessions(log).select { |(id, _)| id == root }.should be_empty
 
           # Resumed under a new id, as --fork-session makes.
           nested_identifiers = GalaxyLedger::Database.session_identifiers(nested)
