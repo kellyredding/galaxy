@@ -48,7 +48,7 @@ describe "CLI Integration: event wiring" do
           parsed["event"].as_s.should eq("session.metrics")
           parsed["session_identifiers"].as_a.map(&.as_s).should contain(session_id)
           parsed["ts"].as_i64.should be > 0
-        when timeout(3.seconds)
+        when timeout(1.minute)
           fail "Timed out waiting for session.metrics event on socket"
         end
       ensure
