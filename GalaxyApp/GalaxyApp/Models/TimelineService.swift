@@ -4,8 +4,10 @@ import Galactic
 /// Records timeline events by running galaxy-timeline. Fire-and-forget,
 /// except `recordReturningID`, which answers the new event's id.
 enum TimelineService {
-    private static let binaryPath =
+    static var binaryPath =
         "\(NSHomeDirectory())/.claude/galaxy/bin/galaxy-timeline"
+
+    static var stdinQueue = DispatchQueue.global(qos: .utility)
 
     /// Starts `recordReturningID`'s process: a launch can take seconds.
     private static let launchQueue = DispatchQueue(
@@ -142,7 +144,7 @@ enum TimelineService {
         }
     }
 
-    private static func launchFireAndForget(
+    static func launchFireAndForget(
         args: [String],
         stdinData: Data? = nil,
         onExit: (() -> Void)? = nil
@@ -166,9 +168,14 @@ enum TimelineService {
                 try process.run()
                 // Write stdin on background thread to
                 // avoid blocking if pipe buffer is full
-                DispatchQueue.global(qos: .utility).async {
-                    pipe.fileHandleForWriting.write(stdinData)
-                    pipe.fileHandleForWriting.closeFile()
+                stdinQueue.async {
+                    // Writing to a program that has quit would end the app.
+                    _ = fcntl(
+                        pipe.fileHandleForWriting.fileDescriptor,
+                        F_SETNOSIGPIPE, 1
+                    )
+                    try? pipe.fileHandleForWriting.write(contentsOf: stdinData)
+                    try? pipe.fileHandleForWriting.close()
                 }
             } catch {
                 GalaxyLog.timeline(

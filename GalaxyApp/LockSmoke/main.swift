@@ -2912,6 +2912,61 @@ check("a file that's gone is neither opened nor blamed on having no app") {
         && ExternalOpen.decide(paths: [], exists: { _ in true }, hasApp: { _ in true }) == .missing
 }
 
+// MARK: - Details written to galaxy-timeline
+
+/// A program standing in for galaxy-timeline, in a folder of its own.
+struct StandInTimeline {
+    let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("lock-smoke-timeline-\(UUID().uuidString)")
+    var path: String { folder.appendingPathComponent("galaxy-timeline").path }
+
+    init(_ body: String) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "#!/bin/dash\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        TimelineService.binaryPath = path
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: folder) }
+}
+
+/// Launches as Galaxy does, and returns once the write is over and the program
+/// has ended. The time limit only turns an `onExit` that never runs into a FAIL.
+func launchTimeline(input: Data) -> Bool {
+    let writes = DispatchQueue(label: "lock-smoke.timeline-stdin")
+    TimelineService.stdinQueue = writes
+    let exited = DispatchSemaphore(value: 0)
+    TimelineService.launchFireAndForget(args: [], stdinData: input, onExit: { exited.signal() })
+    writes.sync {}
+    return exited.wait(timeout: .now() + 60) == .success
+}
+
+// More than a pipe holds: the write can't finish unless the program reads it or ends.
+let largeDetail = Data((0..<1 << 20).map { UInt8(truncatingIfNeeded: $0) })
+
+check("a timeline program that quits without reading its input doesn't end the app") {
+    // An ignored SIGPIPE is inherited from whatever ran this, and would hide the fault.
+    signal(SIGPIPE, SIG_DFL)
+    // Dying here would take the results print() still holds with it.
+    fflush(stdout)
+    let program = try StandInTimeline(#": >"$0.ran""#)
+    defer { program.remove() }
+    return launchTimeline(input: largeDetail)
+        && FileManager.default.fileExists(atPath: program.path + ".ran")
+}
+
+check("a living timeline program gets every byte of a text larger than a pipe holds") {
+    let program = try StandInTimeline(#"exec /bin/cat >"$0.got""#)
+    defer { program.remove() }
+    return launchTimeline(input: largeDetail)
+        && FileManager.default.contents(atPath: program.path + ".got") == largeDetail
+}
+
+check("a timeline program that can't be started still runs onExit") {
+    TimelineService.binaryPath = "/nonexistent/galaxy-timeline"
+    return launchTimeline(input: largeDetail)
+}
+
 if failures == 0 {
     print("\nAll checks passed.")
     exit(0)

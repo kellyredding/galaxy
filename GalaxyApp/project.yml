@@ -217,6 +217,9 @@ targets:
       # of its own.
       - GalaxyApp/Models/ResetGate.swift
       - GalaxyApp/Models/ExternalOpen.swift
+      # How an event's details are written to galaxy-timeline, run here against
+      # a stand-in program.
+      - GalaxyApp/Models/TimelineService.swift
       - LockSmoke
     dependencies:
       # ClaudeConversation finds a conversation by id with Galactic's search,
