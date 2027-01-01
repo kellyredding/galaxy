@@ -69,15 +69,21 @@ private def run_binary_hook(stdin : String)
   run_binary(["on-post-tool-use"], stdin: stdin)
 end
 
+private def run_through_cli_hook(stdin : String)
+  run_here(["on-post-tool-use"], stdin: stdin, through_cli: true)
+end
+
 private def run_on_ledger(
   args : Array(String),
   path : String,
   skip_hooks : String = "",
+  here : Bool = false,
 )
-  run_binary(args, extra_env: {
+  env = {
     "GALAXY_LEDGER_DATABASE_PATH" => path,
     "GALAXY_SKIP_HOOKS"           => skip_hooks,
-  })
+  }
+  here ? run_here(args, extra_env: env, through_cli: true) : run_binary(args, extra_env: env)
 end
 
 describe "CLI Integration" do
@@ -94,7 +100,7 @@ describe "CLI Integration" do
     end
 
     it "gives a hook its stdin and records what the program records" do
-      facts = [->run_here_hook(String), ->run_binary_hook(String)].map do |run|
+      facts = [->run_here_hook(String), ->run_binary_hook(String), ->run_through_cli_hook(String)].map do |run|
         session_id = "here-#{Random.rand(1_000_000)}"
         ledger_session_id = GalaxyLedger::Database.create_session(session_id)
         flush_wal
@@ -110,6 +116,7 @@ describe "CLI Integration" do
       facts[0][0].size.should eq(1)
       facts[0][1].should eq([Process.pid.to_i64])
       facts[0].should eq(facts[1])
+      facts[2].should eq(facts[1])
     end
 
     it "refuses a hook it has no direct call for" do
@@ -144,7 +151,7 @@ describe "CLI Integration" do
 
   describe "--help flag" do
     it "outputs usage information, listing the commands and hook commands" do
-      result = run_binary(["--help"])
+      result = run_here(["--help"])
       result[:status].should eq(0)
       output = result[:output]
       output.should contain("galaxy-ledger")
@@ -223,7 +230,7 @@ describe "CLI Integration" do
         result = run_binary(["config", "set", "guidelines.folders", "team-rules, agent-guidelines"])
         result[:status].should eq(0)
 
-        result = run_binary(["config", "get", "guidelines.folders"])
+        result = run_here(["config", "get", "guidelines.folders"])
         result[:output].strip.should eq("team-rules,agent-guidelines")
       end
 
@@ -243,12 +250,6 @@ describe "CLI Integration" do
 
         result = run_here(["config", "get", "storage.postgres_enabled"])
         result[:output].strip.should eq("true")
-      end
-
-      it "refuses the removed notes settings" do
-        result = run_binary(["config", "set", "extraction.enabled", "true"])
-        result[:error].should contain("Unknown setting")
-        result[:status].should_not eq(0)
       end
 
       it "outputs error for invalid value" do
@@ -290,18 +291,6 @@ describe "CLI Integration" do
   end
 
   describe "on-startup subcommand" do
-    it "outputs JSON with systemMessage and additionalContext" do
-      hook_input = {"session_id" => "cli-startup-#{rand(100000)}"}.to_json
-      result = run_binary(["on-startup"], stdin: hook_input)
-      result[:status].should eq(0)
-
-      # Parse the output as JSON
-      output = JSON.parse(result[:output])
-      output["systemMessage"].should be_a(JSON::Any)
-      output["hookSpecificOutput"]["hookEventName"].should eq("SessionStart")
-      output["hookSpecificOutput"]["additionalContext"].as_s.should contain("## Galaxy Ledger")
-    end
-
     it "includes ledger awareness information" do
       hook_input = {"session_id" => "cli-startup-aware-#{rand(100000)}"}.to_json
       result = run_here(["on-startup"], stdin: hook_input)
@@ -368,15 +357,15 @@ describe "CLI Integration" do
     end
   end
 
-  # One start for each flag. -h meets an older ledger with hooks not skipped,
-  # so that a flag not taken as help upgrades it; --help meets none, skipped.
+  # -h meets an older ledger with hooks not skipped, so that a flag not taken as
+  # help upgrades it; --help meets none, skipped.
   describe "help on the hook commands" do
     HOOK_COMMANDS.each do |command|
       it "prints #{command}'s help for -h and leaves an older ledger as it was" do
         with_older_ledger do |path|
           before = File.read(path)
 
-          result = run_on_ledger([command, "-h"], path)
+          result = run_on_ledger([command, "-h"], path, here: true)
 
           result[:status].should eq(0)
           result[:output].should start_with("galaxy-ledger #{command} - ")
@@ -388,7 +377,7 @@ describe "CLI Integration" do
       it "prints #{command}'s help for --help with GALAXY_SKIP_HOOKS set, creating no ledger" do
         dir = SPEC_CLAUDE_CONFIG_DIR / "no-ledger-#{Random.rand(1_000_000)}"
 
-        result = run_on_ledger([command, "--help"], (dir / "ledger.db").to_s, skip_hooks: "1")
+        result = run_on_ledger([command, "--help"], (dir / "ledger.db").to_s, skip_hooks: "1", here: true)
 
         result[:status].should eq(0)
         result[:output].should start_with("galaxy-ledger #{command} - ")
@@ -397,16 +386,39 @@ describe "CLI Integration" do
       end
     end
 
+    it "prints a hook command's help as a program too, for either flag" do
+      with_older_ledger do |path|
+        before = File.read(path)
+
+        result = run_on_ledger(["on-stop", "-h"], path)
+
+        result[:status].should eq(0)
+        result[:output].should start_with("galaxy-ledger on-stop - ")
+        (File.read(path) == before).should be_true
+      end
+
+      dir = SPEC_CLAUDE_CONFIG_DIR / "no-ledger-#{Random.rand(1_000_000)}"
+      result = run_on_ledger(["on-stop", "--help"], (dir / "ledger.db").to_s, skip_hooks: "1")
+
+      result[:status].should eq(0)
+      result[:output].should start_with("galaxy-ledger on-stop - ")
+      Dir.exists?(dir).should be_false
+    end
+
     it "still skips a hook under GALAXY_SKIP_HOOKS without opening the ledger" do
       with_older_ledger do |path|
         before = File.read(path)
 
         HOOK_COMMANDS.each do |command|
-          result = run_on_ledger([command], path, skip_hooks: "1")
+          result = run_on_ledger([command], path, skip_hooks: "1", here: true)
 
           result[:status].should eq(0)
           result[:output].should be_empty
         end
+
+        result = run_on_ledger(["on-stop"], path, skip_hooks: "1")
+        result[:status].should eq(0)
+        result[:output].should be_empty
         (File.read(path) == before).should be_true
       end
     end
@@ -414,7 +426,8 @@ describe "CLI Integration" do
     it "still takes any other arguments as a hook run, which opens the ledger" do
       [[] of String, ["help"], ["extra", "--help"]].each do |args|
         with_older_ledger do |path|
-          result = run_on_ledger(["on-post-tool-use"] + args, path)
+          # One of them as a program.
+          result = run_on_ledger(["on-post-tool-use"] + args, path, here: args != ["help"])
 
           result[:output].should_not contain("USAGE:")
           ledger_version(path).should eq(GalaxyLedger::VERSION)

@@ -182,10 +182,18 @@ class Process
   end
 end
 
+private def as_hook(&)
+  Process.hook_here = true
+  yield
+ensure
+  Process.hook_here = false
+  # on-message-display ignores it.
+  Signal::TERM.reset
+end
+
 # CLI.run skips a hook whose `claude` runs inside a session, which these specs
 # may, so run_here calls these itself.
 private def run_hook_here(command : String)
-  Process.hook_here = true
   case command
   when "on-clear"              then GalaxyLedger::Hooks::OnClear.new.run
   when "on-compact"            then GalaxyLedger::Hooks::OnCompact.new.run
@@ -203,19 +211,16 @@ private def run_hook_here(command : String)
   when "on-user-prompt-submit" then GalaxyLedger::Hooks::OnUserPromptSubmit.new.run
   else                              raise "no direct call for #{command}"
   end
-ensure
-  Process.hook_here = false
-  # on-message-display ignores it.
-  Signal::TERM.reset
 end
 
-# Runs a command or hook in this process, for an example the whole program isn't
-# the point of: another runs it as a program. Only for one that returns, as an
-# `exit` in it ends the specs. The status says no more than that it returned.
+# Runs a command or hook in this process, where another example proves the
+# program. Only for one that returns, as an `exit` in it ends the specs, so the
+# status says no more. through_cli adds what CLI.run checks before a hook.
 def run_here(
   args : Array(String),
   stdin : String = "",
   extra_env : Hash(String, String) = {} of String => String,
+  through_cli : Bool = false,
 ) : NamedTuple(output: String, error: String, status: Int32)
   env = binary_env.merge(extra_env)
   before = env.keys.map { |name| {name, ENV[name]?} }
@@ -232,8 +237,10 @@ def run_here(
     File.open(input.path) { |file| STDIN.reopen(file) }
     STDOUT.reopen(output)
     STDERR.reopen(error)
-    if args.size == 1 && args.first.starts_with?("on-")
-      run_hook_here(args.first)
+    if args.first?.try(&.starts_with?("on-"))
+      as_hook do
+        args.size == 1 && !through_cli ? run_hook_here(args.first) : GalaxyLedger::CLI.run(args.dup)
+      end
     else
       GalaxyLedger::CLI.run(args.dup)
     end
