@@ -365,6 +365,69 @@ describe GalaxyLedger::Database do
       s.context_percentage.should eq(55.0)
     end
 
+    it "forgets git_branch when an update names a cwd and no branch" do
+      ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-no-repo",
+        cwd: "/existing/repo",
+        project_dir: "/existing/project",
+        git_branch: "main",
+      )
+
+      status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","cwd":"/plain/folder","git_branch":null}))
+      GalaxyLedger::Database.update_session_metrics(ledger_session_id, status)
+
+      s = GalaxyLedger::Database.get_session("sess-metrics-no-repo").not_nil!
+      s.git_branch.should be_nil
+      s.cwd.should eq("/plain/folder")
+      s.project_dir.should eq("/existing/project")
+    end
+
+    it "stores the git_branch an update names along with a cwd" do
+      ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-new-repo",
+        cwd: "/existing/repo",
+        git_branch: "main",
+      )
+
+      status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","cwd":"/other/repo","git_branch":"kr/feature-01"}))
+      GalaxyLedger::Database.update_session_metrics(ledger_session_id, status)
+
+      s = GalaxyLedger::Database.get_session("sess-metrics-new-repo").not_nil!
+      s.git_branch.should eq("kr/feature-01")
+    end
+
+    it "stores a git_branch named without a cwd" do
+      ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-branch-only",
+        cwd: "/existing/repo",
+        git_branch: "main",
+      )
+
+      status = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","git_branch":"kr/feature-01"}))
+      GalaxyLedger::Database.update_session_metrics(ledger_session_id, status)
+
+      s = GalaxyLedger::Database.get_session("sess-metrics-branch-only").not_nil!
+      s.git_branch.should eq("kr/feature-01")
+      s.cwd.should eq("/existing/repo")
+    end
+
+    it "keeps the metrics an update with only a cwd leaves out" do
+      ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-partial")
+
+      full = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","model":{"id":"claude-opus-4-6","display_name":"Claude Opus 4.6"},"claude_version":"1.0.20","context":{"percentage":42.5,"tokens_used":50000,"tokens_max":200000},"cost":{"usd":0.15,"lines_added":100,"lines_removed":25}}))
+      GalaxyLedger::Database.update_session_metrics(ledger_session_id, full)
+      bare = GalaxyLedger::ContextStatus.from_json(%({"session_id":"spec-proc","cwd":"/plain/folder"}))
+      GalaxyLedger::Database.update_session_metrics(ledger_session_id, bare)
+
+      s = GalaxyLedger::Database.get_session("sess-metrics-partial").not_nil!
+      s.model_id.should eq("claude-opus-4-6")
+      s.model_display_name.should eq("Claude Opus 4.6")
+      s.claude_version.should eq("1.0.20")
+      s.context_percentage.should eq(42.5)
+      s.tokens_used.should eq(50000_i64)
+      s.tokens_max.should eq(200000_i64)
+      s.cost_usd.should eq(0.15)
+      s.lines_added.should eq(100_i64)
+      s.lines_removed.should eq(25_i64)
+    end
+
     it "saves previous_cwd in context JSON before overwriting cwd" do
       ledger_session_id = GalaxyLedger::Database.create_session("sess-metrics-prev-cwd",
         cwd: "/work/user/projects/galaxy",

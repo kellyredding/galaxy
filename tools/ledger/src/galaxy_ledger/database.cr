@@ -510,6 +510,7 @@ module GalaxyLedger
 
       begin
         open do |db|
+          # Beside a cwd, a null branch says that folder has none.
           db.exec(
             <<-SQL,
               UPDATE ledger_sessions SET
@@ -521,7 +522,7 @@ module GalaxyLedger
                 END,
                 cwd = COALESCE(?, cwd),
                 project_dir = COALESCE(?, project_dir),
-                git_branch = COALESCE(?, git_branch),
+                git_branch = CASE WHEN ? IS NOT NULL THEN ? ELSE COALESCE(?, git_branch) END,
                 model_id = COALESCE(?, model_id),
                 model_display_name = COALESCE(?, model_display_name),
                 claude_version = COALESCE(?, claude_version),
@@ -537,6 +538,8 @@ module GalaxyLedger
             status.cwd,
             status.cwd,
             status.project_dir,
+            status.cwd,
+            status.git_branch,
             status.git_branch,
             status.model_id,
             status.model_display_name,

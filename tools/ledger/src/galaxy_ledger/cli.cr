@@ -2171,7 +2171,9 @@ module GalaxyLedger
         Reads a ContextStatus JSON object from stdin and updates the session
         metrics in the database. Called by the statusline tool on every render
         as a fire-and-forget subprocess. Updates context percentage, token usage,
-        cost, model info, project directory, and git branch.
+        cost, model info, project directory, and git branch. An update that names
+        a cwd and no git_branch clears the branch, and one that names neither
+        keeps it.
 
         Silent on success (exit 0). Non-zero exit on failure.
 

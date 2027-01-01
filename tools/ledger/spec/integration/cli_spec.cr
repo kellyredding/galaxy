@@ -680,6 +680,24 @@ describe "CLI Integration" do
       end
     end
 
+    it "forgets git_branch when stdin JSON names a cwd and a null branch" do
+      session_id = "metrics-no-repo-#{Random.rand(100000)}"
+      GalaxyLedger::Database.create_session(session_id,
+        cwd: "/work/user/project",
+        git_branch: "main",
+      )
+
+      result = run_binary(
+        ["update-session-metrics", "--session", session_id],
+        stdin: {"session_id" => session_id, "cwd" => "/work/user/notes", "git_branch" => nil}.to_json,
+      )
+      result[:status].should eq(0)
+
+      s = GalaxyLedger::Database.get_session(session_id).not_nil!
+      s.cwd.should eq("/work/user/notes")
+      s.git_branch.should be_nil
+    end
+
     it "exits non-zero when --session or --pid is missing" do
       metrics_json = {"context" => {"percentage" => 10.0}}.to_json
       result = run_binary(["update-session-metrics"], stdin: metrics_json)
@@ -702,6 +720,8 @@ describe "CLI Integration" do
       result[:output].should contain("update-session-metrics")
       result[:output].should contain("--session SESSION_ID")
       result[:output].should contain("ContextStatus")
+      result[:output].split.join(" ").should contain(
+        "An update that names a cwd and no git_branch clears the branch, and one that names neither keeps it.")
     end
 
     it "shows help with -h flag" do
