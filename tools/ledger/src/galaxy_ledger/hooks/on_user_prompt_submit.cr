@@ -43,12 +43,8 @@ module GalaxyLedger
         is_task_notification =
           prompt.starts_with?("<task-notification>")
 
-        session_record = Database.get_session_by_id(
-          ledger_session_id,
-        )
-        current_sid = session_record
-          .try(&.current_session_identifier) ||
-                      @stdin_session_identifier
+        current_sid = Resolver.current_session_identifier(
+          ledger_session_id, claude_pid, @stdin_session_identifier)
         return unless current_sid
 
         # Record turn:initiated timeline event and write

@@ -635,6 +635,71 @@ describe GalaxyLedger::Hooks::Resolver do
     end
   end
 
+  # The pid test in current_session_identifier rests on this.
+  it "records a hook's pid without making it the session's current one" do
+    ledger_id = GalaxyLedger::Database.create_session("keeps-pid-#{rand(100000)}", claude_pid: 60001_i64)
+
+    GalaxyLedger::Hooks::Resolver.resolve_session(
+      claude_pid: 60002_i64,
+      stdin_session_id: nil,
+      env_session_id: GalaxyLedger::Database.session_identifiers(ledger_id).first,
+    ).should eq(ledger_id)
+
+    GalaxyLedger::Database.resolve_claude_pid(60002_i64).should eq(ledger_id)
+    GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!
+      .current_claude_pid.should eq(60001_i64)
+  end
+
+  describe ".current_session_identifier" do
+    two_ids = ->(claude_pid : Int64?) do
+      n = rand(1_000_000)
+      first, second = "first-#{n}", "second-#{n}"
+      ledger_id = GalaxyLedger::Database.create_session(first, claude_pid: claude_pid)
+      GalaxyLedger::Database.register_session_identifier(ledger_id, second)
+      {ledger_id, first, second}
+    end
+
+    answer = ->(ledger_id : Int64, claude_pid : Int64, sid : String?) do
+      GalaxyLedger::Hooks::Resolver.current_session_identifier(ledger_id, claude_pid, sid)
+    end
+
+    it "takes an id registered after the current one from the session's claude" do
+      ledger_id, _, second = two_ids.call(60001_i64)
+
+      answer.call(ledger_id, 60001_i64, second).should eq(second)
+      current_identifier_of(ledger_id).should eq(second)
+    end
+
+    it "keeps the current id for another pid, or for a session with none on record" do
+      ledger_id, first, second = two_ids.call(60001_i64)
+      answer.call(ledger_id, 60002_i64, second).should eq(first)
+      current_identifier_of(ledger_id).should eq(first)
+
+      ledger_id, first, second = two_ids.call(nil)
+      answer.call(ledger_id, 60001_i64, second).should eq(first)
+      current_identifier_of(ledger_id).should eq(first)
+    end
+
+    it "keeps the current id for one registered before it" do
+      ledger_id, first, second = two_ids.call(60001_i64)
+      GalaxyLedger::Database.update_session(ledger_id, session_identifier: second)
+
+      answer.call(ledger_id, 60001_i64, first).should eq(second)
+      current_identifier_of(ledger_id).should eq(second)
+    end
+
+    it "keeps the current id for one this session never registered" do
+      ledger_id, first, _ = two_ids.call(60001_i64)
+      other = "other-#{rand(1_000_000)}"
+      GalaxyLedger::Database.create_session(other)
+
+      [other, "unregistered", "", nil].each do |sid|
+        answer.call(ledger_id, 60001_i64, sid).should eq(first)
+      end
+      current_identifier_of(ledger_id).should eq(first)
+    end
+  end
+
   describe "ENV_SESSION_ID_KEY" do
     it "is CLAUDE_CLI_SESSION_ID" do
       GalaxyLedger::Hooks::Resolver::ENV_SESSION_ID_KEY.should eq("CLAUDE_CLI_SESSION_ID")

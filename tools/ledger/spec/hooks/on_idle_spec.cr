@@ -88,6 +88,16 @@ describe GalaxyLedger::Hooks::OnIdle do
     end
   end
 
+  it "closes a turn under the id of a clear no hook made current" do
+    lid, _, new_sid = session_behind_a_clear
+    write_aged_turn(new_sid, "stale-uuid", 5.minutes)
+
+    run_binary(["on-idle"], stdin: idle_input(new_sid))
+
+    current_identifier_of(lid).should eq(new_sid)
+    GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
+  end
+
   # A permission prompt is the agent mid-turn waiting on the user — the
   # opposite of idle. Closing a turn on one would end a live turn.
   it "leaves a turn alone for a notification that is not idle_prompt" do

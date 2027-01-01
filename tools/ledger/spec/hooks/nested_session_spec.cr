@@ -274,12 +274,13 @@ end
 # how Claude Code runs a hook too.
 #
 # The outer one waits until the block has had the chance to register it,
-# then the inner one runs the built binary's on-startup with the outer
+# then the inner one runs the built binary's hooks with the outer
 # session's id in its environment — exactly what an inherited
 # CLAUDE_CLI_SESSION_ID gives it.
-private def run_nested_startup(
+private def run_nested_hooks(
   inner_session_id : String,
   outer_session_id : String,
+  hooks : Array(String) = ["on-startup"],
   &
 )
   dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-nested-#{Random.rand(100000)}"
@@ -288,10 +289,10 @@ private def run_nested_startup(
   File.symlink("/bin/dash", claude.to_s)
   gate = dir / "go"
   input = dir / "input.json"
-  File.write(input, {"session_id" => inner_session_id}.to_json)
+  File.write(input, {"session_id" => inner_session_id, "prompt" => "a nested prompt"}.to_json)
 
-  inner = "#{Process.quote(BINARY_PATH.to_s)} on-startup " \
-          "< #{Process.quote(input.to_s)}; true"
+  inner = hooks.map { |hook| "#{Process.quote(BINARY_PATH.to_s)} #{hook} < #{Process.quote(input.to_s)}; " }
+    .join + "true"
   outer = "while [ ! -e #{Process.quote(gate.to_s)} ]; do sleep 0.05; done; " \
           "#{Process.quote(claude.to_s)} -c #{Process.quote(inner)}; true"
 
@@ -320,7 +321,7 @@ describe "the hook gate, with a real process tree" do
     outer_id = "outer-#{Random.rand(100000)}"
     inner_id = "inner-#{Random.rand(100000)}"
 
-    run_nested_startup(inner_id, outer_id) do |outer_pid|
+    run_nested_hooks(inner_id, outer_id) do |outer_pid|
       GalaxyLedger::Database.create_session(outer_id, claude_pid: outer_pid)
       flush_wal_for(outer_id)
     end
@@ -330,11 +331,27 @@ describe "the hook gate, with a real process tree" do
     outer.should_not be_nil
   end
 
+  it "leaves the outer session's id current through a nested claude's turn" do
+    outer_id = "outer-#{Random.rand(100000)}"
+    inner_id = "inner-#{Random.rand(100000)}"
+    outer = 0_i64
+
+    run_nested_hooks(inner_id, outer_id, ["on-user-prompt-submit", "on-stop"]) do |outer_pid|
+      outer = GalaxyLedger::Database.create_session(outer_id, claude_pid: outer_pid)
+      flush_wal_for(outer_id)
+    end
+
+    current_identifier_of(outer).should eq(outer_id)
+    GalaxyLedger::Database.resolve_session_identifier(inner_id).should be_nil
+    GalaxyLedger::Hooks::TurnState.exists?(inner_id).should be_false
+    GalaxyLedger::Hooks::TurnState.closed_by_stop?(inner_id).should be_false
+  end
+
   it "still records a claude whose outer claude the ledger does not track" do
     outer_id = "outer-#{Random.rand(100000)}"
     inner_id = "inner-#{Random.rand(100000)}"
 
-    run_nested_startup(inner_id, outer_id) { |_| }
+    run_nested_hooks(inner_id, outer_id) { |_| }
 
     GalaxyLedger::Database.resolve_session_identifier(inner_id)
       .should_not be_nil

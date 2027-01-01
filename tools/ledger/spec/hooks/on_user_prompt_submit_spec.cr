@@ -432,6 +432,21 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
   end
 end
 
+describe "OnUserPromptSubmit late from before a clear" do
+  it "leaves the new id current and opens no turn for the old one" do
+    lid, old_sid, new_sid = session_behind_a_clear
+    GalaxyLedger::Database.update_session(lid, session_identifier: new_sid)
+    flush_wal
+
+    run_binary(["on-user-prompt-submit"],
+      stdin: {"session_id" => old_sid, "prompt" => "sent before the clear"}.to_json)
+
+    current_identifier_of(lid).should eq(new_sid)
+    GalaxyLedger::Hooks::TurnState.exists?(old_sid).should be_false
+    GalaxyLedger::Hooks::TurnState.pending?(old_sid).should be_false
+  end
+end
+
 describe "OnUserPromptSubmit hands the prompt to the timeline" do
   it_hands_over_whole do
     sid = "prompt-whole-#{Random.rand(100000)}"

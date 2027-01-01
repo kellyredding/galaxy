@@ -297,6 +297,20 @@ def flush_wal_for(session_id : String, retries = 5)
   end
 end
 
+# A session whose claude is this process, as a hook sees it, on `old_sid`, and
+# the id a /clear gave it that no hook has made current.
+def session_behind_a_clear : {Int64, String, String}
+  n = Random.rand(1_000_000)
+  old_sid, new_sid = "before-clear-#{n}", "after-clear-#{n}"
+  ledger_id = GalaxyLedger::Database.create_session(old_sid, claude_pid: Process.pid.to_i64)
+  flush_wal
+  {ledger_id, old_sid, new_sid}
+end
+
+def current_identifier_of(ledger_session_id : Int64) : String?
+  GalaxyLedger::Database.get_session_by_id(ledger_session_id).try(&.current_session_identifier)
+end
+
 # Leave an identifier's or pid's mapping naming a session that can't be read,
 # so its lookup fails as one would on a database error.
 def unreadable_identifier(session_identifier : String)

@@ -481,6 +481,39 @@ module GalaxyLedger
       end
     end
 
+    # Makes an identifier current if `claude_pid` is the session's current one
+    # and the session registered it after its current identifier. One statement,
+    # so nothing can move the session between the test and the write.
+    def self.take_later_identifier(
+      ledger_session_id : Int64,
+      session_identifier : String,
+      claude_pid : Int64,
+    ) : Bool
+      open do |db|
+        db.exec(
+          <<-SQL,
+            UPDATE ledger_sessions SET
+              updated_at = datetime('now'),
+              current_session_identifier = ?
+            WHERE id = ? AND current_claude_pid = ? AND (
+              SELECT id FROM ledger_session_identifiers
+              WHERE ledger_session_id = ledger_sessions.id AND session_identifier = ?
+            ) > (
+              SELECT id FROM ledger_session_identifiers
+              WHERE ledger_session_id = ledger_sessions.id
+                AND session_identifier = ledger_sessions.current_session_identifier
+            )
+          SQL
+          session_identifier,
+          ledger_session_id,
+          claude_pid,
+          session_identifier,
+        ).rows_affected > 0
+      end
+    rescue
+      false
+    end
+
     # Convenience: resolve an existing session by identifier, or create a new one.
     # Used by CLI commands (like `add`) that need a session to exist.
     def self.ensure_session(

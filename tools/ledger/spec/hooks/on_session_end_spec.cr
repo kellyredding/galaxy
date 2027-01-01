@@ -119,6 +119,40 @@ describe "OnSessionEnd session resolution" do
   end
 end
 
+describe "OnSessionEnd after a SessionStart hook that never finished" do
+  it "records the exit of a conversation no hook made current" do
+    lid, _, new_sid = session_behind_a_clear
+    GalaxyLedger::Hooks::TurnState.write(new_sid, "u", "left open")
+
+    with_recorded_timeline do |log|
+      run_binary(["on-session-end"],
+        stdin: {"session_id" => new_sid, "reason" => "prompt_input_exit"}.to_json)
+
+      current_identifier_of(lid).should eq(new_sid)
+      GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
+
+      # Recorded with no input, so there is no detail for wait_for_record.
+      deadline = Time.monotonic + 1.minute
+      until File.read(log).lines.any? { |line| record_of?(line, "session:ended", "--ledger-session-id #{lid} ") }
+        raise "no session:ended record came" if Time.monotonic > deadline
+        sleep 20.milliseconds
+      end
+    end
+  end
+
+  it "leaves the session alone for a late exit from before the clear" do
+    lid, old_sid, new_sid = session_behind_a_clear
+    GalaxyLedger::Database.update_session(lid, session_identifier: new_sid)
+    GalaxyLedger::Hooks::TurnState.write(old_sid, "u", "before the clear")
+    flush_wal
+
+    run_binary(["on-session-end"], stdin: {"session_id" => old_sid}.to_json)
+
+    current_identifier_of(lid).should eq(new_sid)
+    GalaxyLedger::Hooks::TurnState.exists?(old_sid).should be_true
+  end
+end
+
 describe "OnSessionEnd context reset guard" do
   it "skips when reason is clear" do
     test_session_id = "end-clear-#{Random.rand(10000)}"

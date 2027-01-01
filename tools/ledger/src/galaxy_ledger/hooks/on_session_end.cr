@@ -49,8 +49,7 @@ module GalaxyLedger
         # A session that has moved to a newer id, as a forked one does, has
         # left this process behind; its exit is not the session's.
         if sid = @stdin_session_identifier
-          current = Database.get_session_by_id(ledger_session_id)
-            .try(&.current_session_identifier)
+          current = Resolver.current_session_identifier(ledger_session_id, claude_pid, sid)
           return if current && !sid.empty? && current != sid
         end
 

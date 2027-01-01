@@ -105,6 +105,22 @@ module GalaxyLedger
         ledger_session_id
       end
 
+      # The id a turn hook is judged against: the session's current one, or the
+      # hook's own where its claude moved on and no SessionStart hook recorded
+      # it. Only a later id is taken, so a late hook can't turn the session back.
+      def self.current_session_identifier(
+        ledger_session_id : Int64,
+        claude_pid : Int64,
+        stdin_session_id : String?,
+      ) : String?
+        current = Database.get_session_by_id(ledger_session_id)
+          .try(&.current_session_identifier)
+        return stdin_session_id unless current
+        return current if stdin_session_id.nil? || stdin_session_id == current
+        taken = Database.take_later_identifier(ledger_session_id, stdin_session_id, claude_pid)
+        taken ? stdin_session_id : current
+      end
+
       # Whether OnStartup filed this session apart from the one the env var
       # names, or nil when its note can't be read. A stale PID's session
       # carries no such note, so it never wins.

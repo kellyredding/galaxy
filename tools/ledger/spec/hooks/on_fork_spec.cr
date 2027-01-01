@@ -64,6 +64,26 @@ describe "OnFork GALAXY_SKIP_HOOKS" do
   end
 end
 
+describe "OnFork's worker left unadopted" do
+  it "can't take over the parent's id when its turn ends" do
+    launch_id, parent_sid, fork_sid = ids
+    ledger_id = session_before_fork(launch_id, parent_sid)
+    # The parent's pid, which no macOS process can have: the worker's is another.
+    GalaxyLedger::Database.update_session(ledger_id, claude_pid: 999_999_i64)
+    env = {"CLAUDE_CLI_SESSION_ID" => launch_id}
+
+    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: false) do |path|
+      run_on_fork(fork_sid, path, env)
+    end
+    run_binary(["on-stop"],
+      stdin: {"session_id" => fork_sid, "last_assistant_message" => "Done."}.to_json, extra_env: env)
+
+    GalaxyLedger::Database.resolve_session_identifier(fork_sid).should eq(ledger_id)
+    current_identifier_of(ledger_id).should eq(parent_sid)
+    GalaxyLedger::Hooks::TurnState.closed_by_stop?(fork_sid).should be_false
+  end
+end
+
 describe "OnFork adopting a fork that replaced its parent" do
   it "makes the fork the session's current id" do
     launch_id, parent_sid, fork_sid = ids

@@ -58,8 +58,8 @@ module GalaxyLedger
         end
 
         # Get current session_identifier for subprocess --session flags
-        session_record = Database.get_session_by_id(ledger_session_id)
-        current_sid = session_record.try(&.current_session_identifier) || @stdin_session_identifier
+        current_sid = Resolver.current_session_identifier(
+          ledger_session_id, claude_pid, @stdin_session_identifier)
         return unless current_sid
 
         # Record turn event: turn:completed (state file exists)

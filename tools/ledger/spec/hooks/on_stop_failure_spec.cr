@@ -255,6 +255,21 @@ describe "OnStopFailure turn state consumption" do
   end
 end
 
+describe "OnStopFailure after a SessionStart hook that never finished" do
+  it "fails the turn under the new id" do
+    lid, _, new_sid = session_behind_a_clear
+    GalaxyLedger::Hooks::TurnState.write(new_sid, "u", "failing")
+
+    with_recorded_timeline do |log|
+      run_binary(["on-stop-failure"], stdin: {"session_id" => new_sid}.to_json)
+
+      current_identifier_of(lid).should eq(new_sid)
+      GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
+      wait_for_record(log, "turn:failed", "--ledger-session-id #{lid} ")
+    end
+  end
+end
+
 describe "OnStopFailure hands the failed turn to the timeline" do
   it_hands_over_whole do
     sid = "stop-failure-whole-#{Random.rand(100000)}"

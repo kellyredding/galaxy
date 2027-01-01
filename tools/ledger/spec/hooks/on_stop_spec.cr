@@ -1258,6 +1258,104 @@ describe "OnStop usage reading" do
   end
 end
 
+describe "OnStop after a SessionStart hook that never finished" do
+  it "records the next prompt and its end under the new id" do
+    lid, old_sid, new_sid = session_behind_a_clear
+    env = {"CLAUDE_CLI_SESSION_ID" => old_sid}
+
+    with_recorded_timeline do |log|
+      run_binary(["on-user-prompt-submit"],
+        stdin: {"session_id" => new_sid, "prompt" => "after the clear"}.to_json, extra_env: env)
+      current_identifier_of(lid).should eq(new_sid)
+      GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_true
+
+      run_binary(["on-stop"],
+        stdin: {"session_id" => new_sid, "last_assistant_message" => "Done."}.to_json, extra_env: env)
+      GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
+
+      on_session = "--ledger-session-id #{lid} "
+      wait_for_record(log, "turn:initiated", on_session)["user_message"].should eq("after the clear")
+      wait_for_record(log, "turn:completed", on_session)["user_message"].should eq("after the clear")
+    end
+  end
+
+  it "ends the turn on-message-display opened when no prompt hook ran" do
+    lid, old_sid, new_sid = session_behind_a_clear
+    env = {"CLAUDE_CLI_SESSION_ID" => old_sid}
+
+    with_recorded_timeline do |log|
+      run_binary(["on-message-display"], stdin: {"session_id" => new_sid}.to_json, extra_env: env)
+      GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_true
+      current_identifier_of(lid).should eq(old_sid)
+
+      run_binary(["on-stop"],
+        stdin: {"session_id" => new_sid, "last_assistant_message" => "Done."}.to_json, extra_env: env)
+      current_identifier_of(lid).should eq(new_sid)
+      GalaxyLedger::Hooks::TurnState.exists?(new_sid).should be_false
+
+      on_session = "--ledger-session-id #{lid} "
+      wait_for_record(log, "turn:initiated", on_session)
+      wait_for_record(log, "turn:completed", on_session)
+    end
+  end
+
+  it "leaves the new id current for a late stop from before the clear" do
+    lid, old_sid, new_sid = session_behind_a_clear
+    GalaxyLedger::Database.update_session(lid, session_identifier: new_sid)
+    GalaxyLedger::Hooks::TurnState.write(old_sid, "u", "before the clear")
+    flush_wal
+
+    run_binary(["on-stop"], stdin: {"session_id" => old_sid, "last_assistant_message" => "Late."}.to_json)
+
+    current_identifier_of(lid).should eq(new_sid)
+    GalaxyLedger::Hooks::TurnState.exists?(old_sid).should be_true
+    GalaxyLedger::Hooks::TurnState.closed_by_stop?(old_sid).should be_false
+  end
+
+  it "keeps out a claude -p one-shot, which has a pid of its own" do
+    n = Random.rand(1_000_000)
+    sid, one_shot = "one-shot-owner-#{n}", "one-shot-#{n}"
+    # No macOS pid goes this high, so the hook's parent is some other process.
+    lid = GalaxyLedger::Database.create_session(sid, claude_pid: 999_999_i64)
+    flush_wal
+    env = {"CLAUDE_CLI_SESSION_ID" => sid}
+
+    run_binary(["on-user-prompt-submit"],
+      stdin: {"session_id" => one_shot, "prompt" => "a one-shot's prompt"}.to_json, extra_env: env)
+    run_binary(["on-stop"],
+      stdin: {"session_id" => one_shot, "last_assistant_message" => "Done."}.to_json, extra_env: env)
+
+    GalaxyLedger::Database.resolve_session_identifier(one_shot).should eq(lid)
+    current_identifier_of(lid).should eq(sid)
+    GalaxyLedger::Hooks::TurnState.exists?(one_shot).should be_false
+    GalaxyLedger::Hooks::TurnState.closed_by_stop?(one_shot).should be_false
+  end
+
+  it "keeps a session filed apart off the one its env var names" do
+    n = Random.rand(1_000_000)
+    outer_sid, inner_sid, inner_new = "outer-#{n}", "apart-#{n}", "apart-cleared-#{n}"
+    outer = GalaxyLedger::Database.create_session(outer_sid, claude_pid: 999_999_i64)
+    inner = GalaxyLedger::Database.create_session(inner_sid,
+      claude_pid: Process.pid.to_i64, context: {"inherited_session_id" => outer_sid}.to_json)
+    flush_wal
+    env = {"CLAUDE_CLI_SESSION_ID" => outer_sid}
+
+    with_recorded_timeline do |log|
+      run_binary(["on-user-prompt-submit"],
+        stdin: {"session_id" => inner_new, "prompt" => "the nested prompt"}.to_json, extra_env: env)
+      run_binary(["on-stop"],
+        stdin: {"session_id" => inner_new, "last_assistant_message" => "Done."}.to_json, extra_env: env)
+
+      current_identifier_of(inner).should eq(inner_new)
+      wait_for_record(log, "turn:initiated", "--ledger-session-id #{inner} ")
+      wait_for_record(log, "turn:completed", "--ledger-session-id #{inner} ")
+      File.read(log).should_not contain("--ledger-session-id #{outer} ")
+    end
+
+    current_identifier_of(outer).should eq(outer_sid)
+  end
+end
+
 describe "OnStop CLI help" do
   it "shows help with -h flag" do
     result = run_here(["on-stop", "-h"])
