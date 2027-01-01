@@ -867,22 +867,60 @@ check("search: “find in files” reaches Search in Files") {
 // set to something other than its default. The decoder answers a missing or
 // renamed key with the default rather than an error, so the values are what
 // say a key was read.
+let settingsFile = """
+{"sidebarPosition":"right","sidebarWidth":300,"isSidebarVisible":false,"themePreference":"dark",\
+"bellSound":"Glass","bellVisualFlash":true,"permissionRequestSound":"Ping","showUnreadIndicator":false,\
+"showDockBadge":true,"terminalFontFamily":"Menlo","chromeFontSize":14,"defaultTerminalFontSize":15,\
+"terminalColorThemeName":"night","terminalScrollbackLines":20000,"fileSearchContextLines":4,\
+"terminalEngine":"swiftTerm","shellDefaultHeightRatio":0.4,"terminalCursorStyle":"verticalBar",\
+"terminalCursorBlink":true,"blockRewind":true,"shellBellAudible":true,"shellBellSound":"Tink",\
+"shellBellVisualFlash":false,"gitStatusStyle":"arrows","scrollToEnterScrollback":true,\
+"autoClearEnabled":false,"autoClearThreshold":80,"notifySessionIdle":true,"notifySessionIdleMinBusy":5,\
+"notifySessionIdleMinIdle":7,"notifySessionIdleSound":"Pop","notifySessionExitedUnexpectedly":true,\
+"notifyHighContext":true,"notifyHighContextThreshold":75,"notifyAutoClearOccurred":true,\
+"notifyTerminalBell":true,"notifyPermissionRequest":true,"restoreColNameWidth":260,\
+"restoreColPersonaWidth":110,"restoreColDirectoryWidth":120,"restoreColClosedWidth":130,\
+"newSessionDefaultDir":"~/work","newSessionLastPersona":"lead"}
+"""
+
+func decodedSettings(_ data: Data) throws -> AppSettings {
+    try JSONDecoder().decode(AppSettings.self, from: data)
+}
+
+func jsonData(_ object: [String: Any]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: object)
+}
+
+func jsonObject(_ data: Data) throws -> [String: Any] {
+    try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+}
+
+func encodedObject(_ settings: AppSettings) throws -> [String: Any] {
+    try jsonObject(JSONEncoder().encode(settings))
+}
+
+/// What the file holds after `settings` are saved over `file`.
+func saved(
+    _ settings: AppSettings, over file: [String: Any]
+) throws -> [String: Any] {
+    try jsonObject(settings.fileData(over: jsonData(file)))
+}
+
+func sameJSON(_ a: Any?, _ b: Any?) -> Bool {
+    a as? NSObject == b as? NSObject
+}
+
+/// The fixture with `textEntry` set too, so that every setting that can differ
+/// from its default does.
+func changedSettings() throws -> AppSettings {
+    var settings = try decodedSettings(Data(settingsFile.utf8))
+    settings.textEntry = TextEntryBindings(
+        submit: [Keystroke(keyCode: Keystroke.Key.ret, modifiers: .command)],
+        newline: [Keystroke(keyCode: Keystroke.Key.ret)])
+    return settings
+}
+
 check("the settings file's current shape decodes to what it holds") {
-    let file = """
-    {"sidebarPosition":"right","sidebarWidth":300,"isSidebarVisible":false,"themePreference":"dark",\
-    "bellSound":"Glass","bellVisualFlash":true,"permissionRequestSound":"Ping","showUnreadIndicator":false,\
-    "showDockBadge":true,"terminalFontFamily":"Menlo","chromeFontSize":14,"defaultTerminalFontSize":15,\
-    "terminalColorThemeName":"night","terminalScrollbackLines":20000,"fileSearchContextLines":4,\
-    "terminalEngine":"swiftTerm","shellDefaultHeightRatio":0.4,"terminalCursorStyle":"verticalBar",\
-    "terminalCursorBlink":true,"blockRewind":true,"shellBellAudible":true,"shellBellSound":"Tink",\
-    "shellBellVisualFlash":false,"gitStatusStyle":"arrows","scrollToEnterScrollback":true,\
-    "autoClearEnabled":false,"autoClearThreshold":80,"notifySessionIdle":true,"notifySessionIdleMinBusy":5,\
-    "notifySessionIdleMinIdle":7,"notifySessionIdleSound":"Pop","notifySessionExitedUnexpectedly":true,\
-    "notifyHighContext":true,"notifyHighContextThreshold":75,"notifyAutoClearOccurred":true,\
-    "notifyTerminalBell":true,"notifyPermissionRequest":true,"restoreColNameWidth":260,\
-    "restoreColPersonaWidth":110,"restoreColDirectoryWidth":120,"restoreColClosedWidth":130,\
-    "newSessionDefaultDir":"~/work","newSessionLastPersona":"lead"}
-    """
     var expected = AppSettings()
     expected.sidebarPosition = .right
     expected.sidebarWidth = 300
@@ -926,7 +964,147 @@ check("the settings file's current shape decodes to what it holds") {
     expected.restoreColClosedWidth = 130
     expected.newSessionDefaultDir = "~/work"
     expected.newSessionLastPersona = "lead"
-    return try JSONDecoder().decode(AppSettings.self, from: Data(file.utf8)) == expected
+    return try decodedSettings(Data(settingsFile.utf8)) == expected
+}
+
+check("settings file: an empty object decodes to the defaults") {
+    try decodedSettings(Data("{}".utf8)) == AppSettings()
+}
+
+check("settings file: context lines are clamped, empty keystroke lists filled") {
+    let high = try decodedSettings(Data("""
+    {"fileSearchContextLines":99,"textEntry":{"submit":[],"newline":[]}}
+    """.utf8))
+    let low = try decodedSettings(Data(#"{"fileSearchContextLines":-5}"#.utf8))
+    return high.fileSearchContextLines == 10 && low.fileSearchContextLines == 0
+        && high.textEntry == .default
+}
+
+check("settings file: a save keeps the settings it doesn't know") {
+    let unknown: [String: Any] = [
+        "laterFlag": true, "laterCount": 7, "laterName": "Chime",
+        "laterList": [1, 2], "laterGroup": ["on": false], "laterNull": NSNull(),
+    ]
+    var file = try encodedObject(changedSettings())
+        .merging(unknown) { $1 }
+    var textEntry = file["textEntry"] as? [String: Any] ?? [:]
+    textEntry["later"] = 1
+    file["textEntry"] = textEntry
+
+    var settings = try decodedSettings(jsonData(file))
+    let untouched = try saved(settings, over: file)
+    settings.bellVisualFlash.toggle()
+    let changed = try saved(settings, over: untouched)
+
+    return unknown.keys.allSatisfy {
+        sameJSON(untouched[$0], file[$0]) && sameJSON(changed[$0], file[$0])
+    }
+        && sameJSON(changed["textEntry"], file["textEntry"])
+        && sameJSON(changed["bellVisualFlash"], settings.bellVisualFlash)
+}
+
+check("settings file: a value it can't read costs that setting alone") {
+    let full = try changedSettings()
+    let file = try encodedObject(full)
+    let fields = Mirror(reflecting: full).children
+    // An optional left nil isn't encoded, and would go untried.
+    let untried = Set(fields.compactMap(\.label)).subtracting(file.keys)
+    guard untried.isEmpty else {
+        print("      not in the fixture: \(untried.sorted())")
+        return false
+    }
+
+    var broken: [String] = []
+    for case let (key?, value) in fields {
+        var without = file
+        without[key] = nil
+        let expected = try decodedSettings(jsonData(without))
+
+        var samples: [Any] = [NSNull(), ["no such case"], ["no": "such case"]]
+        if !(value is String) { samples.append("no such case") }
+        if !(value is any Numeric) { samples.append(12.5) }
+        if !(value is Bool) { samples.append(true) }
+
+        let holds = samples.allSatisfy { sample in
+            var bad = file
+            bad[key] = sample
+            return (try? decodedSettings(jsonData(bad))) == expected
+        }
+        if !holds { broken.append(key) }
+    }
+    if !broken.isEmpty {
+        print("      not read alone: \(broken.joined(separator: ", "))")
+    }
+    return broken.isEmpty
+}
+
+check("settings file: a value it can't read stays until that setting changes") {
+    let full = try changedSettings()
+    let chosen = try encodedObject(full)
+    let defaults = try encodedObject(AppSettings())
+
+    var broken: [String] = []
+    for case let (key?, value) in Mirror(reflecting: full).children {
+        // A number for free text; otherwise a string, unknown to an enum.
+        let unreadable: Any = value is String ? 12.5 : "no such case"
+        var file = chosen
+        file[key] = unreadable
+        guard let loaded = try? decodedSettings(jsonData(file)) else {
+            broken.append(key)
+            continue
+        }
+        let kept = try saved(loaded, over: file)
+        var holds = sameJSON(kept[key], unreadable)
+        // `terminalEngine` has one case, so nothing can change it.
+        if key != "terminalEngine" {
+            let changed = try saved(full, over: kept)
+            let reset = try saved(loaded, over: changed)
+            holds = holds && sameJSON(changed[key], chosen[key])
+                && sameJSON(reset[key], defaults[key])
+        }
+        if !holds { broken.append(key) }
+    }
+    if !broken.isEmpty {
+        print("      not kept: \(broken.joined(separator: ", "))")
+    }
+    return broken.isEmpty
+}
+
+check("settings file: a missing setting is written, a cleared persona removed") {
+    var settings = AppSettings()
+    let filled = try saved(settings, over: [:])
+    let defaults = try encodedObject(settings)
+    settings.newSessionLastPersona = "lead"
+    let named = try saved(settings, over: filled)
+    settings.newSessionLastPersona = nil
+    let cleared = try saved(settings, over: named)
+
+    return sameJSON(filled, defaults)
+        && sameJSON(named["newSessionLastPersona"], "lead")
+        && cleared["newSessionLastPersona"] == nil
+}
+
+check("settings file: a file of known values saves as it always has") {
+    var settings = try changedSettings()
+    let file = try encodedObject(settings)
+    let untouched = try saved(settings, over: file)
+    settings.sidebarWidth = 320
+    settings.newSessionLastPersona = nil
+    let changed = try saved(settings, over: file)
+
+    return try sameJSON(untouched, file)
+        && sameJSON(changed, encodedObject(settings))
+}
+
+check("settings file: over no JSON object, a save writes the settings alone") {
+    let settings = try changedSettings()
+    let plain = try encodedObject(settings)
+    let files: [Data?] = [
+        nil, Data(), Data("not json".utf8), Data("[1]".utf8), Data("7".utf8),
+    ]
+    return try files.allSatisfy {
+        try sameJSON(jsonObject(settings.fileData(over: $0)), plain)
+    }
 }
 
 print(failures == 0

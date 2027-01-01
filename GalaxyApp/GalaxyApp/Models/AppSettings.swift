@@ -278,28 +278,24 @@ struct AppSettings: Codable, Equatable {
 
     static let `default` = AppSettings()
 
-    // Custom decoder to handle missing keys gracefully when adding new settings
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sidebarPosition = container.lenient(.sidebarPosition, default: .left)
-        sidebarWidth = try container.decodeIfPresent(CGFloat.self, forKey: .sidebarWidth) ?? 220.0
-        isSidebarVisible = try container.decodeIfPresent(Bool.self, forKey: .isSidebarVisible) ?? true
+        sidebarWidth = container.lenient(.sidebarWidth, default: 220.0)
+        isSidebarVisible = container.lenient(.isSidebarVisible, default: true)
         themePreference = container.lenient(.themePreference, default: .system)
-        bellSound = try container.decodeIfPresent(
-            SoundPreference.self, forKey: .bellSound
-        ) ?? bellSound
-        bellVisualFlash = try container.decodeIfPresent(
-            Bool.self, forKey: .bellVisualFlash
-        ) ?? bellVisualFlash
+        bellSound = container.lenient(.bellSound, default: bellSound)
+        bellVisualFlash = container.lenient(
+            .bellVisualFlash, default: bellVisualFlash)
         permissionRequestSound = container.lenient(
             .permissionRequestSound, default: SoundPreference.none)
-        showUnreadIndicator = try container.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator) ?? true
-        showDockBadge = try container.decodeIfPresent(Bool.self, forKey: .showDockBadge) ?? false
-        terminalFontFamily = try container.decodeIfPresent(String.self, forKey: .terminalFontFamily) ?? "SF Mono"
-        chromeFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .chromeFontSize) ?? 13.0
-        defaultTerminalFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .defaultTerminalFontSize) ?? 13.0
-        terminalColorThemeName = try container.decodeIfPresent(String.self, forKey: .terminalColorThemeName) ?? "galaxy-default"
-        terminalScrollbackLines = try container.decodeIfPresent(Int.self, forKey: .terminalScrollbackLines) ?? 10_000
+        showUnreadIndicator = container.lenient(.showUnreadIndicator, default: true)
+        showDockBadge = container.lenient(.showDockBadge, default: false)
+        terminalFontFamily = container.lenient(.terminalFontFamily, default: "SF Mono")
+        chromeFontSize = container.lenient(.chromeFontSize, default: 13.0)
+        defaultTerminalFontSize = container.lenient(.defaultTerminalFontSize, default: 13.0)
+        terminalColorThemeName = container.lenient(.terminalColorThemeName, default: "galaxy-default")
+        terminalScrollbackLines = container.lenient(.terminalScrollbackLines, default: 10_000)
         // Clamped on the way in: the file is hand-editable and shared with
         // another app, and a negative or absurd value would reach a renderer
         // that would honour it.
@@ -307,95 +303,89 @@ struct AppSettings: Codable, Equatable {
             FileSearchQuery.contextLinesRange.upperBound,
             max(
                 FileSearchQuery.contextLinesRange.lowerBound,
-                try container.decodeIfPresent(
-                    Int.self, forKey: .fileSearchContextLines
-                ) ?? 2
+                container.lenient(.fileSearchContextLines, default: 2)
             )
         )
         terminalEngine = container.lenient(.terminalEngine, default: .swiftTerm)
         gitStatusStyle = container.lenient(.gitStatusStyle, default: .symbolic)
-        autoClearEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoClearEnabled) ?? true
-        autoClearThreshold = try container.decodeIfPresent(Int.self, forKey: .autoClearThreshold) ?? 97
-        scrollToEnterScrollback = try container.decodeIfPresent(
-            Bool.self, forKey: .scrollToEnterScrollback) ?? false
-        notifySessionIdle = try container.decodeIfPresent(
-            Bool.self, forKey: .notifySessionIdle) ?? false
-        notifySessionIdleMinBusy = try container.decodeIfPresent(
-            Int.self, forKey: .notifySessionIdleMinBusy) ?? 1
-        notifySessionIdleMinIdle = try container.decodeIfPresent(
-            Int.self, forKey: .notifySessionIdleMinIdle) ?? 3
-        notifySessionIdleSound = try container.decodeIfPresent(
-            SoundPreference.self,
-            forKey: .notifySessionIdleSound
-        ) ?? .none
-        notifySessionExitedUnexpectedly = try container.decodeIfPresent(
-            Bool.self, forKey: .notifySessionExitedUnexpectedly) ?? false
-        notifyHighContext = try container.decodeIfPresent(
-            Bool.self, forKey: .notifyHighContext) ?? false
-        notifyHighContextThreshold = try container.decodeIfPresent(
-            Int.self, forKey: .notifyHighContextThreshold) ?? 90
-        notifyAutoClearOccurred = try container.decodeIfPresent(
-            Bool.self, forKey: .notifyAutoClearOccurred) ?? false
-        notifyTerminalBell = try container.decodeIfPresent(
-            Bool.self, forKey: .notifyTerminalBell) ?? false
-        notifyPermissionRequest = try container.decodeIfPresent(
-            Bool.self, forKey: .notifyPermissionRequest
-        ) ?? false
-        restoreColNameWidth = try container.decodeIfPresent(
-            CGFloat.self, forKey: .restoreColNameWidth) ?? 250
-        restoreColPersonaWidth = try container.decodeIfPresent(
-            CGFloat.self, forKey: .restoreColPersonaWidth) ?? 100
-        restoreColDirectoryWidth = try container.decodeIfPresent(
-            CGFloat.self, forKey: .restoreColDirectoryWidth) ?? 100
-        restoreColClosedWidth = try container.decodeIfPresent(
-            CGFloat.self, forKey: .restoreColClosedWidth) ?? 110
-        newSessionDefaultDir = try container.decodeIfPresent(String.self, forKey: .newSessionDefaultDir) ?? "~/"
-        newSessionLastPersona = try container.decodeIfPresent(String.self, forKey: .newSessionLastPersona)
-        shellDefaultHeightRatio = try container.decodeIfPresent(
-            Double.self, forKey: .shellDefaultHeightRatio
-        ) ?? 0.5
-        terminalCursorStyle = try container.decodeIfPresent(
-            ShellCursorStyle.self, forKey: .terminalCursorStyle
-        ) ?? .block
-        terminalCursorBlink = try container.decodeIfPresent(
-            Bool.self, forKey: .terminalCursorBlink
-        ) ?? false
+        autoClearEnabled = container.lenient(.autoClearEnabled, default: true)
+        autoClearThreshold = container.lenient(.autoClearThreshold, default: 97)
+        scrollToEnterScrollback = container.lenient(
+            .scrollToEnterScrollback, default: false)
+        notifySessionIdle = container.lenient(.notifySessionIdle, default: false)
+        notifySessionIdleMinBusy = container.lenient(
+            .notifySessionIdleMinBusy, default: 1)
+        notifySessionIdleMinIdle = container.lenient(
+            .notifySessionIdleMinIdle, default: 3)
+        notifySessionIdleSound = container.lenient(
+            .notifySessionIdleSound, default: SoundPreference.none)
+        notifySessionExitedUnexpectedly = container.lenient(
+            .notifySessionExitedUnexpectedly, default: false)
+        notifyHighContext = container.lenient(.notifyHighContext, default: false)
+        notifyHighContextThreshold = container.lenient(
+            .notifyHighContextThreshold, default: 90)
+        notifyAutoClearOccurred = container.lenient(
+            .notifyAutoClearOccurred, default: false)
+        notifyTerminalBell = container.lenient(.notifyTerminalBell, default: false)
+        notifyPermissionRequest = container.lenient(
+            .notifyPermissionRequest, default: false)
+        restoreColNameWidth = container.lenient(.restoreColNameWidth, default: 250)
+        restoreColPersonaWidth = container.lenient(
+            .restoreColPersonaWidth, default: 100)
+        restoreColDirectoryWidth = container.lenient(
+            .restoreColDirectoryWidth, default: 100)
+        restoreColClosedWidth = container.lenient(
+            .restoreColClosedWidth, default: 110)
+        newSessionDefaultDir = container.lenient(.newSessionDefaultDir, default: "~/")
+        newSessionLastPersona = container.lenient(
+            .newSessionLastPersona, default: nil)
+        shellDefaultHeightRatio = container.lenient(
+            .shellDefaultHeightRatio, default: 0.5)
+        terminalCursorStyle = container.lenient(
+            .terminalCursorStyle, default: .block)
+        terminalCursorBlink = container.lenient(
+            .terminalCursorBlink, default: false)
         blockRewind = container.lenient(.blockRewind, default: false)
-        textEntry = (try container.decodeIfPresent(
-            TextEntryBindings.self, forKey: .textEntry
-        ) ?? .default).coercingEmptyLists()
-        shellBellAudible = try container.decodeIfPresent(
-            Bool.self, forKey: .shellBellAudible
-        ) ?? false
-        shellBellSound = try container.decodeIfPresent(
-            SoundPreference.self, forKey: .shellBellSound
-        ) ?? .system
-        shellBellVisualFlash = try container.decodeIfPresent(
-            Bool.self, forKey: .shellBellVisualFlash
-        ) ?? true
+        textEntry = container.lenient(
+            .textEntry, default: TextEntryBindings.default
+        ).coercingEmptyLists()
+        shellBellAudible = container.lenient(.shellBellAudible, default: false)
+        shellBellSound = container.lenient(.shellBellSound, default: .system)
+        shellBellVisualFlash = container.lenient(
+            .shellBellVisualFlash, default: true)
     }
 
     init() {
         // Use defaults
     }
+
+    /// What a save writes over `existing`: its unknown keys stay, and so does
+    /// any value this build can't read, until that setting changes.
+    func fileData(over existing: Data?) throws -> Data {
+        let encoder = JSONEncoder()
+        func object(_ data: Data) throws -> [String: Any]? {
+            try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        let plain = try encoder.encode(self)
+        guard let existing,
+              var file = try? object(existing),
+              let held = try? JSONDecoder().decode(
+                  AppSettings.self, from: existing),
+              let old = try object(encoder.encode(held)),
+              let new = try object(plain)
+        else { return plain }
+
+        for key in Set(old.keys).union(new.keys)
+        where file[key] == nil || new[key] as? NSObject != old[key] as? NSObject {
+            file[key] = new[key]
+        }
+        return try JSONSerialization.data(withJSONObject: file)
+    }
 }
 
 private extension KeyedDecodingContainer {
-    /// Decode a value that may not survive a round trip between builds,
-    /// falling back to `fallback` rather than failing the whole document.
-    ///
-    /// Written for enums, which are where this actually bites.
-    /// `decodeIfPresent` answers nil only for an *absent* key — a key present
-    /// with an unrecognised value throws. Every field in `AppSettings`'s
-    /// initializer sits under one do/catch that answers nil for the entire
-    /// settings file, so a single stale enum value silently reverts every
-    /// setting the user has: their sidebar, their theme, their fonts, all of
-    /// it, with nothing but a log line to say why.
-    ///
-    /// Reachable three ways, none exotic: running an older build after a newer
-    /// one wrote a case it does not know, hand-editing the file, or a case
-    /// being removed in a later version. The cost of tolerating it is losing
-    /// one field instead of all of them.
+    /// `decodeIfPresent` throws on a value it can't read, such as a newer
+    /// build's enum case, and one throw would fail the whole settings file.
     func lenient<T: Decodable>(_ key: Key, default fallback: T) -> T {
         ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
     }

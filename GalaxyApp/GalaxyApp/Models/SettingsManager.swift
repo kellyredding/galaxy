@@ -155,8 +155,6 @@ class SettingsManager: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
 
-            // Merge approach: read existing as dictionary, merge with defaults, then decode
-            // This ensures existing settings are never lost when adding new fields
             guard var existingDict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 GalaxyLog.settings("Settings file is not a valid JSON object")
                 return nil
@@ -252,7 +250,8 @@ class SettingsManager: ObservableObject {
         settingsToSave.isSidebarVisible =
             SidebarPreferences.shared.preferredVisible
         do {
-            let data = try JSONEncoder().encode(settingsToSave)
+            let data = try settingsToSave.fileData(
+                over: try? Data(contentsOf: settingsURL))
             try data.write(to: settingsURL, options: .atomic)
             GalaxyLog.settings("Settings saved")
         } catch {
