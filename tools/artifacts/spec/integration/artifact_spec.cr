@@ -1,5 +1,33 @@
 require "../spec_helper"
 
+# A galaxy-ledger that knows no identifiers for any session.
+private def ledger_stand_in : String
+  stand_in("ledger-no-identifiers", "#!/bin/dash\necho '{\"session_identifiers\":[]}'\n")
+end
+
+# The one row a session holds, every column, with what differs from one save to
+# the next taken out.
+private def saved_columns(ledger_session_id : Int64) : Hash(String, String)
+  rows = [] of Hash(String, String)
+  GalaxyArtifacts::Database.open do |db|
+    db.query("SELECT * FROM artifacts WHERE ledger_session_id = ?", ledger_session_id) do |rs|
+      rs.each do
+        row = {} of String => String
+        rs.column_names.each { |name| row[name] = rs.read.inspect }
+        rows << row
+      end
+    end
+  end
+  rows.size.should eq(1)
+
+  columns = rows.first.reject("id", "ledger_session_id")
+  ["created_at", "updated_at"].each do |name|
+    columns[name] = columns[name].sub(/\A"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"\z/, "a time")
+  end
+  columns["stored_path"] = columns["stored_path"].sub("/artifacts/#{ledger_session_id}/", "/artifacts/N/")
+  columns
+end
+
 describe "CLI artifact commands", tags: "integration" do
   describe "save" do
     it "saves an artifact from a file" do
@@ -34,16 +62,28 @@ describe "CLI artifact commands", tags: "integration" do
       result[:output].should contain("quarterly report")
     end
 
-    it "errors when neither source-path nor filename is given" do
-      # Without --source-path, save falls through to stdin mode
-      # which requires --filename for the artifact to dispatch
-      # to the right Galaxy.app reader.
-      result = run_binary(["save", "--ledger-session-id", "1"])
+    # Other examples set their artifacts up with `seed_artifact`.
+    it "leaves the row and stored file seed_artifact does" do
+      [
+        {name: "seed-parity.csv", content: "name,value\nfoo,42", type: "csv", mime: "text/csv"},
+        {name: "seed-parity.gdiff", content: %({"version":1,"files":[]}), type: nil, mime: nil},
+      ].each do |kind|
+        GalaxyArtifacts::Database.open(&.exec("DELETE FROM artifacts"))
+        source = create_test_file(kind[:name], kind[:content])
+        args = ["save", "--ledger-session-id", "1", "--source-path", source, "--title", "Parity"]
+        if (type = kind[:type]) && (mime = kind[:mime])
+          args.concat(["--artifact-type", type, "--mime-type", mime])
+        end
 
-      result[:status].should_not eq(0)
-      result[:error].should contain(
-        "--filename is required when --source-path is not provided",
-      )
+        run_binary(args)[:status].should eq(0)
+        seed_artifact(source, "Parity", kind[:type], kind[:mime], ledger_session_id: 2_i64).should eq(1)
+
+        saved_columns(2_i64).should eq(saved_columns(1_i64))
+        [1_i64, 2_i64].each do |lsid|
+          stored = GalaxyArtifacts::Database.get_artifact_by_number(lsid, 1).not_nil!.stored_path
+          File.read(stored).should eq(kind[:content])
+        end
+      end
     end
 
     it "errors when file does not exist" do
@@ -69,11 +109,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "reports 'updated' on enrichment (same file, same content)" do
       source = create_test_file("enrich-test.csv", "same content")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source,
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "enrich test", "csv", "text/csv")
 
       result = run_binary([
         "save", "--ledger-session-id", "1",
@@ -133,17 +169,6 @@ describe "CLI artifact commands", tags: "integration" do
         result[:output].should contain("Artifact #1 saved")
       end
     end
-
-    it "still saves when GALAXY_DRIVEN is unset" do
-      source = create_test_file("unset-driven.csv", "name,value\nfoo,42")
-
-      result = run_binary(
-        ["save", "--ledger-session-id", "1", "--source-path", source],
-      )
-
-      result[:status].should eq(0)
-      result[:output].should contain("Artifact #1 saved")
-    end
   end
 
   describe "save type inference" do
@@ -153,6 +178,8 @@ describe "CLI artifact commands", tags: "integration" do
     # specs in artifact_type_inference_spec.cr cover
     # the full mapping table.
 
+    # The content isn't JSON, so this is also where a file other than .gdiff
+    # goes in unparsed.
     it "infers markdown for .md in source-path mode" do
       source = create_test_file(
         "notes.md", "# Hello\n",
@@ -166,6 +193,8 @@ describe "CLI artifact commands", tags: "integration" do
       result[:output].should contain("type: markdown")
     end
 
+    # Structural minimalism stays the producer's problem, not the store's: this
+    # payload pins that the gate stops at well-formedness rather than schema.
     it "infers diff for .gdiff in source-path mode" do
       source = create_test_file(
         "changes.gdiff", "{\"files\":[]}",
@@ -177,22 +206,6 @@ describe "CLI artifact commands", tags: "integration" do
       ])
       result[:status].should eq(0)
       result[:output].should contain("type: diff")
-    end
-
-    # Structural minimalism stays the producer's problem, not
-    # the store's — this is the same payload as above, kept
-    # deliberately to pin that the gate stops at
-    # well-formedness rather than schema.
-    it "accepts a structurally minimal .gdiff" do
-      source = create_test_file(
-        "minimal.gdiff", "{\"files\":[]}",
-      )
-      result = run_binary([
-        "save",
-        "--ledger-session-id", "1",
-        "--source-path", source,
-      ])
-      result[:status].should eq(0)
     end
 
     # The real specimen's shape: raw bytes spliced into a
@@ -230,20 +243,6 @@ describe "CLI artifact commands", tags: "integration" do
       ])
       result[:status].should_not eq(0)
       result[:error].should contain("not valid JSON")
-    end
-
-    # Only .gdiff is gated. A malformed .md is still just a
-    # file, and nothing tries to parse it.
-    it "does not gate non-gdiff files" do
-      source = create_test_file(
-        "notes.md", "this is not json either",
-      )
-      result = run_binary([
-        "save",
-        "--ledger-session-id", "1",
-        "--source-path", source,
-      ])
-      result[:status].should eq(0)
     end
 
     it "warns but still saves an oversized .gdiff" do
@@ -395,15 +394,6 @@ describe "CLI artifact commands", tags: "integration" do
       begin
         sleep 10.milliseconds
 
-        ledger_bin = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-ledger"
-        File.write(
-          ledger_bin,
-          "#!/bin/dash\n" \
-          "echo '{\"session_identifiers\":[]}'\n",
-        )
-        File.chmod(ledger_bin, 0o755)
-
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -413,7 +403,7 @@ describe "CLI artifact commands", tags: "integration" do
             "--mime-type", "text/csv",
           ],
           extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_bin.to_s,
+            "GALAXY_LEDGER_BIN" => ledger_stand_in,
           },
         )
         result[:status].should eq(0)
@@ -462,15 +452,6 @@ describe "CLI artifact commands", tags: "integration" do
       begin
         sleep 10.milliseconds
 
-        ledger_bin = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-ledger"
-        File.write(
-          ledger_bin,
-          "#!/bin/dash\n" \
-          "echo '{\"session_identifiers\":[]}'\n",
-        )
-        File.chmod(ledger_bin, 0o755)
-
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -481,7 +462,7 @@ describe "CLI artifact commands", tags: "integration" do
             "--skip-event",
           ],
           extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_bin.to_s,
+            "GALAXY_LEDGER_BIN" => ledger_stand_in,
           },
         )
         result[:status].should eq(0)
@@ -525,15 +506,6 @@ describe "CLI artifact commands", tags: "integration" do
       begin
         sleep 10.milliseconds
 
-        ledger_bin = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-ledger"
-        File.write(
-          ledger_bin,
-          "#!/bin/dash\n" \
-          "echo '{\"session_identifiers\":[]}'\n",
-        )
-        File.chmod(ledger_bin, 0o755)
-
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -542,7 +514,7 @@ describe "CLI artifact commands", tags: "integration" do
           ],
           stdin: "piped content",
           extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_bin.to_s,
+            "GALAXY_LEDGER_BIN" => ledger_stand_in,
           },
         )
         result[:status].should eq(0)
@@ -587,15 +559,6 @@ describe "CLI artifact commands", tags: "integration" do
       begin
         sleep 10.milliseconds
 
-        ledger_bin = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-ledger"
-        File.write(
-          ledger_bin,
-          "#!/bin/dash\n" \
-          "echo '{\"session_identifiers\":[]}'\n",
-        )
-        File.chmod(ledger_bin, 0o755)
-
         result = run_binary(
           [
             "save", "--ledger-session-id", "1",
@@ -605,7 +568,7 @@ describe "CLI artifact commands", tags: "integration" do
           ],
           stdin: "piped content",
           extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_bin.to_s,
+            "GALAXY_LEDGER_BIN" => ledger_stand_in,
           },
         )
         result[:status].should eq(0)
@@ -633,16 +596,8 @@ describe "CLI artifact commands", tags: "integration" do
       source1 = create_test_file("list-a.csv", "data a")
       source2 = create_test_file("list-b.txt", "data b")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source1, "--title", "First artifact",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source2, "--title", "Second artifact",
-        "--artifact-type", "text", "--mime-type", "text/plain",
-      ])
+      seed_artifact(source1, "First artifact", "csv", "text/csv")
+      seed_artifact(source2, "Second artifact", "text", "text/plain")
 
       result = run_binary(["list", "--ledger-session-id", "1"])
 
@@ -657,11 +612,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "lists artifacts in JSON format" do
       source = create_test_file("json-list.csv", "json data")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "JSON test",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "JSON test", "csv", "text/csv")
 
       result = run_binary(["list", "--ledger-session-id", "1", "--json"])
 
@@ -693,11 +644,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "outputs text artifact content to stdout" do
       source = create_test_file("view-test.csv", "name,value\nfoo,42")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "View test",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "View test", "csv", "text/csv")
 
       result = run_binary(["view", "--ledger-session-id", "1", "1"])
 
@@ -709,11 +656,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "errors for binary artifact types" do
       source = create_test_file("view-binary.png", "fake png data")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Binary",
-        "--artifact-type", "image", "--mime-type", "image/png",
-      ])
+      seed_artifact(source, "Binary", "image", "image/png")
 
       result = run_binary(["view", "--ledger-session-id", "1", "1"])
 
@@ -741,10 +684,7 @@ describe "CLI artifact commands", tags: "integration" do
         "refresh-gdiff.gdiff", %({"version":1,"files":[]}),
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Diff refresh",
-      ])
+      seed_artifact(source, "Diff refresh")
 
       # The source goes bad after a clean save.
       File.write(source, "no longer json")
@@ -762,10 +702,7 @@ describe "CLI artifact commands", tags: "integration" do
         "refresh-ok.gdiff", %({"version":1,"files":[]}),
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Diff ok",
-      ])
+      seed_artifact(source, "Diff ok")
 
       File.write(
         source, %({"version":1,"metadata":{},"files":[]}),
@@ -781,11 +718,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "refreshes an artifact with unchanged content" do
       source = create_test_file("refresh-same.csv", "data")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Refresh test",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Refresh test", "csv", "text/csv")
 
       result = run_binary([
         "refresh", "--ledger-session-id", "1", "1",
@@ -804,11 +737,7 @@ describe "CLI artifact commands", tags: "integration" do
         "refresh-change.csv", "original",
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Change test",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Change test", "csv", "text/csv")
 
       # Modify the source file
       File.write(source, "updated content")
@@ -830,11 +759,7 @@ describe "CLI artifact commands", tags: "integration" do
 
     it "handles artifact with no source_path" do
       source = create_test_file("no-src.csv", "data")
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "No src",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "No src", "csv", "text/csv")
       # Clear source_path in DB to simulate null
       GalaxyArtifacts::Database.open do |db|
         db.exec(
@@ -858,11 +783,7 @@ describe "CLI artifact commands", tags: "integration" do
         "refresh-gone.csv", "data",
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Gone test",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Gone test", "csv", "text/csv")
 
       File.delete(source)
 
@@ -886,42 +807,12 @@ describe "CLI artifact commands", tags: "integration" do
       result[:error].should contain("not found")
     end
 
-    it "accepts --skip-event flag" do
-      source = create_test_file(
-        "refresh-skip.csv", "data",
-      )
-
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "Skip event test",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
-
-      result = run_binary([
-        "refresh", "--ledger-session-id", "1",
-        "--skip-event", "1",
-      ])
-
-      result[:status].should eq(0)
-      parsed = JSON.parse(result[:output])
-      parsed["number"].as_i.should eq(1)
-      parsed["resaved"].as_bool.should be_true
-    end
-
     it "skips socket event with --skip-event" do
       source = create_test_file(
         "refresh-no-sock.csv", "data",
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "No socket test",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "No socket test", "csv", "text/csv")
 
       # Set up a socket listener to verify no
       # event arrives when --skip-event is used
@@ -948,6 +839,9 @@ describe "CLI artifact commands", tags: "integration" do
           "--skip-event", "1",
         ])
         result[:status].should eq(0)
+        parsed = JSON.parse(result[:output])
+        parsed["number"].as_i.should eq(1)
+        parsed["resaved"].as_bool.should be_true
 
         # Give a brief window for any stray event
         sleep 50.milliseconds
@@ -976,13 +870,7 @@ describe "CLI artifact commands", tags: "integration" do
         "refresh-with-sock.csv", "data",
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "Socket test",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Socket test", "csv", "text/csv")
 
       # Set up a socket listener to capture the event
       sock_path = SPEC_GALAXY_DIR / "galaxy.sock"
@@ -1003,24 +891,13 @@ describe "CLI artifact commands", tags: "integration" do
       begin
         sleep 10.milliseconds
 
-        # Also need a no-op ledger binary that
-        # returns session identifiers JSON
-        ledger_bin = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-ledger"
-        File.write(
-          ledger_bin,
-          "#!/bin/dash\n" \
-          "echo '{\"session_identifiers\":[]}'\n",
-        )
-        File.chmod(ledger_bin, 0o755)
-
         result = run_binary(
           [
             "refresh", "--ledger-session-id", "1",
             "1",
           ],
           extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_bin.to_s,
+            "GALAXY_LEDGER_BIN" => ledger_stand_in,
           },
         )
         result[:status].should eq(0)
@@ -1053,13 +930,7 @@ describe "CLI artifact commands", tags: "integration" do
         "show-test.csv", "data",
       )
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "Show test",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Show test", "csv", "text/csv")
 
       # Set up a socket listener to capture the event
       sock_path = SPEC_GALAXY_DIR / "galaxy.sock"
@@ -1080,22 +951,13 @@ describe "CLI artifact commands", tags: "integration" do
       begin
         sleep 10.milliseconds
 
-        ledger_bin = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-ledger"
-        File.write(
-          ledger_bin,
-          "#!/bin/dash\n" \
-          "echo '{\"session_identifiers\":[]}'\n",
-        )
-        File.chmod(ledger_bin, 0o755)
-
         result = run_binary(
           [
             "show", "--ledger-session-id", "1",
             "1",
           ],
           extra_env: {
-            "GALAXY_LEDGER_BIN" => ledger_bin.to_s,
+            "GALAXY_LEDGER_BIN" => ledger_stand_in,
           },
         )
         result[:status].should eq(0)
@@ -1158,11 +1020,7 @@ describe "CLI artifact commands", tags: "integration" do
     it "deletes an artifact" do
       source = create_test_file("delete-test.csv", "delete me")
 
-      run_binary([
-        "save", "--ledger-session-id", "1",
-        "--source-path", source, "--title", "Delete me",
-        "--artifact-type", "csv", "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Delete me", "csv", "text/csv")
 
       result = run_binary(["delete", "--ledger-session-id", "1", "1"])
 
@@ -1183,22 +1041,38 @@ describe "CLI artifact commands", tags: "integration" do
   end
 
   describe "timeline events" do
+    # The one example here with a galaxy-timeline installed.
     it "publishes artifact:created on new save" do
       source = create_test_file(
         "timeline-create.csv", "data",
       )
+      log = SPEC_GALAXY_DIR / "timeline.log"
+      recorder = stand_in("timeline-recorder", "#!/bin/dash\nprintf '%s\\n' \"$*\" >> '#{log}'\n")
+      File.symlink(recorder, SPEC_TIMELINE_BIN.to_s)
 
-      result = run_binary([
-        "save",
-        "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "Timeline test",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
+      begin
+        result = run_binary([
+          "save",
+          "--ledger-session-id", "1",
+          "--source-path", source,
+          "--title", "Timeline test",
+          "--artifact-type", "csv",
+          "--mime-type", "text/csv",
+        ])
 
-      result[:status].should eq(0)
-      result[:output].should contain("Artifact #1 saved")
+        result[:status].should eq(0)
+        result[:output].should contain("Artifact #1 saved")
+
+        # The publish is detached, so it can land after save has exited.
+        deadline = Time.monotonic + 1.minute
+        until (File.exists?(log) && File.read(log).ends_with?('\n')) || Time.monotonic > deadline
+          sleep 25.milliseconds
+        end
+        File.read(log).should contain("--event-type artifact:created")
+      ensure
+        File.delete?(SPEC_TIMELINE_BIN)
+        File.delete?(log)
+      end
     end
 
     it "publishes artifact:updated on version update" do
@@ -1206,14 +1080,7 @@ describe "CLI artifact commands", tags: "integration" do
         "timeline-update.csv", "v1 data",
       )
 
-      run_binary([
-        "save",
-        "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "Timeline test",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
+      seed_artifact(source, "Timeline test", "csv", "text/csv")
 
       # Overwrite source with new content
       File.write(source, "v2 data with more content")
@@ -1229,30 +1096,6 @@ describe "CLI artifact commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("updated")
-    end
-
-    it "publishes artifact:deleted on delete" do
-      source = create_test_file(
-        "timeline-delete.csv", "delete me",
-      )
-
-      run_binary([
-        "save",
-        "--ledger-session-id", "1",
-        "--source-path", source,
-        "--title", "Delete timeline",
-        "--artifact-type", "csv",
-        "--mime-type", "text/csv",
-      ])
-
-      result = run_binary([
-        "delete",
-        "--ledger-session-id", "1",
-        "1",
-      ])
-
-      result[:status].should eq(0)
-      result[:output].should contain("deleted")
     end
   end
 end

@@ -131,7 +131,7 @@ describe "reconcile" do
     it "keeps an owner alive behind later dead registrations" do
       with_live_process do |owner|
         gone_a = dead_pid
-        gone_b = dead_pid
+        gone_b = spawn_dead_pid
 
         GalaxyAgents::Database.start_agent(
           1_i64, "agent-a", "Explore",

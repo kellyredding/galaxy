@@ -25,16 +25,15 @@ SPEC_LEDGER_DATABASE_PATH = SPEC_DATA_DIR / "ledger.db"
 ENV["GALAXY_LEDGER_DATABASE_PATH"] =
   SPEC_LEDGER_DATABASE_PATH.to_s
 
-# Point timeline binary to a no-op so fire-and-forget
-# calls don't hit the real timeline during tests.
-SPEC_TIMELINE_NOOP = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-timeline"
-ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+# Nothing is installed at these two paths, so publishing starts no program and
+# reaches no real tool. A spec that needs one puts a stand-in there.
+SPEC_TIMELINE_BIN = SPEC_GALAXY_DIR / "bin" /
+                    "galaxy-timeline"
+ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
 
-# Point artifacts binary to a no-op
-SPEC_ARTIFACTS_NOOP = SPEC_GALAXY_DIR / "bin" /
-                      "galaxy-artifacts"
-ENV["GALAXY_ARTIFACTS_BIN"] = SPEC_ARTIFACTS_NOOP.to_s
+SPEC_ARTIFACTS_BIN = SPEC_GALAXY_DIR / "bin" /
+                     "galaxy-artifacts"
+ENV["GALAXY_ARTIFACTS_BIN"] = SPEC_ARTIFACTS_BIN.to_s
 
 # Ensure test directories exist
 Dir.mkdir_p(SPEC_CLAUDE_CONFIG_DIR)
@@ -42,16 +41,18 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
-# Stand-ins and helper shells run under dash, because on a busy machine /bin/sh
-# can take seconds to start.
-File.write(
-  SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n",
-)
-File.chmod(SPEC_TIMELINE_NOOP, 0o755)
-File.write(
-  SPEC_ARTIFACTS_NOOP, "#!/bin/dash\nexit 0\n",
-)
-File.chmod(SPEC_ARTIFACTS_NOOP, 0o755)
+
+# A stand-in script's path, written the first time a spec process asks: a new
+# script's first start is the slow one. Stand-ins and helper shells run under
+# dash, because on a busy machine /bin/sh can take seconds to start.
+def stand_in(name : String, script : String) : String
+  path = SPEC_GALAXY_DIR / "bin" / name
+  unless File.exists?(path)
+    File.write(path, script)
+    File.chmod(path, 0o755)
+  end
+  path.to_s
+end
 
 # Tool-level config (no backup settings).
 SPEC_DEFAULT_CONFIG = {
@@ -113,8 +114,8 @@ def run_binary(
     "GALAXY_DIR"                  => SPEC_GALAXY_DIR.to_s,
     "GALAXY_AGENTS_DATABASE_PATH" => SPEC_DATABASE_PATH.to_s,
     "GALAXY_LEDGER_DATABASE_PATH" => SPEC_LEDGER_DATABASE_PATH.to_s,
-    "GALAXY_TIMELINE_BIN"         => SPEC_TIMELINE_NOOP.to_s,
-    "GALAXY_ARTIFACTS_BIN"        => SPEC_ARTIFACTS_NOOP.to_s,
+    "GALAXY_TIMELINE_BIN"         => SPEC_TIMELINE_BIN.to_s,
+    "GALAXY_ARTIFACTS_BIN"        => SPEC_ARTIFACTS_BIN.to_s,
     "HOME"                        => ENV["HOME"],
     "PATH"                        => ENV["PATH"],
     # Cleared so specs run inside a driven session behave as a person's own;
@@ -232,24 +233,46 @@ end
 # name being matched is real on both sides.
 SPEC_LIVE_PROCESS_COMMAND = "sleep"
 
-def with_live_process(&)
-  process = Process.new(
-    "/bin/sleep",
-    # Long enough to outlive any give-up limit; the block's end kills it.
-    args: ["600"],
-    output: Process::Redirect::Close,
-    error: Process::Redirect::Close,
-  )
-  begin
-    yield process.pid.to_i64
-  ensure
-    begin
-      process.signal(Signal::KILL)
-      process.wait
-    rescue
-      # Already gone.
+# One live sleep and one dead pid serve a whole spec process. macOS hands pids
+# out in turn, so the dead one isn't reused until they wrap.
+module SharedProcesses
+  class_getter dead_pid : Int64 { spawn_dead_pid }
+
+  @@live : Process? = nil
+  @@live_since = Time.monotonic
+
+  # Replaced after 5 minutes, so no example meets one near its end.
+  def self.live : Process
+    process = @@live
+    return process if process && Time.monotonic - @@live_since < 5.minutes
+
+    stop_live
+    @@live_since = Time.monotonic
+    @@live = Process.new(
+      "/bin/sleep",
+      args: ["600"],
+      output: Process::Redirect::Close,
+      error: Process::Redirect::Close,
+    )
+  end
+
+  def self.stop_live : Nil
+    if process = @@live
+      begin
+        process.signal(Signal::KILL)
+        process.wait
+      rescue
+        # Already gone.
+      end
+      @@live = nil
     end
   end
+end
+
+Spec.after_suite { SharedProcesses.stop_live }
+
+def with_live_process(&)
+  yield SharedProcesses.live.pid.to_i64
 end
 
 # A pid that is certainly not in use.
@@ -257,7 +280,7 @@ end
 # Spawns a process, waits for it, and returns the pid it had —
 # guaranteed dead, and guaranteed to have existed, unlike a
 # large number picked out of the air.
-def dead_pid : Int64
+def spawn_dead_pid : Int64
   process = Process.new(
     "/bin/dash",
     args: ["-c", "exit 0"],
@@ -267,6 +290,63 @@ def dead_pid : Int64
   pid = process.pid.to_i64
   process.wait
   pid
+end
+
+def dead_pid : Int64
+  SharedProcesses.dead_pid
+end
+
+# What `start`, `stop` and a stop with work outstanding write, written by this
+# process. agent_spec.cr holds each to the program's.
+def seed_start(
+  agent_id : String,
+  ledger_session_id : Int64 = 1_i64,
+  agent_type : String = "Explore",
+  description : String? = nil,
+  parent_transcript_path : String? = nil,
+) : Nil
+  transcript_path = parent_transcript_path.try do |path|
+    GalaxyAgents::AgentOutcome.transcript_beside(path, agent_id)
+  end
+  GalaxyAgents::Database.start_agent(
+    ledger_session_id, agent_id, agent_type, description, transcript_path,
+  ).should_not be_nil
+end
+
+def seed_stop(
+  agent_id : String,
+  ledger_session_id : Int64 = 1_i64,
+  last_message : String = "done",
+  transcript_path : String? = nil,
+) : Nil
+  GalaxyAgents::Database.stop_agent(
+    ledger_session_id, agent_id, "stopped",
+    prompt: transcript_path.try { |path| GalaxyAgents::TranscriptReader.extract_prompt(path) },
+    last_message: last_message,
+    transcript_path: transcript_path,
+    duration_ms: ms_since_start(agent_id, ledger_session_id),
+  ).should be_true
+end
+
+def seed_wait(
+  agent_id : String,
+  ledger_session_id : Int64,
+  last_message : String,
+  transcript_path : String,
+) : Nil
+  GalaxyAgents::Database.wait_agent(
+    ledger_session_id, agent_id,
+    prompt: GalaxyAgents::TranscriptReader.extract_prompt(transcript_path),
+    last_message: last_message,
+    transcript_path: transcript_path,
+    duration_ms: ms_since_start(agent_id, ledger_session_id),
+  ).should be_true
+end
+
+private def ms_since_start(agent_id : String, ledger_session_id : Int64) : Int64
+  agent = GalaxyAgents::Database.get_agent(ledger_session_id, agent_id).not_nil!
+  started = Time.parse_utc(agent.started_at, "%Y-%m-%d %H:%M:%S")
+  (Time.utc - started).total_milliseconds.to_i64
 end
 
 # Transcripts live two levels down from the projects root:

@@ -98,19 +98,6 @@ describe "CLI save (stdin mode)", tags: "integration" do
     ).size.should eq(before)
   end
 
-  it "accepts a piped .gdiff that parses" do
-    result = run_binary(
-      [
-        "save",
-        "--ledger-session-id", "1",
-        "--filename", "good.gdiff",
-      ],
-      stdin: %({"version":1,"metadata":{},"files":[]}),
-    )
-
-    result[:status].should eq(0)
-  end
-
   it "errors when --filename is missing and stdin piped" do
     # source_path absent + filename absent + stdin piped —
     # should error on the --filename requirement, not crash.

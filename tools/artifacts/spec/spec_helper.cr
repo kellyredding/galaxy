@@ -17,11 +17,11 @@ ENV["GALAXY_ARTIFACTS_CONFIG_DIR"] = SPEC_CONFIG_DIR.to_s
 ENV["GALAXY_DIR"] = SPEC_GALAXY_DIR.to_s
 ENV["GALAXY_ARTIFACTS_DATABASE_PATH"] = SPEC_DATABASE_PATH.to_s
 
-# Point timeline binary to a no-op so fire-and-forget calls
-# don't hit the real timeline database during tests.
-SPEC_TIMELINE_NOOP = SPEC_GALAXY_DIR / "bin" /
-                     "galaxy-timeline"
-ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+# Nothing is installed here, so publishing starts no program and reaches no real
+# timeline. A spec that needs a galaxy-timeline puts one there.
+SPEC_TIMELINE_BIN = SPEC_GALAXY_DIR / "bin" /
+                    "galaxy-timeline"
+ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
 
 # Ensure test directories exist
 Dir.mkdir_p(SPEC_CLAUDE_CONFIG_DIR)
@@ -29,10 +29,18 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
-# Stand-ins run under dash, because on a busy machine /bin/sh can take seconds
-# to start.
-File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
-File.chmod(SPEC_TIMELINE_NOOP, 0o755)
+
+# A stand-in script's path, written the first time a spec process asks: a new
+# script's first start is the slow one. They run under dash, because on a busy
+# machine /bin/sh can take seconds to start.
+def stand_in(name : String, script : String) : String
+  path = SPEC_GALAXY_DIR / "bin" / name
+  unless File.exists?(path)
+    File.write(path, script)
+    File.chmod(path, 0o755)
+  end
+  path.to_s
+end
 
 # Tool-level config (no longer includes backup settings).
 SPEC_DEFAULT_CONFIG = {
@@ -84,7 +92,7 @@ def run_binary(
     "GALAXY_ARTIFACTS_CONFIG_DIR"    => SPEC_CONFIG_DIR.to_s,
     "GALAXY_DIR"                     => SPEC_GALAXY_DIR.to_s,
     "GALAXY_ARTIFACTS_DATABASE_PATH" => SPEC_DATABASE_PATH.to_s,
-    "GALAXY_TIMELINE_BIN"            => SPEC_TIMELINE_NOOP.to_s,
+    "GALAXY_TIMELINE_BIN"            => SPEC_TIMELINE_BIN.to_s,
     "GALAXY_DRIVEN"                  => "",
     "HOME"                           => ENV["HOME"],
     "PATH"                           => ENV["PATH"],
@@ -150,6 +158,34 @@ def flush_wal
   GalaxyArtifacts::Database.open do |db|
     db.exec("PRAGMA wal_checkpoint(PASSIVE)")
   end
+end
+
+# The row and stored copy `save --source-path` leaves, written by this process.
+# artifact_spec.cr holds it to the program's.
+def seed_artifact(
+  source : String,
+  title : String,
+  artifact_type : String? = nil,
+  mime_type : String? = nil,
+  ledger_session_id : Int64 = 1_i64,
+) : Int32
+  path = File.expand_path(source, home: true)
+  filename = File.basename(path)
+  result = GalaxyArtifacts::Database.save_artifact(
+    ledger_session_id,
+    title: title,
+    artifact_type: artifact_type || GalaxyArtifacts::CLI.default_artifact_type(filename, path),
+    mime_type: mime_type || GalaxyArtifacts::CLI.mime_type_from_extension(filename),
+    original_filename: filename,
+    stored_path: "",
+    source_path: path,
+    file_size: GalaxyArtifacts::ArtifactStorage.file_size(path),
+    content_hash: GalaxyArtifacts::ArtifactStorage.file_hash(path),
+  )
+  result.action.insert?.should be_true
+  stored = GalaxyArtifacts::ArtifactStorage.store(ledger_session_id, result.number, path, filename)
+  GalaxyArtifacts::Database.update_artifact_stored_path(ledger_session_id, result.number, stored.not_nil!)
+  result.number
 end
 
 # Create a temporary test file and return its path.

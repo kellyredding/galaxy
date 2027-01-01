@@ -18,7 +18,7 @@ describe GalaxyArtifacts::TimelinePublisher do
       )
 
       # Restore
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 
@@ -38,7 +38,7 @@ describe GalaxyArtifacts::TimelinePublisher do
         previous_content_hash: "abc123",
       )
 
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 
@@ -53,7 +53,7 @@ describe GalaxyArtifacts::TimelinePublisher do
         artifact_type: "csv",
       )
 
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 end

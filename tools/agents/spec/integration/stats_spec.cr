@@ -2,21 +2,9 @@ require "../spec_helper"
 
 describe "CLI stats command", tags: "integration" do
   it "returns JSON stats for a session" do
-    run_binary([
-      "start", "--ledger-session-id", "1",
-      "--agent-id", "s1", "--agent-type", "Explore",
-    ])
-    run_binary([
-      "start", "--ledger-session-id", "1",
-      "--agent-id", "s2", "--agent-type", "Explore",
-    ])
-    run_binary(
-      [
-        "stop", "--ledger-session-id", "1",
-        "--agent-id", "s2", "--last-message-stdin",
-      ],
-      stdin: "done",
-    )
+    seed_start("s1")
+    seed_start("s2")
+    seed_stop("s2")
 
     result = run_binary([
       "stats", "--ledger-session-id", "1", "--json",

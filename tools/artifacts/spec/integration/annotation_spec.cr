@@ -4,14 +4,8 @@ require "../spec_helper"
 # Returns artifact DB ID.
 def save_artifact_for_ann_integration : Int64
   source = create_test_file("ann-test.csv", "name,value\nfoo,42")
-  run_binary([
-    "save", "--ledger-session-id", "1",
-    "--source-path", source, "--title", "Ann test",
-    "--artifact-type", "csv", "--mime-type", "text/csv",
-  ])
-  flush_wal
-  artifact = GalaxyArtifacts::Database.get_artifact_by_number(1_i64, 1)
-  artifact.not_nil!.id
+  number = seed_artifact(source, "Ann test", "csv", "text/csv")
+  GalaxyArtifacts::Database.get_artifact_by_number(1_i64, number).not_nil!.id
 end
 
 describe "CLI annotation commands", tags: "integration" do

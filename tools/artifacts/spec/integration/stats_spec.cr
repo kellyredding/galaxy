@@ -5,16 +5,8 @@ describe "CLI stats command", tags: "integration" do
     source1 = create_test_file("stats-a.csv", "hello")
     source2 = create_test_file("stats-b.csv", "world!!")
 
-    run_binary([
-      "save", "--ledger-session-id", "1",
-      "--source-path", source1, "--title", "A",
-      "--artifact-type", "csv", "--mime-type", "text/csv",
-    ])
-    run_binary([
-      "save", "--ledger-session-id", "1",
-      "--source-path", source2, "--title", "B",
-      "--artifact-type", "csv", "--mime-type", "text/csv",
-    ])
+    seed_artifact(source1, "A", "csv", "text/csv")
+    seed_artifact(source2, "B", "csv", "text/csv")
 
     result = run_binary(["stats", "--ledger-session-id", "1", "--json"])
 
@@ -34,11 +26,7 @@ describe "CLI stats command", tags: "integration" do
   it "accepts --ledger-session-id without --json" do
     source = create_test_file("stats-c.csv", "content")
 
-    run_binary([
-      "save", "--ledger-session-id", "1",
-      "--source-path", source, "--title", "Stats",
-      "--artifact-type", "csv", "--mime-type", "text/csv",
-    ])
+    seed_artifact(source, "Stats", "csv", "text/csv")
 
     result = run_binary(["stats", "--ledger-session-id", "1"])
 

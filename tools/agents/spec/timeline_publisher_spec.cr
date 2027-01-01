@@ -12,7 +12,7 @@ describe GalaxyAgents::TimelinePublisher do
         description: "Find files",
       )
 
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 
@@ -29,7 +29,7 @@ describe GalaxyAgents::TimelinePublisher do
         last_message: "Found 15 files",
       )
 
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 
@@ -46,7 +46,7 @@ describe GalaxyAgents::TimelinePublisher do
         last_message: nil,
       )
 
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 
@@ -60,7 +60,7 @@ describe GalaxyAgents::TimelinePublisher do
         agent_type: "Explore",
       )
 
-      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_NOOP.to_s
+      ENV["GALAXY_TIMELINE_BIN"] = SPEC_TIMELINE_BIN.to_s
     end
   end
 end

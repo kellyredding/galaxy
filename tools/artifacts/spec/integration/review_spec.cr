@@ -3,14 +3,8 @@ require "../spec_helper"
 # Helper to save an artifact for review integration tests.
 def save_artifact_for_rev_integration : Int64
   source = create_test_file("rev-test.csv", "name,value\nfoo,42")
-  run_binary([
-    "save", "--ledger-session-id", "1",
-    "--source-path", source, "--title", "Review test",
-    "--artifact-type", "csv", "--mime-type", "text/csv",
-  ])
-  flush_wal
-  artifact = GalaxyArtifacts::Database.get_artifact_by_number(1_i64, 1)
-  artifact.not_nil!.id
+  number = seed_artifact(source, "Review test", "csv", "text/csv")
+  GalaxyArtifacts::Database.get_artifact_by_number(1_i64, number).not_nil!.id
 end
 
 # Helper to create annotations via CLI.

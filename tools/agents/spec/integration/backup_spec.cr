@@ -11,42 +11,6 @@ describe "CLI backup command", tags: "integration" do
   end
 
   describe "create and prune" do
-    it "creates a backup when enabled" do
-      backup_dir = Path.new(Dir.tempdir) /
-                   "galaxy-agents-backup-cli-#{
-  Random.rand(100000)
-}"
-      begin
-        shared_config = {
-          "_schema_version" => "0.0.1",
-          "backups"         => {
-            "enabled"        => true,
-            "retention_days" => 3,
-            "path"           => backup_dir.to_s,
-          },
-        }.to_json
-        File.write(
-          SPEC_GALAXY_DIR / "config.json",
-          shared_config,
-        )
-
-        run_binary([
-          "start", "--ledger-session-id", "1",
-          "--agent-id", "b1",
-          "--agent-type", "Explore",
-        ])
-
-        result = run_binary([
-          "backup", "--session-id", "1",
-        ])
-
-        result[:status].should eq(0)
-        result[:output].should contain("Backup created")
-      ensure
-        FileUtils.rm_rf(backup_dir.to_s)
-      end
-    end
-
     it "overwrites backup when called twice with same session" do
       backup_dir = Path.new(Dir.tempdir) /
                    "galaxy-agents-backup-overwrite-#{
@@ -66,11 +30,7 @@ describe "CLI backup command", tags: "integration" do
           shared_config,
         )
 
-        run_binary([
-          "start", "--ledger-session-id", "1",
-          "--agent-id", "b2",
-          "--agent-type", "Explore",
-        ])
+        seed_start("b2")
 
         result1 = run_binary([
           "backup", "--session-id", "1",

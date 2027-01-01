@@ -20,27 +20,19 @@ end
 
 # Starts an agent whose row names `agent_transcript`, last written at `written`.
 private def start_written(agent_id : String, lsid : Int64, written : Time)
-  run_binary([
-    "start", "--ledger-session-id", lsid.to_s,
-    "--agent-id", agent_id, "--agent-type", "Explore",
-    "--parent-transcript-path", "#{File.dirname(File.dirname(agent_transcript(agent_id)))}.jsonl",
-  ])
+  seed_start(
+    agent_id, lsid,
+    parent_transcript_path: "#{File.dirname(File.dirname(agent_transcript(agent_id)))}.jsonl",
+  )
   write_transcript(agent_id, [clean_record])
   File.touch(agent_transcript(agent_id), written)
 end
 
 # An agent whose turn ended with background work "ci" outstanding.
 private def put_waiting(agent_id : String, lsid : Int64)
-  run_binary([
-    "start", "--ledger-session-id", lsid.to_s,
-    "--agent-id", agent_id, "--agent-type", "fork",
-  ])
+  seed_start(agent_id, lsid, "fork")
   write_transcript(agent_id, [launch_record("ci")])
-  run_binary([
-    "stop", "--ledger-session-id", lsid.to_s, "--agent-id", agent_id,
-    "--agent-transcript-path", agent_transcript(agent_id),
-    "--last-message-stdin",
-  ], stdin: "CI is still running")
+  seed_wait(agent_id, lsid, "CI is still running", agent_transcript(agent_id))
 end
 
 # Sets an agent's pause and its transcript's last write back two seconds, as
@@ -77,10 +69,7 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "sweeps an agent whose owner is gone" do
     gone = dead_pid
-    run_binary([
-      "start", "--ledger-session-id", "1",
-      "--agent-id", "r1", "--agent-type", "Explore",
-    ])
+    seed_start("r1", 1_i64)
     build_ledger_db(
       [{1_i64, gone}],
       [{1_i64, gone, "2026-01-01 00:00:00"}],
@@ -108,39 +97,9 @@ describe "CLI reconcile command", tags: "integration" do
       .as_s.should eq("abandoned")
   end
 
-  it "keeps an agent whose owner is a live claude" do
-    with_live_process do |pid|
-      run_binary([
-        "start", "--ledger-session-id", "2",
-        "--agent-id", "r2", "--agent-type", "Explore",
-      ])
-      build_ledger_db(
-        [{2_i64, pid}],
-        [{2_i64, pid, "2026-01-01 00:00:00"}],
-      )
-      flush_wal
-
-      # The binary judges liveness by name, so it is told
-      # which name this live process actually has.
-      result = run_binary(
-        ["reconcile"],
-        extra_env: {
-          "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
-        },
-      )
-      parsed = JSON.parse(result[:output])
-
-      parsed["swept"].as_a.should be_empty
-      parsed["running"]["2"].as_i.should eq(1)
-    end
-  end
-
   it "writes nothing under --dry-run" do
     gone = dead_pid
-    run_binary([
-      "start", "--ledger-session-id", "3",
-      "--agent-id", "r3", "--agent-type", "Explore",
-    ])
+    seed_start("r3", 3_i64)
     build_ledger_db(
       [{3_i64, gone}],
       [{3_i64, gone, "2026-01-01 00:00:00"}],
@@ -168,10 +127,7 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "reports being disabled rather than doing nothing" do
     gone = dead_pid
-    run_binary([
-      "start", "--ledger-session-id", "4",
-      "--agent-id", "r4", "--agent-type", "Explore",
-    ])
+    seed_start("r4", 4_i64)
     build_ledger_db(
       [{4_i64, gone}],
       [{4_i64, gone, "2026-01-01 00:00:00"}],
@@ -203,12 +159,14 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "succeeds with nothing to do" do
     build_ledger_db([] of Tuple(Int64, Int64?))
+    GalaxyAgents::Database.open { }
 
     result = run_binary(["reconcile"])
     result[:status].should eq(0)
 
     parsed = JSON.parse(result[:output])
     parsed["swept"].as_a.should be_empty
+    parsed["last_write"].as_h.should be_empty
   end
 
   it "reports a database it can't read, and prints no counts" do
@@ -270,10 +228,7 @@ describe "CLI reconcile command", tags: "integration" do
   # failed, carrying its reason and the time it actually died.
   it "closes a declared death as failed, with the reason" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "8",
-        "--agent-id", "e1", "--agent-type", "Explore",
-      ])
+      seed_start("e1", 8_i64)
       build_ledger_db([{8_i64, owner}])
       write_transcript("e1", [error_record])
       flush_wal
@@ -307,10 +262,7 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "closes a cancellation the parent recorded" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "20",
-        "--agent-id", "c1", "--agent-type", "Explore",
-      ])
+      seed_start("c1", 20_i64)
       seen_at("c1")
       build_ledger_db([{20_i64, owner}])
       write_transcript("c1", [clean_record])
@@ -351,10 +303,7 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "reports a cancellation under --dry-run without writing" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "21",
-        "--agent-id", "c2", "--agent-type", "Explore",
-      ])
+      seed_start("c2", 21_i64)
       seen_at("c2")
       build_ledger_db([{21_i64, owner}])
       write_transcript("c2", [clean_record])
@@ -384,10 +333,7 @@ describe "CLI reconcile command", tags: "integration" do
   # it — the marker is matched against one agent id.
   it "leaves an agent alone when a sibling was cancelled" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "22",
-        "--agent-id", "keep-me", "--agent-type", "Explore",
-      ])
+      seed_start("keep-me", 22_i64)
       build_ledger_db([{22_i64, owner}])
       write_transcript("keep-me", [clean_record])
       write_parent_transcript([cancel_record("some-other")])
@@ -409,10 +355,7 @@ describe "CLI reconcile command", tags: "integration" do
   # wins, because it can say why.
   it "prefers a declared death over a cancellation" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "23",
-        "--agent-id", "b1", "--agent-type", "Explore",
-      ])
+      seed_start("b1", 23_i64)
       build_ledger_db([{23_i64, owner}])
       write_transcript("b1", [error_record])
       write_parent_transcript([cancel_record("b1")])
@@ -440,10 +383,7 @@ describe "CLI reconcile command", tags: "integration" do
   # the better answer, since it knows when and the sweep does
   # not.
   it "prefers a cancellation over sweeping a dead owner" do
-    run_binary([
-      "start", "--ledger-session-id", "24",
-      "--agent-id", "c3", "--agent-type", "Explore",
-    ])
+    seed_start("c3", 24_i64)
     seen_at("c3")
     build_ledger_db([{24_i64, dead_pid}])
     write_transcript("c3", [clean_record])
@@ -464,14 +404,13 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "leaves a healthy agent alone under --dry-run and for real" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "9",
-        "--agent-id", "h1", "--agent-type", "Explore",
-      ])
+      seed_start("h1", 9_i64)
       build_ledger_db([{9_i64, owner}])
       write_transcript("h1", [clean_record])
       flush_wal
 
+      # The binary judges liveness by name, so it is told
+      # which name this live process actually has.
       result = run_binary(
         ["reconcile"],
         extra_env: {
@@ -502,6 +441,8 @@ describe "CLI reconcile command", tags: "integration" do
         parsed = reconcile_live(grace: "0")
         parsed["finished"].as_a.map(&.["agent_id"].as_s).should eq(["wf1"])
         parsed["running"].as_h.has_key?("30").should be_false
+        parsed["waiting"].as_h.has_key?("30").should be_false
+        parsed["waiting_on"].as_h.has_key?("30").should be_false
 
         detail = show_agent("wf1", "30")
         detail["status"].as_s.should eq("stopped")
@@ -528,10 +469,7 @@ describe "CLI reconcile command", tags: "integration" do
     # naming the work it waits on.
     it "reports a finished agent's unclosed Monitor and Bash as what it waits on" do
       with_live_process do |owner|
-        run_binary([
-          "start", "--ledger-session-id", "35",
-          "--agent-id", "wf6", "--agent-type", "general-purpose",
-        ])
+        seed_start("wf6", 35_i64, "general-purpose")
         write_transcript("wf6",
           described_launch("b1bly7l1d", "post-rebase make check finishing",
             tool: "Monitor", timestamp: "2026-12-09T22:45:34.743Z") +
@@ -561,20 +499,6 @@ describe "CLI reconcile command", tags: "integration" do
         tasks[1]["age_s"].as_i64.should be >= 0
 
         show_agent("wf6", "35")["status"].as_s.should eq("waiting")
-      end
-    end
-
-    it "reports no waiting work once the agent is finished" do
-      with_live_process do |owner|
-        put_waiting("wf7", 36_i64)
-        build_ledger_db([{36_i64, owner}])
-        write_parent_transcript([notification_record("ci")])
-        age_waiting("wf7", 36_i64)
-        flush_wal
-
-        parsed = reconcile_live(grace: "0")
-        parsed["waiting"].as_h.has_key?("36").should be_false
-        parsed["waiting_on"].as_h.has_key?("36").should be_false
       end
     end
 
@@ -634,10 +558,7 @@ describe "CLI reconcile command", tags: "integration" do
           {"lw2", 50_i64, newest - 10.minutes},
           {"lw3", 51_i64, newest - 1.hour},
         }.each do |(agent_id, lsid, written)|
-          run_binary([
-            "start", "--ledger-session-id", lsid.to_s,
-            "--agent-id", agent_id, "--agent-type", "Explore",
-          ])
+          seed_start(agent_id, lsid)
           write_transcript(agent_id, [clean_record])
           File.touch(agent_transcript(agent_id), written)
         end
@@ -667,18 +588,12 @@ describe "CLI reconcile command", tags: "integration" do
           {"locked", 53_i64, clean_record, later},
           {"orphan", 54_i64, clean_record, later},
         }.each do |(agent_id, lsid, record, written)|
-          run_binary([
-            "start", "--ledger-session-id", lsid.to_s,
-            "--agent-id", agent_id, "--agent-type", "Explore",
-          ])
+          seed_start(agent_id, lsid)
           seen_at(agent_id)
           write_transcript(agent_id, [record])
           File.touch(agent_transcript(agent_id), written)
         end
-        run_binary([
-          "start", "--ledger-session-id", "53",
-          "--agent-id", "nowhere", "--agent-type", "Explore",
-        ])
+        seed_start("nowhere", 53_i64)
         write_parent_transcript([cancel_record("stopped")])
         File.chmod(agent_transcript("locked"), 0o000)
         build_ledger_db([{52_i64, owner}, {53_i64, owner}, {54_i64, dead_pid}])
@@ -700,13 +615,6 @@ describe "CLI reconcile command", tags: "integration" do
         parsed["last_write"].as_h.transform_values(&.as_i64).should eq(expected)
       end
     end
-
-    it "is empty when nothing runs" do
-      build_ledger_db([] of Tuple(Int64, Int64?))
-      GalaxyAgents::Database.open { }
-
-      reconcile_live(grace: "30")["last_write"].as_h.should be_empty
-    end
   end
 
   describe "an agent stopped and then resumed" do
@@ -716,7 +624,7 @@ describe "CLI reconcile command", tags: "integration" do
           "start", "--ledger-session-id", "40",
           "--agent-id", "rs1", "--agent-type", "Explore",
         ]
-        run_binary(start)
+        seed_start("rs1", 40_i64)
         seen_at("rs1")
         build_ledger_db([{40_i64, owner}])
         write_transcript("rs1", [clean_record])
@@ -738,7 +646,7 @@ describe "CLI reconcile command", tags: "integration" do
       Process.run("/usr/bin/mkfifo", [pipe]).success?.should be_true
       start = ["start", "--ledger-session-id", "47", "--agent-type", "Explore", "--agent-id"]
       ["held", "rs3"].each do |agent_id|
-        run_binary(start + [agent_id])
+        seed_start(agent_id, 47_i64)
         seen_at(agent_id)
       end
       GalaxyAgents::Database.save_transcript_path(47_i64, "held", pipe)
@@ -774,10 +682,7 @@ describe "CLI reconcile command", tags: "integration" do
 
     it "leaves the count once it is stopped again" do
       with_live_process do |owner|
-        run_binary([
-          "start", "--ledger-session-id", "41",
-          "--agent-id", "rs2", "--agent-type", "Explore",
-        ])
+        seed_start("rs2", 41_i64)
         seen_at("rs2", "2026-08-14 21:23:19")
         build_ledger_db([{41_i64, owner}])
         write_transcript("rs2", [
@@ -815,10 +720,7 @@ describe "CLI reconcile command", tags: "integration" do
 
     it "is found for a row without one, and kept until it goes quiet beside a newer copy" do
       with_live_process do |owner|
-        run_binary([
-          "start", "--ledger-session-id", "43",
-          "--agent-id", "tp2", "--agent-type", "Explore",
-        ])
+        seed_start("tp2", 43_i64)
         seen_at("tp2")
         build_ledger_db([{43_i64, owner}])
         write_transcript("tp2", [clean_record])
@@ -957,11 +859,7 @@ describe "CLI reconcile command", tags: "integration" do
 
     it "is looked for again when the saved one isn't there" do
       with_live_process do |owner|
-        run_binary([
-          "start", "--ledger-session-id", "44",
-          "--agent-id", "tp3", "--agent-type", "Explore",
-          "--parent-transcript-path", "/nowhere/session.jsonl",
-        ])
+        seed_start("tp3", 44_i64, parent_transcript_path: "/nowhere/session.jsonl")
         build_ledger_db([{44_i64, owner}])
         write_transcript("tp3", [clean_record])
         flush_wal
@@ -1017,10 +915,7 @@ describe "CLI reconcile command", tags: "integration" do
     writer = File.open(pipe, "r+")
 
     ["ot1", "ot2"].each do |agent_id|
-      run_binary([
-        "start", "--ledger-session-id", "46",
-        "--agent-id", agent_id, "--agent-type", "Explore",
-      ])
+      seed_start(agent_id, 46_i64)
       seen_at(agent_id)
     end
     GalaxyAgents::Database.save_transcript_path(46_i64, "ot2", pipe)
@@ -1033,7 +928,8 @@ describe "CLI reconcile command", tags: "integration" do
 
       sweep = Process.new(
         BINARY_PATH.to_s, ["reconcile"],
-        env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
+        # The spec process's own flag would stop the program running.
+        env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND, "GALAXY_AGENTS_SKIP_CLI" => nil},
         output: Process::Redirect::Close,
         error: Process::Redirect::Close,
       )
@@ -1058,10 +954,7 @@ describe "CLI reconcile command", tags: "integration" do
 
   it "reports a declared death under --dry-run without writing" do
     with_live_process do |owner|
-      run_binary([
-        "start", "--ledger-session-id", "10",
-        "--agent-id", "d1", "--agent-type", "Explore",
-      ])
+      seed_start("d1", 10_i64)
       build_ledger_db([{10_i64, owner}])
       write_transcript("d1", [error_record])
       flush_wal

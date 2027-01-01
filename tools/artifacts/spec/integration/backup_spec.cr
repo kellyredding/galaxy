@@ -26,11 +26,7 @@ describe "CLI backup command", tags: "integration" do
         File.write(SPEC_GALAXY_DIR / "config.json", shared_config)
 
         source = create_test_file("backup-cli.csv", "backup content")
-        run_binary([
-          "save", "--ledger-session-id", "1",
-          "--source-path", source, "--title", "Backup CLI",
-          "--artifact-type", "csv", "--mime-type", "text/csv",
-        ])
+        seed_artifact(source, "Backup CLI", "csv", "text/csv")
 
         result = run_binary(["backup", "--session-id", "1"])
 
