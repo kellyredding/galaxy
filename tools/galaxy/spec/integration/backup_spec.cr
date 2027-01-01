@@ -33,6 +33,33 @@ module BackupTestHelper
     env
   end
 
+  # `galaxy backups` inside the spec process, for a run that succeeds.
+  def self.backups_here(args = [] of String) : {String, String}
+    galaxy_here(["backups"] + args)
+  end
+
+  # Stand-ins where Galaxy itself looks for its tools, which a command run inside
+  # the spec process does, having read those paths as the process started.
+  def self.with_tools_here(&)
+    tools = Galaxy::BACKUP_TOOLS.map { |_, bin| bin }.to_a
+    raise "Refusing to write #{tools}" unless tools.all?(&.to_s.starts_with?(SPEC_GALAXY_DIR.to_s))
+    env = stub_env
+    begin
+      tools.each { |bin| write_stand_in(bin, TOOL_STAND_IN) }
+      yield env
+    ensure
+      tools.each { |bin| File.delete?(bin) }
+    end
+  end
+
+  # The app data folder a command run inside the spec process reads, made anew.
+  def self.app_data_here : Path
+    raise "Refusing to empty #{Galaxy::APP_SUPPORT_DIR}" unless Galaxy::APP_SUPPORT_DIR == SPEC_APP_SUPPORT
+    FileUtils.rm_rf(SPEC_APP_SUPPORT.to_s)
+    Dir.mkdir_p(SPEC_APP_SUPPORT)
+    SPEC_APP_SUPPORT
+  end
+
   # What each tool's stand-in was run with, a line per run.
   def self.calls(env : Hash(String, String)) : Hash(String, Array(String))
     TOOLS.values.to_h do |tool|
@@ -118,9 +145,7 @@ describe "galaxy backups" do
 
   describe "help (no subcommand)" do
     it "shows help when called with no args" do
-      exit_code, stdout, stderr =
-        BackupTestHelper.run_backups
-      exit_code.should eq(0)
+      stdout, stderr = BackupTestHelper.backups_here
       stderr.should be_empty
       stdout.should contain("galaxy backups")
       stdout.should contain("create")
@@ -130,9 +155,7 @@ describe "galaxy backups" do
     end
 
     it "shows help with help subcommand" do
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["help"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["help"])
       stdout.should contain("galaxy backups")
       stdout.should contain("--session-id")
       stdout.should contain("CONFIGURATION")
@@ -140,16 +163,12 @@ describe "galaxy backups" do
     end
 
     it "shows help with -h flag" do
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["-h"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["-h"])
       stdout.should contain("galaxy backups")
     end
 
     it "shows help with --help flag" do
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["--help"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["--help"])
       stdout.should contain("galaxy backups")
     end
   end
@@ -167,8 +186,8 @@ describe "galaxy backups" do
   end
 
   describe "create" do
-    it "invokes all 5 sub-tool backup commands" do
-      backup_dir = SPEC_GALAXY_DIR / "backups"
+    it "invokes all 4 sub-tool backup commands and copies app data files into backup dir" do
+      backup_dir = SPEC_GALAXY_DIR / "backups-all"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
 
@@ -196,52 +215,8 @@ describe "galaxy backups" do
       stdout.should contain("✓ timeline")
       stdout.should contain("✓ agents")
       stdout.should contain("4/4 tools")
-    end
 
-    it "passes --session-id value to sub-tools" do
-      backup_dir = SPEC_GALAXY_DIR / "backups-sid-custom"
-      Dir.mkdir_p(backup_dir)
-      BackupTestHelper.write_config(backup_dir)
-
-      stubs = BackupTestHelper.stub_env
-      app_dir = SPEC_GALAXY_DIR / "app-support-sid-custom"
-      BackupTestHelper.create_app_data(app_dir)
-
-      exit_code, _, _ =
-        BackupTestHelper.run_backups(
-          ["create", "--session-id", "42"],
-          extra_env: stubs.merge({
-            "GALAXY_APP_SUPPORT_DIR" => app_dir.to_s,
-          }),
-        )
-      exit_code.should eq(0)
-
-      BackupTestHelper.calls(stubs).each_value do |lines|
-        lines.should eq(["backup --session-id 42"])
-      end
-    end
-
-    it "copies app data files into backup dir" do
-      backup_dir = SPEC_GALAXY_DIR / "backups"
-      Dir.mkdir_p(backup_dir)
-      BackupTestHelper.write_config(backup_dir)
-
-      stubs = BackupTestHelper.stub_env
-      app_dir = SPEC_GALAXY_DIR / "app-support"
-      BackupTestHelper.create_app_data(app_dir)
-
-      today = Time.local.to_s("%Y-%m-%d")
-
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(
-          ["create"],
-          extra_env: stubs.merge({
-            "GALAXY_APP_SUPPORT_DIR" => app_dir.to_s,
-          }),
-        )
-      exit_code.should eq(0)
-
-      date_dir = backup_dir / today
+      date_dir = backup_dir / Time.local.to_s("%Y-%m-%d")
       Dir.exists?(date_dir).should be_true
 
       # Check each app data file was copied
@@ -261,32 +236,6 @@ describe "galaxy backups" do
       ).should eq(%({"sessions": []}))
 
       stdout.should contain("3 app files")
-    end
-
-    it "skips missing app data files" do
-      backup_dir = SPEC_GALAXY_DIR / "backups"
-      Dir.mkdir_p(backup_dir)
-      BackupTestHelper.write_config(backup_dir)
-
-      stubs = BackupTestHelper.stub_env
-
-      # Create app dir with only one file
-      app_dir = SPEC_GALAXY_DIR / "app-support-partial"
-      Dir.mkdir_p(app_dir)
-      File.write(
-        app_dir / "sessions.json",
-        "{}",
-      )
-
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(
-          ["create"],
-          extra_env: stubs.merge({
-            "GALAXY_APP_SUPPORT_DIR" => app_dir.to_s,
-          }),
-        )
-      exit_code.should eq(0)
-      stdout.should contain("1 app files")
     end
 
     it "continues when a tool fails" do
@@ -331,9 +280,7 @@ describe "galaxy backups" do
       BackupTestHelper.write_config(
         backup_dir, enabled: false)
 
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["create"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["create"])
       stdout.should contain("Backups are disabled")
       stdout.should contain("backups.enabled true")
     end
@@ -343,32 +290,25 @@ describe "galaxy backups" do
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
+        BackupTestHelper.create_app_data(BackupTestHelper.app_data_here)
 
-        stubs = BackupTestHelper.stub_env
-        app_dir = SPEC_GALAXY_DIR / "app-support-dry"
-        BackupTestHelper.create_app_data(app_dir)
+        BackupTestHelper.with_tools_here do |tools|
+          stdout, _ = BackupTestHelper.backups_here(["create", "--dry-run"])
 
-        exit_code, stdout, _ =
-          BackupTestHelper.run_backups(
-            ["create", "--dry-run"],
-            extra_env: stubs.merge({
-              "GALAXY_APP_SUPPORT_DIR" => app_dir.to_s,
-            }),
+          stdout.should contain("Dry run")
+          stdout.should contain("Backup directory:")
+          stdout.should contain("Tool backups:")
+          stdout.should contain(
+            "backup --session-id 0",
           )
-        exit_code.should eq(0)
-        stdout.should contain("Dry run")
-        stdout.should contain("Backup directory:")
-        stdout.should contain("Tool backups:")
-        stdout.should contain(
-          "backup --session-id 0",
-        )
-        stdout.should contain("App data copies:")
-        stdout.should contain("galaxy-app-sessions.json")
-        stdout.should contain("galaxy-app-settings.json")
-        stdout.should contain(
-          "galaxy-app-window-state.json",
-        )
-        BackupTestHelper.calls(stubs).values.flatten.should be_empty
+          stdout.should contain("App data copies:")
+          stdout.should contain("galaxy-app-sessions.json")
+          stdout.should contain("galaxy-app-settings.json")
+          stdout.should contain(
+            "galaxy-app-window-state.json",
+          )
+          BackupTestHelper.calls(tools).values.flatten.should be_empty
+        end
       end
 
       it "shows custom session-id in dry run" do
@@ -376,19 +316,9 @@ describe "galaxy backups" do
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
 
-        stubs = BackupTestHelper.stub_env
-        app_dir = SPEC_GALAXY_DIR / "app-support-dry-sid42"
-        BackupTestHelper.create_app_data(app_dir)
+        stdout, _ = BackupTestHelper.backups_here(
+          ["create", "--session-id", "42", "--dry-run"])
 
-        exit_code, stdout, _ =
-          BackupTestHelper.run_backups(
-            ["create", "--session-id", "42",
-             "--dry-run"],
-            extra_env: stubs.merge({
-              "GALAXY_APP_SUPPORT_DIR" => app_dir.to_s,
-            }),
-          )
-        exit_code.should eq(0)
         stdout.should contain(
           "backup --session-id 42",
         )
@@ -401,21 +331,10 @@ describe "galaxy backups" do
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
+        BackupTestHelper.app_data_here
 
-        stubs = BackupTestHelper.stub_env
+        stdout, _ = BackupTestHelper.backups_here(["create", "--dry-run"])
 
-        # Empty app dir — no files
-        app_dir = SPEC_GALAXY_DIR / "app-support-empty"
-        Dir.mkdir_p(app_dir)
-
-        exit_code, stdout, _ =
-          BackupTestHelper.run_backups(
-            ["create", "--dry-run"],
-            extra_env: stubs.merge({
-              "GALAXY_APP_SUPPORT_DIR" => app_dir.to_s,
-            }),
-          )
-        exit_code.should eq(0)
         stdout.should contain("skip: not found")
       end
 
@@ -424,11 +343,8 @@ describe "galaxy backups" do
         BackupTestHelper.write_config(
           backup_dir, enabled: false)
 
-        exit_code, stdout, _ =
-          BackupTestHelper.run_backups(
-            ["create", "--dry-run"],
-          )
-        exit_code.should eq(0)
+        stdout, _ = BackupTestHelper.backups_here(["create", "--dry-run"])
+
         stdout.should contain("Backups are disabled")
       end
     end
@@ -440,9 +356,7 @@ describe "galaxy backups" do
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
 
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["list"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["list"])
       stdout.should contain("No backups found")
     end
 
@@ -450,9 +364,7 @@ describe "galaxy backups" do
       backup_dir = SPEC_GALAXY_DIR / "nonexistent-dir"
       BackupTestHelper.write_config(backup_dir)
 
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["list"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["list"])
       stdout.should contain("No backups found")
     end
 
@@ -499,9 +411,7 @@ describe "galaxy backups" do
 
       BackupTestHelper.write_config(backup_dir)
 
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["list"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["list"])
 
       # Chronological order (oldest first)
       stdout.index("2026-04-03").not_nil!.should be < (
@@ -553,12 +463,7 @@ describe "galaxy backups" do
       BackupTestHelper.write_config(
         backup_dir, retention_days: 3)
 
-      exit_code, _, _ =
-        BackupTestHelper.run_backups(
-          ["prune"],
-          extra_env: BackupTestHelper.stub_env,
-        )
-      exit_code.should eq(0)
+      BackupTestHelper.backups_here(["prune"])
 
       Dir.exists?(old_dir).should be_false
       Dir.exists?(today_dir).should be_true
@@ -569,9 +474,7 @@ describe "galaxy backups" do
       BackupTestHelper.write_config(
         backup_dir, enabled: false)
 
-      exit_code, stdout, _ =
-        BackupTestHelper.run_backups(["prune"])
-      exit_code.should eq(0)
+      stdout, _ = BackupTestHelper.backups_here(["prune"])
       stdout.should contain("Backups are disabled")
     end
   end
@@ -579,22 +482,29 @@ describe "galaxy backups" do
   # The ledger's hooks ask for this at every session start, so it has to be
   # cheap and idempotent within a day, and must retry a day left incomplete.
   describe "create --if-due" do
-    it "tries again when a tool's backup is missing for today" do
+    it "tries again when a tool's backup is missing for today, " \
+       "passing --session-id to sub-tools and skipping missing app data files" do
       backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
       BackupTestHelper.write_config(backup_dir)
       today_dir = backup_dir / Time.local.to_s("%Y-%m-%d")
       Dir.mkdir_p(today_dir)
       %w[ledger artifacts timeline].each { |t| File.write(today_dir / "#{t}_3.db", "") }
       stubs = BackupTestHelper.stub_env
+      app_dir = SPEC_GALAXY_DIR / "app-support-partial"
+      Dir.mkdir_p(app_dir)
+      File.write(app_dir / "sessions.json", "{}")
 
-      exit_code, _, _ = BackupTestHelper.run_backups(
+      exit_code, stdout, _ = BackupTestHelper.run_backups(
         ["create", "--if-due", "--session-id", "7"],
-        extra_env: stubs,
+        extra_env: stubs.merge({"GALAXY_APP_SUPPORT_DIR" => app_dir.to_s}),
       )
       exit_code.should eq(0)
       BackupTestHelper.calls(stubs).each_value do |lines|
         lines.should eq(["backup --session-id 7"])
       end
+      stdout.should contain("1 app files")
+      File.exists?(today_dir / "galaxy-app-sessions.json").should be_true
+      File.exists?(today_dir / "galaxy-app-settings.json").should be_false
     end
 
     it "is due until today's folder holds every tool's backup" do

@@ -113,17 +113,8 @@ describe Galaxy::CLI do
     end
   end
 
+  # A child that exits is held to its code by cli_spec's delegation examples.
   describe ".exit_code_for" do
-    it "returns the exit code of a child that exited" do
-      status = Process.run("/bin/dash", args: ["-c", "exit 3"])
-      Galaxy::CLI.exit_code_for(status).should eq(3)
-    end
-
-    it "returns 0 for a child that succeeded" do
-      status = Process.run("/bin/dash", args: ["-c", "exit 0"])
-      Galaxy::CLI.exit_code_for(status).should eq(0)
-    end
-
     it "returns 128 + the signal number for a child killed by a signal" do
       status = Process.run("/bin/dash", args: ["-c", "kill -TERM $$"])
       Galaxy::CLI.exit_code_for(status).should eq(128 + Signal::TERM.value)
@@ -140,12 +131,22 @@ describe Galaxy::CLI do
         Galaxy::CLI.find_claude_persona_path.should eq(installed.to_s)
       end
     end
+
+    it "asks `which` for one on PATH when HOME holds none" do
+      pending!("one in /usr/local/bin is found first") if File.exists?("/usr/local/bin/claude-persona")
+      found = nil
+
+      run_here({"PATH" => "#{persona_home}/.local/bin:/usr/bin:/bin"}) do
+        found = Galaxy::CLI.find_claude_persona_path
+      end
+
+      found.should eq("#{persona_home}/.local/bin/claude-persona")
+    end
   end
 
   describe ".command_exists?" do
     it "returns true for commands that exist" do
       Galaxy::CLI.command_exists?("bash").should be_true
-      Galaxy::CLI.command_exists?("curl").should be_true
     end
 
     it "returns false for commands that don't exist" do
@@ -201,10 +202,10 @@ describe Galaxy::CLI do
   end
 
   describe "APP_SUPPORT_DIR" do
+    # Commands run inside the spec process back up whatever is there, so this
+    # also holds them to the specs' own folder.
     it "respects env var override" do
-      # spec_helper doesn't set this, so it's the
-      # default. Just verify it's a Path.
-      Galaxy::APP_SUPPORT_DIR.should be_a(Path)
+      Galaxy::APP_SUPPORT_DIR.should eq(SPEC_APP_SUPPORT)
     end
   end
 

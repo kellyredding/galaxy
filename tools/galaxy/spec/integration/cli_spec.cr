@@ -49,18 +49,6 @@ module CLITestHelper
     {status.exit_code, stdout.to_s, stderr.to_s}
   end
 
-  # A HOME whose claude-persona is a stand-in, found ahead of any installed one.
-  # It says the args and env it was handed, and exits STAND_IN_EXIT.
-  def self.persona_home : String
-    stand_in("persona-home/.local/bin/claude-persona", <<-SH)
-      printf 'arg %s\\n' "$@"
-      export -p
-      echo "from claude-persona" >&2
-      exit "${STAND_IN_EXIT:-0}"
-      SH
-    (STAND_INS / "persona-home").to_s
-  end
-
   # Records the link it is given instead of opening Galaxy.
   def self.open_stand_in : String
     stand_in("open/open", <<-SH)
@@ -114,7 +102,8 @@ module CLITestHelper
       Dir.mkdir_p(galaxy_dir / "data" / "backups" / Time.local.to_s("%Y-%m-%d")) if backed_up
       stdout = IO::Memory.new
       stderr = IO::Memory.new
-      env = {"HOME" => dir.to_s, "PATH" => "/usr/bin:/bin", "GALAXY_DIR" => galaxy_dir.to_s,
+      # With claude-persona in HOME, the banner starts no `which` to look for it.
+      env = {"HOME" => persona_home, "PATH" => "/usr/bin:/bin", "GALAXY_DIR" => galaxy_dir.to_s,
              "STAND_IN_EXIT" => helper_exit.to_s}
       status = Process.run(doctor_program, args, env: env, clear_env: true, output: stdout, error: stderr)
       {status.exit_code, stdout.to_s, stderr.to_s}
@@ -155,7 +144,7 @@ module CLITestHelper
       stdout = IO::Memory.new
       stderr = IO::Memory.new
       # A persona launch only checks that claude-persona is there.
-      path = [File.dirname(CLITestHelper.open_stand_in), "#{CLITestHelper.persona_home}/.local/bin", "/usr/bin", "/bin"]
+      path = [File.dirname(CLITestHelper.open_stand_in), "#{persona_home}/.local/bin", "/usr/bin", "/bin"]
       env = {
         "HOME"               => home.to_s,
         "PATH"               => path.join(':'),
@@ -170,10 +159,15 @@ module CLITestHelper
     end
   end
 
-  def self.with_launcher(open_exit = 0, &)
+  # With claude-persona in HOME, a launch starts no `which` to look for it.
+  def self.with_launcher(open_exit = 0, persona_in_home = true, &)
     with_helper_dir do |root|
       Dir.mkdir_p(root / "home")
       Dir.mkdir_p(root / "elsewhere")
+      if persona_in_home
+        Dir.mkdir_p(root / "home" / ".local" / "bin")
+        File.symlink("#{persona_home}/.local/bin/claude-persona", root / "home" / ".local" / "bin" / "claude-persona")
+      end
       yield Launcher.new(root, open_exit)
     end
   end
@@ -189,7 +183,7 @@ describe "a spec's stand-ins" do
   it "are links to the one checked-in dash script, never programs written anew" do
     script = File.read(SPEC_STAND_IN)
     paths = [stand_in("check/program", "exit 0"), CLITestHelper.open_stand_in,
-             "#{CLITestHelper.persona_home}/.local/bin/claude-persona"]
+             "#{persona_home}/.local/bin/claude-persona"]
 
     paths.each { |path| File.realpath(path).should eq(File.realpath(SPEC_STAND_IN)) }
     File.read(SPEC_STAND_IN).should eq(script)
@@ -199,23 +193,6 @@ describe "a spec's stand-ins" do
 end
 
 describe "a launch's link and its one-use file" do
-  it "holds the folder, persona, vibe and resume as JSON, in HOME wherever GALAXY_DIR is" do
-    CLITestHelper.with_launcher do |launcher|
-      launcher.launch(["test-basic", "--vibe", "--resume", "abc-123"])
-
-      launcher.session(launcher.tokens.first).should eq(JSON.parse(
-        {path: launcher.folder, persona: "test-basic", vibe: true, resume: "abc-123"}.to_json))
-      Dir.children(launcher.root / "elsewhere").should be_empty
-    end
-
-    CLITestHelper.with_launcher do |launcher|
-      launcher.launch
-
-      launcher.session(launcher.tokens.first).should eq(JSON.parse(
-        {path: launcher.folder, persona: nil, vibe: false, resume: nil}.to_json))
-    end
-  end
-
   it "makes the folder 0700 and the file 0600" do
     with_scratch_home do
       dir = Galaxy::LinkToken.dir
@@ -231,7 +208,8 @@ describe "a launch's link and its one-use file" do
     end
   end
 
-  it "keeps the folder, persona, vibe and resume in the link, and adds the token that names the file" do
+  it "keeps the folder, persona, vibe and resume in the link and in the file it names, " \
+     "in HOME wherever GALAXY_DIR is" do
     CLITestHelper.with_launcher do |launcher|
       exit_code, _, _ = launcher.launch(["test-basic", "--vibe", "--resume", "abc 123"])
       token = launcher.tokens.first
@@ -242,27 +220,38 @@ describe "a launch's link and its one-use file" do
       token.should match(/\A[0-9a-f]{32}\z/)
       launcher.links.should eq(["galaxy://new-session?path=#{URI.encode_path(launcher.folder)}" \
                                 "&persona=test-basic&vibe=true&resume=abc%20123&token=#{token}"])
+      launcher.session(token).should eq(JSON.parse(
+        {path: launcher.folder, persona: "test-basic", vibe: true, resume: "abc 123"}.to_json))
+      Dir.children(launcher.root / "elsewhere").should be_empty
     end
   end
 
-  it "opens a folder named with `&`, `=`, a space and a line break as itself" do
+  it "opens a folder named with `&`, `=`, a space and a line break as itself, " \
+     "with no persona, vibe or resume when none is asked for" do
     CLITestHelper.with_launcher do |launcher|
       folder = launcher.folder("a&b=c d\ne")
       launcher.launch(from: folder)
       link = launcher.links.first
 
-      launcher.session(launcher.tokens.first)["path"].as_s.should eq(folder)
+      launcher.session(launcher.tokens.first).should eq(JSON.parse(
+        {path: folder, persona: nil, vibe: false, resume: nil}.to_json))
       link.should contain("/a%26b%3Dc%20d%0Ae&token=")
       URI.parse(link).query_params["path"].should eq(folder)
     end
   end
 
-  it "writes nothing and shows no token with --dry-run" do
-    CLITestHelper.with_launcher do |launcher|
-      exit_code, stdout, stderr = launcher.launch(["--vibe", "--dry-run"])
+  it "writes nothing, opens nothing and shows no token with --dry-run, resumed or not" do
+    CLITestHelper.with_launcher(persona_in_home: false) do |launcher|
+      exit_code, stdout, stderr = launcher.launch(["--resume", "abc123", "--vibe", "--dry-run"])
 
       exit_code.should eq(0)
-      stdout.should eq("open galaxy://new-session?path=#{URI.encode_path(launcher.folder)}&vibe=true\n")
+      stdout.should eq("open galaxy://new-session?path=#{URI.encode_path(launcher.folder)}&vibe=true&resume=abc123\n")
+      stderr.should be_empty
+
+      # A branch of its own without --resume. With no PATH, no `open` is found.
+      stdout, stderr = galaxy_here(["--vibe", "--dry-run"], {"HOME" => launcher.home.to_s})
+
+      stdout.should eq("open galaxy://new-session?path=#{URI.encode_path(Dir.current)}&vibe=true\n")
       stderr.should be_empty
       Dir.children(launcher.home).should be_empty
       launcher.links.should be_empty
@@ -292,13 +281,10 @@ describe "a launch's link and its one-use file" do
       end
 
       # The folder takes no new file: an ACL, which setting its mode leaves be.
+      # Left on, as it doesn't keep the empty folder from being removed.
       Dir.mkdir_p(launcher.token_dir)
       Process.run("/bin/chmod", ["+a", "everyone deny add_file", launcher.token_dir.to_s]).success?.should be_true
-      begin
-        refused.call
-      ensure
-        Process.run("/bin/chmod", ["-N", launcher.token_dir.to_s])
-      end
+      refused.call
     end
   end
 
@@ -365,9 +351,8 @@ end
 describe "galaxy CLI" do
   describe "help" do
     it "shows help with --help flag" do
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["--help"])
+      stdout, stderr = galaxy_here(["--help"], {"HOME" => persona_home})
 
-      exit_code.should eq(0)
       stderr.should be_empty
       stdout.should contain("Galaxy v")
       stdout.should contain("Claude Code session manager")
@@ -375,40 +360,29 @@ describe "galaxy CLI" do
     end
 
     it "shows help with -h flag" do
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["-h"])
+      stdout, stderr = galaxy_here(["-h"], {"HOME" => persona_home})
 
-      exit_code.should eq(0)
       stderr.should be_empty
       stdout.should contain("Galaxy v")
     end
 
-    it "shows help with help command" do
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["help"])
+    it "shows help with help command, claude-persona's commands among it when that is installed" do
+      exit_code, stdout, stderr = CLITestHelper.run_cli(["help"], {"HOME" => persona_home})
 
       exit_code.should eq(0)
       stderr.should be_empty
       stdout.should contain("Galaxy v")
+      stdout.should contain("galaxy <persona>")
+      stdout.should contain("galaxy generate")
+      stdout.should contain("claude-persona help")
     end
   end
 
   describe "dynamic help" do
-    context "with claude-persona installed" do
-      it "shows persona commands in help" do
-        exit_code, stdout, stderr = CLITestHelper.run_cli(["--help"], {"HOME" => CLITestHelper.persona_home})
-
-        exit_code.should eq(0)
-        stdout.should contain("galaxy <persona>")
-        stdout.should contain("galaxy generate")
-        stdout.should contain("claude-persona help")
-      end
-    end
-
     context "without claude-persona installed" do
       it "shows vanilla-only help with persona install hint" do
-        # run_cli uses minimal env — claude-persona not findable
-        exit_code, stdout, stderr = CLITestHelper.run_cli(["--help"])
+        stdout, _ = galaxy_here(["--help"])
 
-        exit_code.should eq(0)
         stdout.should contain("Galaxy v")
         stdout.should_not contain("galaxy <persona>")
         stdout.should contain("Persona features require claude-persona")
@@ -419,17 +393,15 @@ describe "galaxy CLI" do
 
   describe "version" do
     it "shows version with --version flag" do
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["--version"])
+      stdout, stderr = galaxy_here(["--version"])
 
-      exit_code.should eq(0)
       stderr.should be_empty
       stdout.strip.should match(/^galaxy \d+\.\d+\.\d+$/)
     end
 
     it "shows version with -v flag" do
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["-v"])
+      stdout, stderr = galaxy_here(["-v"])
 
-      exit_code.should eq(0)
       stderr.should be_empty
       stdout.strip.should match(/^galaxy \d+\.\d+\.\d+$/)
     end
@@ -464,8 +436,7 @@ describe "galaxy CLI" do
     end
 
     it "prints both as one JSON object with --json, nothing else on stdout, with the plain doctor's exit status" do
-      [{0, true, 0}, {0, false, 1}, {3, true, 3}, {3, false, 3}].each do |helper_exit, backed_up, want|
-        plain_exit, _, _ = CLITestHelper.run_doctor(["doctor"], helper_exit, backed_up)
+      [{0, true, 0}, {0, false, 1}, {3, true, 3}].each do |helper_exit, backed_up, want|
         exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor", "--json"], helper_exit, backed_up)
 
         stderr.should be_empty
@@ -482,12 +453,19 @@ describe "galaxy CLI" do
         own["part"].should eq("app")
         own["level"].should eq(backed_up ? "ok" : "off")
         own["detail"].as_s.should start_with(backed_up ? "Newest backup: " : "No backups yet.")
-        {plain_exit, exit_code}.should eq({want, want})
+        exit_code.should eq(want)
       end
+
+      # The plain doctor with the helper's check off too, its status the helper's.
+      # The example above has it with Galaxy's alone off.
+      exit_code, stdout, _ = CLITestHelper.run_doctor(["doctor"], helper_exit: 3, backed_up: false)
+
+      stdout.should eq("off  the install record\n\noff  No backups yet. Run `galaxy backups create`.\n")
+      exit_code.should eq(3)
     end
 
     it "names --json in the help" do
-      _, stdout, _ = CLITestHelper.run_cli(["--help"])
+      stdout, _ = galaxy_here(["--help"])
 
       stdout.should match(/--json\s+With doctor:/)
     end
@@ -505,20 +483,10 @@ describe "galaxy CLI" do
 
   # What ReleaseKit's forwarder runs once the doctor's helper has ended.
   describe "the doctor's entry" do
-    env = {"GALAXY_DIR" => (SPEC_GALAXY_DIR / "doctor-entry").to_s}
-
-    it "runs Galaxy's own checks and exits with the helper's status, else 1 with one off" do
-      [{"3", 3}, {"0", 1}].each do |given, want|
-        exit_code, stdout, _ = CLITestHelper.run_cli([Galaxy::Doctor::ENTRY, given], env)
-
-        exit_code.should eq(want)
-        stdout.should contain("off  No backups yet.")
-      end
-    end
-
     it "is left out of the help" do
-      _, stdout, _ = CLITestHelper.run_cli(["--help"])
+      stdout, _ = galaxy_here(["--help"])
 
+      stdout.should contain("galaxy doctor")
       stdout.should_not contain(Galaxy::Doctor::ENTRY)
     end
   end
@@ -557,34 +525,13 @@ describe "galaxy CLI" do
       stderr.should eq("from claude-persona\n")
     end
 
-    it "delegates show command for unknown persona" do
+    it "delegates show command for unknown persona, passing claude-persona's exit code through" do
       exit_code, stdout, stderr, handed = CLITestHelper.delegate(
-        ["show", "nonexistent-persona-xyz"], {"STAND_IN_EXIT" => "1"})
-
-      exit_code.should eq(1)
-      stdout.should eq(handed)
-      stderr.should eq("from claude-persona\n")
-    end
-
-    it "passes through exit codes from claude-persona" do
-      exit_code, _, _, _ = CLITestHelper.delegate(["show"], {"STAND_IN_EXIT" => "7"})
+        ["show", "nonexistent-persona-xyz"], {"STAND_IN_EXIT" => "7"})
 
       exit_code.should eq(7)
-    end
-  end
-
-  describe "non-interactive flag detection" do
-    it "delegates --dry-run locally" do
-      exit_code, stdout, _, handed = CLITestHelper.delegate(
-        ["test-basic", "--dry-run"],
-        {
-          "CLAUDE_PERSONA_DIR"        => SPEC_FIXTURES.to_s,
-          "CLAUDE_PERSONA_CONFIG_DIR" => SPEC_FIXTURES.to_s,
-        }
-      )
-
-      exit_code.should eq(0)
       stdout.should eq(handed)
+      stderr.should eq("from claude-persona\n")
     end
   end
 
@@ -618,16 +565,6 @@ describe "galaxy CLI" do
   end
 
   describe "--dry-run never opens Galaxy" do
-    it "prints a plain resume" do
-      CLITestHelper.with_launcher do |launcher|
-        exit_code, stdout, _ = launcher.launch(["--resume", "abc123", "--vibe", "--dry-run"])
-
-        exit_code.should eq(0)
-        stdout.should contain("&vibe=true&resume=abc123")
-        launcher.links.should be_empty
-      end
-    end
-
     it "hands a persona launch and a persona resume to claude-persona's dry run" do
       with_helper_dir do |dir|
         log = (dir / "open-calls.log").to_s

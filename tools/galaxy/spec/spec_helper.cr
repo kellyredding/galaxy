@@ -22,8 +22,72 @@ SPEC_FIXTURES = SPEC_GALAXY_DIR / "fixtures"
 FileUtils.cp_r((Path[__DIR__] / "fixtures").to_s, SPEC_FIXTURES.to_s)
 ENV["CLAUDE_PERSONA_DIR"] = SPEC_FIXTURES.to_s
 
+# A command run inside the spec process reads these from it, so none may name the
+# real Galaxy's sockets, tools or app data. Unset, sockets and tools fall in GALAXY_DIR.
+%w[GALAXY_SOCKET_PATH GALAXY_WATCH_SOCKET_PATH GALAXY_LEDGER_BIN GALAXY_ARTIFACTS_BIN
+  GALAXY_TIMELINE_BIN GALAXY_AGENTS_BIN GALAXY_SESSION_TOKEN GALAXY_MARKER_TOKEN].each { |name| ENV.delete(name) }
+SPEC_APP_SUPPORT = SPEC_GALAXY_DIR / "app-support"
+ENV["GALAXY_APP_SUPPORT_DIR"] = SPEC_APP_SUPPORT.to_s
+
+lib LibC
+  fun dup(fd : Int) : Int
+end
+
+module SpecHere
+  # While a command runs here: the specs' own stderr, and the file it writes to.
+  class_property running : {IO::FileDescriptor, String}?
+end
+
+# An `exit` in a command run here would end the specs, as a pass if its status
+# were 0. Registered ahead of the specs' own hook, so that `exit` runs it.
+at_exit do |status|
+  if here = SpecHere.running
+    STDERR.flush
+    here[0].puts "A command run inside the spec process exited #{status}: #{File.read(here[1])}"
+    here[0].flush
+    LibC._exit(70)
+  end
+end
+
 require "spec"
 require "../src/galaxy"
+
+# Runs the block inside the spec process as a program of its own would be run: a
+# HOME holding nothing, no PATH, and the env given. Returns what it wrote. Only
+# for a command that returns, or raises: one that exits ends the specs.
+def run_here(env = {} of String => String, &) : {String, String}
+  env = {"HOME" => SPEC_EMPTY_HOME.to_s, "PATH" => ""}.merge(env)
+  before = env.keys.map { |name| {name, ENV[name]?} }
+  output = File.tempfile("galaxy-spec-output")
+  error = File.tempfile("galaxy-spec-error")
+  STDOUT.flush
+  STDERR.flush
+  own_stdout = IO::FileDescriptor.new(LibC.dup(STDOUT.fd))
+  own_stderr = IO::FileDescriptor.new(LibC.dup(STDERR.fd))
+  Galaxy::SocketClient.reset_unacknowledging
+  begin
+    env.each { |name, value| ENV[name] = value }
+    STDOUT.reopen(output)
+    STDERR.reopen(error)
+    SpecHere.running = {own_stderr, error.path}
+    yield
+    STDOUT.flush
+    STDERR.flush
+    {File.read(output.path), File.read(error.path)}
+  ensure
+    SpecHere.running = nil
+    STDOUT.reopen(own_stdout)
+    STDERR.reopen(own_stderr)
+    {own_stdout, own_stderr, output, error}.each(&.close)
+    {output, error}.each { |file| File.delete?(file.path) }
+    before.each { |name, value| ENV[name] = value }
+  end
+end
+
+# `galaxy` with these words, inside the spec process.
+def galaxy_here(args : Array(String), env = {} of String => String) : {String, String}
+  run_here(env) { Galaxy::CLI.run(args.dup) }
+end
 
 def galaxy_binary(path : String = File.expand_path("../build/galaxy", __DIR__)) : String
   raise "The galaxy program isn't built (no #{path}). Run `make dev` first." unless File.exists?(path)
@@ -51,6 +115,18 @@ def stand_in(name : String, body : String) : String
   path = STAND_INS / name
   write_stand_in(path, body) unless File.symlink?(path)
   path.to_s
+end
+
+# A HOME whose claude-persona is a stand-in, found ahead of any installed one.
+# It says the args and env it was handed, and exits STAND_IN_EXIT.
+def persona_home : String
+  stand_in("persona-home/.local/bin/claude-persona", <<-SH)
+    printf 'arg %s\\n' "$@"
+    export -p
+    echo "from claude-persona" >&2
+    exit "${STAND_IN_EXIT:-0}"
+    SH
+  (STAND_INS / "persona-home").to_s
 end
 
 def with_scratch_home(&)

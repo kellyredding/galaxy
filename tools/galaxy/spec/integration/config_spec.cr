@@ -37,6 +37,11 @@ module ConfigTestHelper
     {status.exit_code, stdout.to_s, stderr.to_s}
   end
 
+  # The same inside the spec process, for a run that succeeds.
+  def self.config_here(args : Array(String) = [] of String) : {String, String}
+    galaxy_here(["config"] + args)
+  end
+
   # Reset config to defaults between tests
   def self.reset_config
     config_file = SPEC_GALAXY_DIR / "config.json"
@@ -69,10 +74,7 @@ describe "galaxy config" do
 
   describe "help" do
     it "shows config documentation" do
-      exit_code, stdout, stderr = ConfigTestHelper.run_config(
-        ["help"],
-      )
-      exit_code.should eq(0)
+      stdout, stderr = ConfigTestHelper.config_here(["help"])
       stderr.should be_empty
       stdout.should contain("galaxy config")
       stdout.should contain("AVAILABLE SETTINGS")
@@ -82,45 +84,38 @@ describe "galaxy config" do
     end
 
     it "shows help with -h flag" do
-      exit_code, stdout, _ = ConfigTestHelper.run_config(["-h"])
-      exit_code.should eq(0)
+      stdout, _ = ConfigTestHelper.config_here(["-h"])
       stdout.should contain("galaxy config")
     end
 
     it "shows help with --help flag" do
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["--help"],
-      )
-      exit_code.should eq(0)
+      stdout, _ = ConfigTestHelper.config_here(["--help"])
       stdout.should contain("galaxy config")
     end
   end
 
   describe "set" do
     it "sets backups.enabled to false" do
-      exit_code, stdout, stderr = ConfigTestHelper.run_config(
+      stdout, stderr = ConfigTestHelper.config_here(
         ["set", "backups.enabled", "false"],
       )
-      exit_code.should eq(0)
       stderr.should be_empty
       stdout.should contain("Set backups.enabled = false")
       Galaxy::SharedConfig.load.backups.enabled.should be_false
     end
 
     it "sets backups.retention_days" do
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
+      stdout, _ = ConfigTestHelper.config_here(
         ["set", "backups.retention_days", "14"],
       )
-      exit_code.should eq(0)
       stdout.should contain("Set backups.retention_days = 14")
       Galaxy::SharedConfig.load.backups.retention_days.should eq(14)
     end
 
     it "sets backups.path" do
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
+      stdout, _ = ConfigTestHelper.config_here(
         ["set", "backups.path", "/custom/path"],
       )
-      exit_code.should eq(0)
       stdout.should contain("Set backups.path = /custom/path")
       Galaxy::SharedConfig.load.backups.path.should eq("/custom/path")
     end
@@ -144,10 +139,9 @@ describe "galaxy config" do
 
   describe "get" do
     it "gets backups.enabled" do
-      exit_code, stdout, stderr = ConfigTestHelper.run_config(
+      stdout, stderr = ConfigTestHelper.config_here(
         ["get", "backups.enabled"],
       )
-      exit_code.should eq(0)
       stderr.should be_empty
       stdout.strip.should eq("true")
     end
@@ -177,10 +171,7 @@ describe "galaxy config" do
       config.save
 
       # Then reset
-      exit_code, stdout, stderr = ConfigTestHelper.run_config(
-        ["reset"],
-      )
-      exit_code.should eq(0)
+      stdout, stderr = ConfigTestHelper.config_here(["reset"])
       stderr.should be_empty
       stdout.should contain("Configuration reset to defaults")
 
@@ -192,10 +183,7 @@ describe "galaxy config" do
 
   describe "path" do
     it "shows config file location" do
-      exit_code, stdout, stderr = ConfigTestHelper.run_config(
-        ["path"],
-      )
-      exit_code.should eq(0)
+      stdout, stderr = ConfigTestHelper.config_here(["path"])
       stderr.should be_empty
       stdout.strip.should contain("config.json")
     end
@@ -221,8 +209,7 @@ describe "galaxy config" do
       config.save
 
       # Show should reflect all changes
-      exit_code, stdout, _ = ConfigTestHelper.run_config
-      exit_code.should eq(0)
+      stdout, _ = ConfigTestHelper.config_here
 
       parsed = JSON.parse(stdout)
       parsed["backups"]["enabled"].as_bool.should be_false

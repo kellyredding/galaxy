@@ -178,6 +178,47 @@ ensure
   watch.try(&.close)
 end
 
+# The client `watch layout` runs, in the spec process: live only, saying when it
+# connects and disconnects, its pauses between tries cut short.
+private def layout_client(watch : MadeUpWatch, output : IO, events : String? = nil) : Galaxy::WatchClient
+  Galaxy::WatchClient.new(
+    "layout", output, Galaxy::EventFilter.new(events),
+    ->(_cursor : Int64) { ([] of Galaxy::WatchLine).as(Array(Galaxy::WatchLine)?) },
+    -> { nil.as(Int64?) },
+    socket_path: watch.path,
+    deadline: Time.monotonic + LIMIT,
+    sleeper: ->(_span : Time::Span) { sleep(5.milliseconds); nil },
+    log: IO::Memory.new,
+    announces_connection: true,
+  )
+end
+
+# What watched_types gets from the program, asked of that client instead.
+private def client_types(events : String) : Array(String)
+  watch = MadeUpWatch.new.listen
+  output = IO::Memory.new
+  ended = Channel(Galaxy::WatchClient::Outcome).new(1)
+  spawn { ended.send(layout_client(watch, output, events).run) }
+  2.times do
+    client = watch.subscribed
+    client.puts CHANGED
+    client.close
+  end
+  watch.refuse
+  ended.receive.should eq(Galaxy::WatchClient::Outcome::Failed)
+  output.to_s.lines.map { |l| JSON.parse(l)["type"].as_s }
+ensure
+  watch.try(&.close)
+end
+
+# What `session move` refuses with, asked inside the spec process: its own entry
+# raises, and only `galaxy session`'s rescue turns that into an exit.
+private def move_refusal(args : Array(String), env) : Galaxy::SessionCLI::Failure
+  expect_raises(Galaxy::SessionCLI::Failure) do
+    run_here(env) { Galaxy::SidebarCLI.session_move(args.dup) }
+  end
+end
+
 private GUIDANCE = "Read `galaxy session layout` before moving anything in the sidebar. Ask\n" \
                    "the user before a sweeping change (several moves, or rearranging sections\n" \
                    "you didn't make) and before any --force."
@@ -185,7 +226,7 @@ private GUIDANCE = "Read `galaxy session layout` before moving anything in the s
 describe "galaxy session's sidebar commands" do
   describe "help" do
     it "opens galaxy session --help with the guidance" do
-      _, stdout, _ = galaxy(["session", "--help"])
+      stdout, _ = galaxy_here(["session", "--help"])
       stdout.lines[2..4].join("\n").should eq(GUIDANCE)
       stdout.should contain("galaxy session layout  [--as NAME] [--json]")
       stdout.should contain("galaxy session move    <id> (--under MARKER [--first|--last] | --after ITEM | --first | --last)")
@@ -194,15 +235,15 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "opens galaxy marker --help with the guidance" do
-      _, stdout, _ = galaxy(["marker", "--help"])
+      stdout, _ = galaxy_here(["marker", "--help"])
       stdout.lines[2..4].join("\n").should eq(GUIDANCE)
       stdout.should contain("galaxy marker new    --as OWNER")
       stdout.should contain("ask the user first, then run it again with --force")
     end
 
     it "lists marker in galaxy's own help" do
-      _, stdout, _ = galaxy(["help"])
-      stdout.should contain("galaxy marker")
+      galaxy_here(["help"])[0].should contain("galaxy marker")
+      galaxy_here(["help"], {"HOME" => persona_home})[0].should contain("galaxy marker")
     end
 
     it "names each field of a session's row, and says when each is null" do
@@ -257,8 +298,7 @@ describe "galaxy session's sidebar commands" do
   describe "layout" do
     it "prints the sidebar as JSON, asking with the caller's name" do
       fake = FakeSidebar.new
-      code, stdout, _ = galaxy(["session", "layout", "--as", "lead", "--json"], {"GALAXY_SOCKET_PATH" => fake.path})
-      code.should eq(0)
+      stdout, _ = galaxy_here(["session", "layout", "--as", "lead", "--json"], {"GALAXY_SOCKET_PATH" => fake.path})
       JSON.parse(stdout)["items"].as_a.size.should eq(3)
       fake.detail("sidebar.layout")["as"].as_s.should eq("lead")
     ensure
@@ -267,8 +307,7 @@ describe "galaxy session's sidebar commands" do
 
     it "prints every field of every item as it received it" do
       fake = FakeSidebar.new
-      code, stdout, _ = galaxy(["session", "layout", "--json"], {"GALAXY_SOCKET_PATH" => fake.path})
-      code.should eq(0)
+      stdout, _ = galaxy_here(["session", "layout", "--json"], {"GALAXY_SOCKET_PATH" => fake.path})
       JSON.parse(stdout)["items"].should eq(JSON.parse(LAYOUT)["items"])
     ensure
       fake.try(&.close)
@@ -309,9 +348,8 @@ describe "galaxy session's sidebar commands" do
 
     it "resolves short ids from the layout, asking once" do
       fake = FakeSidebar.new
-      code, _, _ = galaxy(["session", "move", "00000abc", "--after", "123000"],
+      galaxy_here(["session", "move", "00000abc", "--after", "123000"],
         {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_SESSION_TOKEN" => "env-token"})
-      code.should eq(0)
       fake.events.should eq(["sidebar.layout", "sidebar.session.move"])
       detail = fake.detail("sidebar.session.move")
       detail["id"].as_s.should eq(SESSION)
@@ -323,7 +361,7 @@ describe "galaxy session's sidebar commands" do
 
     it "sends --force and the caller's name, and the sidebar's ends alone" do
       fake = FakeSidebar.new
-      galaxy(["session", "move", OTHER, "--last", "--force", "--as", "lead"], {"GALAXY_SOCKET_PATH" => fake.path})
+      galaxy_here(["session", "move", OTHER, "--last", "--force", "--as", "lead"], {"GALAXY_SOCKET_PATH" => fake.path})
       detail = fake.detail("sidebar.session.move")
       detail["force"].as_bool.should be_true
       detail["as"].as_s.should eq("lead")
@@ -346,9 +384,9 @@ describe "galaxy session's sidebar commands" do
 
     it "exits 5 while the user is dragging" do
       fake = FakeSidebar.new(%({"ok":false,"error":"The user is dragging in the sidebar; try again in a moment","error_type":"sidebar_busy"}))
-      code, _, err = galaxy(["session", "move", SESSION, "--first", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
-      code.should eq(5)
-      err.should contain("try again in a moment")
+      refusal = move_refusal([SESSION, "--first", "--token", "t"], {"GALAXY_SOCKET_PATH" => fake.path})
+      refusal.exit_code.should eq(5)
+      refusal.message.to_s.should contain("try again in a moment")
     ensure
       fake.try(&.close)
     end
@@ -356,11 +394,12 @@ describe "galaxy session's sidebar commands" do
     it "refuses a missing, doubled or contradictory place before asking Galaxy" do
       fake = FakeSidebar.new
       env = {"GALAXY_SOCKET_PATH" => fake.path}
-      galaxy(["session", "move", SESSION, "--token", "t"], env)[2].should contain("move needs a place")
-      galaxy(["session", "move", SESSION, "--first", "--last"], env)[2].should contain("--first or --last, not both")
-      galaxy(["session", "move", SESSION, "--under", MARKER, "--after", OTHER], env)[2].should contain("--under or --after, not both")
-      galaxy(["session", "move", SESSION, "--after", OTHER, "--first"], env)[2].should contain("--after places it already")
-      galaxy(["session", "move", "--first"], env)[2].should contain("move needs a session id")
+      refused = ->(args : Array(String)) { move_refusal(args, env).message.to_s }
+      refused.call([SESSION, "--token", "t"]).should contain("move needs a place")
+      refused.call([SESSION, "--first", "--last"]).should contain("--first or --last, not both")
+      refused.call([SESSION, "--under", MARKER, "--after", OTHER]).should contain("--under or --after, not both")
+      refused.call([SESSION, "--after", OTHER, "--first"]).should contain("--after places it already")
+      refused.call(["--first"]).should contain("move needs a session id")
       fake.requests.should be_empty
     ensure
       fake.try(&.close)
@@ -368,12 +407,13 @@ describe "galaxy session's sidebar commands" do
 
     it "refuses a short id that names nothing of its kind" do
       fake = FakeSidebar.new
-      code, _, err = galaxy(["session", "move", "DEF00000", "--first"], {"GALAXY_SOCKET_PATH" => fake.path})
-      code.should eq(1)
-      err.should contain("no session's id starts or ends with 'DEF00000'")
-      code, _, err = galaxy(["session", "move", SESSION, "--under", "ABC00000"], {"GALAXY_SOCKET_PATH" => fake.path})
-      code.should eq(1)
-      err.should contain("--under: no marker's id starts or ends with 'ABC00000'")
+      env = {"GALAXY_SOCKET_PATH" => fake.path}
+      refusal = move_refusal(["DEF00000", "--first"], env)
+      refusal.exit_code.should eq(1)
+      refusal.message.to_s.should contain("no session's id starts or ends with 'DEF00000'")
+      refusal = move_refusal([SESSION, "--under", "ABC00000"], env)
+      refusal.exit_code.should eq(1)
+      refusal.message.to_s.should contain("--under: no marker's id starts or ends with 'ABC00000'")
     ensure
       fake.try(&.close)
     end
@@ -382,9 +422,8 @@ describe "galaxy session's sidebar commands" do
   describe "session new --under" do
     it "files the new session under the marker" do
       fake = FakeSidebar.new(%({"ok":true,"id":"#{SESSION}","token":"t0k","marker_id":"#{MARKER}"}))
-      code, stdout, _ = galaxy(["session", "new", "--as", "lead", "--dir", "/tmp", "--under", "DEF000", "--no-wait"],
+      stdout, _ = galaxy_here(["session", "new", "--as", "lead", "--dir", "/tmp", "--under", "DEF000", "--no-wait"],
         {"GALAXY_SOCKET_PATH" => fake.path})
-      code.should eq(0)
       fake.events.should eq(["sidebar.layout", "session.create"])
       fake.detail("session.create")["placement"].should eq(JSON.parse(%({"under":"#{MARKER}"})))
       JSON.parse(stdout)["marker_id"].as_s.should eq(MARKER)
@@ -411,7 +450,7 @@ describe "galaxy session's sidebar commands" do
 
     it "new leaves the place to Galaxy when none is given" do
       fake = FakeSidebar.new
-      galaxy(["marker", "new", "--as", "lead", "--emoji", "🔍"], {"GALAXY_SOCKET_PATH" => fake.path})
+      galaxy_here(["marker", "new", "--as", "lead", "--emoji", "🔍"], {"GALAXY_SOCKET_PATH" => fake.path})
       fake.detail("sidebar.marker.create")["placement"]?.should be_nil
     ensure
       fake.try(&.close)
@@ -443,7 +482,8 @@ describe "galaxy session's sidebar commands" do
 
     it "move sends the place; it needs one, and takes no --under" do
       fake = FakeSidebar.new
-      galaxy(["marker", "move", MARKER, "--first", "--force"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, _, _ = galaxy(["marker", "move", MARKER, "--first", "--force"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code.should eq(0)
       detail = fake.detail("sidebar.marker.move")
       detail["placement"].should eq(JSON.parse(%({"at":"first"})))
       detail["force"].as_bool.should be_true
@@ -567,33 +607,49 @@ describe "galaxy session's sidebar commands" do
       watch.try(&.close)
     end
 
-    {"connected", "changed", "disconnected"}.each do |state|
-      it "ends with 0 when its reader has gone, found while printing layout:#{state}" do
+    it "ends with 0 when its reader has gone, found while printing layout:connected" do
+      watch = MadeUpWatch.new.listen
+      run = PipedGalaxy.new(["session", "watch", "layout"], watch)
+      client, _ = watch.accept
+      run.output.close
+      client.puts %({"v":1,"subscribed":"layout"})
+      code, _, complaints = run.finish
+      code.should eq(0)
+      complaints.should eq("")
+    ensure
+      run.try(&.stop)
+      watch.try(&.close)
+    end
+
+    # The example above has the program exit 0 on this outcome.
+    {"changed", "disconnected"}.each do |state|
+      it "ends its run when its reader has gone, found while printing layout:#{state}" do
         watch = MadeUpWatch.new.listen
-        run = PipedGalaxy.new(["session", "watch", "layout"], watch)
+        reader, writer = IO.pipe
+        reader.read_timeout = LIMIT
+        ended = Channel(Galaxy::WatchClient::Outcome).new(1)
+        spawn { ended.send(layout_client(watch, writer).run) }
         client, _ = watch.accept
-        run.output.close if state == "connected"
         client.puts %({"v":1,"subscribed":"layout"})
-        unless state == "connected"
-          run.line.should match(own_line("connected"))
-          run.output.close
-          state == "changed" ? client.puts(CHANGED) : client.close
-        end
-        code, _, complaints = run.finish
-        code.should eq(0)
-        complaints.should eq("")
+        (reader.gets || "").should match(own_line("connected"))
+        reader.close
+        state == "changed" ? client.puts(CHANGED) : client.close
+        ended.receive.should eq(Galaxy::WatchClient::Outcome::OutputClosed)
       ensure
-        run.try(&.stop)
+        writer.try(&.close) rescue nil
+        client.try(&.close)
         watch.try(&.close)
       end
     end
 
     it "filters all three types with --events" do
-      watched_types("layout:changed").should eq(["layout:changed", "layout:changed"])
+      # The program shows --events reaching this stream, and the client it runs,
+      # asked directly, what else a filter lets through.
       watched_types("layout:connected,layout:disconnected").should eq(
         ["layout:connected", "layout:disconnected", "layout:connected", "layout:disconnected"])
-      watched_types("layout:*").size.should eq(6)
-      watched_types("lock:*").should be_empty
+      client_types("layout:changed").should eq(["layout:changed", "layout:changed"])
+      client_types("layout:*").size.should eq(6)
+      client_types("lock:*").should be_empty
     end
 
     it "refuses --after, since the layout has no timeline" do
