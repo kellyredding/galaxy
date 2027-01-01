@@ -24,9 +24,8 @@ describe Galaxy::CLI do
     end
 
     it "is the version in shard.yml" do
-      shards = IO::Memory.new
-      Process.run("shards", ["version", File.join(__DIR__, "../..")], output: shards)
-      Galaxy::VERSION.should eq(shards.to_s.strip)
+      shard = File.read(File.join(__DIR__, "../../shard.yml"))
+      Galaxy::VERSION.should eq(shard.match!(/^version: *"?([\d.]+)"?\s*$/m)[1])
     end
 
     it "is the suite's version in the repository's VERSION" do

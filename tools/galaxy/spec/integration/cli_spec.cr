@@ -88,41 +88,42 @@ module CLITestHelper
     {status.exit_code, stdout.to_s, stderr.to_s, handed}
   end
 
-  # A stand-in `open`, first on PATH, that records its arguments instead of
-  # opening Galaxy. Yields the PATH to run with and the log it writes.
-  def self.with_fake_open(&)
-    dir = File.tempname("galaxy-fake-open")
-    Dir.mkdir_p(dir)
-    log = File.join(dir, "open-calls.log")
-    fake = File.join(dir, "open")
-    File.write(fake, "#!/bin/dash\necho \"$*\" >> \"#{log}\"\n")
-    File.chmod(fake, 0o755)
-    yield "#{dir}:#{ENV["PATH"]}", log
-  ensure
-    FileUtils.rm_rf(dir) if dir
+  @@doctor_program : String? = nil
+
+  # A copy of the binary beside a stand-in releasekit-update, both made once for
+  # each spec process: a new copy costs several times more to start.
+  def self.doctor_program : String
+    @@doctor_program ||= begin
+      helper = stand_in("doctor/releasekit-update", <<-SH)
+        level=off
+        [ "$STAND_IN_EXIT" != 0 ] || level="ok "
+        echo "$level  the install record"
+        exit "$STAND_IN_EXIT"
+        SH
+      program = File.join(File.dirname(helper), "galaxy")
+      File.copy(galaxy_binary, program)
+      program
+    end
   end
 
-  # Runs a copy of the binary beside a stand-in releasekit-update, which finds
-  # its one check off unless HELPER_EXIT is 0; Galaxy's own check finds a
-  # backup from today, or none.
+  # Runs that copy. Its releasekit-update finds its one check off unless
+  # helper_exit is 0; Galaxy's own check finds a backup from today, or none.
   def self.run_doctor(args : Array(String), helper_exit : Int32, backed_up : Bool) : {Int32, String, String}
     with_helper_dir do |dir|
-      File.copy(galaxy_binary, dir / "galaxy")
-      level = helper_exit == 0 ? "ok " : "off"
-      write_script(dir / "releasekit-update", "echo '#{level}  the install record'\nexit #{helper_exit}", shell: "/bin/dash")
       galaxy_dir = dir / "galaxy-dir"
       Dir.mkdir_p(galaxy_dir / "data" / "backups" / Time.local.to_s("%Y-%m-%d")) if backed_up
       stdout = IO::Memory.new
       stderr = IO::Memory.new
-      env = {"HOME" => dir.to_s, "PATH" => "/usr/bin:/bin", "GALAXY_DIR" => galaxy_dir.to_s}
-      status = Process.run((dir / "galaxy").to_s, args, env: env, clear_env: true, output: stdout, error: stderr)
+      env = {"HOME" => dir.to_s, "PATH" => "/usr/bin:/bin", "GALAXY_DIR" => galaxy_dir.to_s,
+             "STAND_IN_EXIT" => helper_exit.to_s}
+      status = Process.run(doctor_program, args, env: env, clear_env: true, output: stdout, error: stderr)
       {status.exit_code, stdout.to_s, stderr.to_s}
     end
   end
 
   # A scratch HOME, a folder to launch from and a stand-in `open` that keeps the
   # link it is given and exits with the `open_exit` argument.
-  record Launcher, root : Path do
+  record Launcher, root : Path, open_exit : Int32 do
     def home : Path
       root / "home"
     end
@@ -153,11 +154,15 @@ module CLITestHelper
     def launch(args = [] of String, from = folder) : {Int32, String, String}
       stdout = IO::Memory.new
       stderr = IO::Memory.new
+      # A persona launch only checks that claude-persona is there.
+      path = [File.dirname(CLITestHelper.open_stand_in), "#{CLITestHelper.persona_home}/.local/bin", "/usr/bin", "/bin"]
       env = {
         "HOME"               => home.to_s,
-        "PATH"               => "#{root / "bin"}:/usr/bin:/bin",
+        "PATH"               => path.join(':'),
         "GALAXY_DIR"         => (root / "elsewhere").to_s,
         "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s,
+        "STAND_IN_LOG"       => (root / "open-calls.log").to_s,
+        "STAND_IN_EXIT"      => open_exit.to_s,
       }
       status = Process.run(galaxy_binary, args,
         env: env, clear_env: true, chdir: from, output: stdout, error: stderr)
@@ -169,13 +174,7 @@ module CLITestHelper
     with_helper_dir do |root|
       Dir.mkdir_p(root / "home")
       Dir.mkdir_p(root / "elsewhere")
-      Dir.mkdir_p(root / "bin")
-      write_script(root / "bin" / "open",
-        %(echo "$1" >> "#{root / "open-calls.log"}"\necho "can't open $1" >&2\nexit #{open_exit}),
-        shell: "/bin/dash")
-      # A persona launch only checks that claude-persona is there.
-      write_script(root / "bin" / "claude-persona", "exit 0", shell: "/bin/dash")
-      yield Launcher.new(root)
+      yield Launcher.new(root, open_exit)
     end
   end
 end
@@ -205,24 +204,28 @@ describe "a launch's link and its one-use file" do
   end
 
   it "makes the folder 0700 and the file 0600" do
-    CLITestHelper.with_launcher do |launcher|
-      launcher.launch
+    with_scratch_home do
+      dir = Galaxy::LinkToken.dir
+      token = Galaxy::LinkToken.write("/tmp", nil, false, nil)
 
-      File.info(launcher.token_dir).permissions.value.should eq(0o700)
-      File.info(launcher.token_dir / launcher.tokens.first).permissions.value.should eq(0o600)
+      File.info(dir).permissions.value.should eq(0o700)
+      File.info(dir / token).permissions.value.should eq(0o600)
 
-      File.chmod(launcher.token_dir, 0o755)
-      launcher.launch
+      File.chmod(dir, 0o755)
+      Galaxy::LinkToken.write("/tmp", nil, false, nil)
 
-      File.info(launcher.token_dir).permissions.value.should eq(0o700)
+      File.info(dir).permissions.value.should eq(0o700)
     end
   end
 
   it "keeps the folder, persona, vibe and resume in the link, and adds the token that names the file" do
     CLITestHelper.with_launcher do |launcher|
-      launcher.launch(["test-basic", "--vibe", "--resume", "abc 123"])
+      exit_code, _, _ = launcher.launch(["test-basic", "--vibe", "--resume", "abc 123"])
       token = launcher.tokens.first
 
+      exit_code.should eq(0)
+      File.info(launcher.token_dir).permissions.value.should eq(0o700)
+      File.info(launcher.token_dir / token).permissions.value.should eq(0o600)
       token.should match(/\A[0-9a-f]{32}\z/)
       launcher.links.should eq(["galaxy://new-session?path=#{URI.encode_path(launcher.folder)}" \
                                 "&persona=test-basic&vibe=true&resume=abc%20123&token=#{token}"])
@@ -301,38 +304,37 @@ describe "a launch's link and its one-use file" do
   end
 
   it "clears files over an hour old and keeps newer ones" do
-    CLITestHelper.with_launcher do |launcher|
-      Dir.mkdir_p(launcher.token_dir)
-      old = launcher.token_dir / ("a" * 32)
-      recent = launcher.token_dir / ("b" * 32)
+    with_scratch_home do
+      dir = Galaxy::LinkToken.dir
+      Dir.mkdir_p(dir)
+      old = dir / ("a" * 32)
+      recent = dir / ("b" * 32)
       {old => 61.minutes, recent => 59.minutes}.each do |file, age|
         File.write(file, "{}")
         File.touch(file, Time.utc - age)
       end
 
-      launcher.launch
+      Galaxy::LinkToken.write("/tmp", nil, false, nil)
 
       File.exists?(old).should be_false
       File.exists?(recent).should be_true
-      launcher.tokens.size.should eq(2)
+      Dir.children(dir).size.should eq(2)
     end
   end
 
-  it "launches and clears the rest when an old entry can't be cleared" do
-    CLITestHelper.with_launcher do |launcher|
+  it "writes the file and clears the rest when an old entry can't be cleared" do
+    with_scratch_home do
+      dir = Galaxy::LinkToken.dir
       # A folder, which deleting a file can't remove, among several old files.
-      stuck = launcher.token_dir / "stuck"
+      stuck = dir / "stuck"
       Dir.mkdir_p(stuck)
-      old = (0..7).map { |i| launcher.token_dir / (i.to_s * 32) }
+      old = (0..7).map { |i| dir / (i.to_s * 32) }
       old.each { |file| File.write(file, "{}") }
       (old + [stuck]).each { |entry| File.touch(entry, Time.utc - 61.minutes) }
 
-      exit_code, _, _ = launcher.launch
+      token = Galaxy::LinkToken.write("/tmp", nil, false, nil)
 
-      exit_code.should eq(0)
-      launcher.links.size.should eq(1)
-      token = launcher.links.first.split("&token=").last
-      launcher.tokens.sort.should eq([token, "stuck"].sort)
+      Dir.children(dir).sort.should eq([token, "stuck"].sort)
     end
   end
 
@@ -424,13 +426,6 @@ describe "galaxy CLI" do
 
       exit_code.should eq(0)
       stderr.should be_empty
-      stdout.strip.should match(/^galaxy \d+\.\d+\.\d+$/)
-    end
-
-    it "version matches Galaxy::VERSION constant" do
-      exit_code, stdout, _ = CLITestHelper.run_cli_with_env(["version"])
-
-      exit_code.should eq(0)
       stdout.strip.should eq("galaxy #{Galaxy::VERSION}")
     end
   end
@@ -582,65 +577,41 @@ describe "galaxy CLI" do
 
   describe "inside a shell read loop" do
     # A driver watching a session runs `galaxy session read` for each line it
-    # reads. The command inherits the loop's stdin, and must leave it blocking.
-    # Each line is written only after galaxy has run for the one before, so the
-    # loop's next read always meets an empty pipe, however long galaxy takes.
+    # reads. The command inherits the loop's stdin, and must leave it blocking,
+    # a flag the spec's end of the pipe shares, read before the next line is sent.
     it "leaves the loop's stdin pipe readable" do
-      script = <<-SH
-        ran=$(mktemp -d)
-        for line in one two three; do
-          echo "$line"
-          for _ in $(seq 100); do [ -e "$ran/$line" ] && break; sleep 0.05; done
-          sleep 0.2
-        done |
-          while IFS= read -r line; do
-            echo "got $line"; "$GX" --version > /dev/null; touch "$ran/$line"
-          done
-        rm -rf "${ran:?}"
-        SH
-      stdout = IO::Memory.new
-      stderr = IO::Memory.new
+      reader, writer = IO.pipe
+      script = %(while IFS= read -r line; do "$GX" --version > /dev/null; echo "got $line"; done)
       # GALAXY_SKIP_CLI is the spec process's own; the binary must run its CLI.
       # BASH_ENV goes too, so bash reads no settings file before the script.
       env = {"GX" => galaxy_binary, "GALAXY_SKIP_CLI" => nil, "BASH_ENV" => nil} of String => String?
-      Process.run("/bin/bash", ["-c", script], env: env, output: stdout, error: stderr)
+      shell = Process.new("/bin/bash", ["-c", script], env: env, input: reader, output: :pipe, error: :pipe)
+      shell.output.read_timeout = 60.seconds
 
-      stdout.to_s.should eq("got one\ngot two\ngot three\n")
-      stderr.to_s.should_not contain("read error")
+      ["one", "two", "three"].each do |line|
+        writer.puts line
+        writer.flush
+        shell.output.gets.should eq("got #{line}")
+        IO::FileDescriptor.get_blocking(reader.fd).should be_true
+      end
+      writer.close
+
+      shell.error.gets_to_end.should_not contain("read error")
+      shell.wait.success?.should be_true
+    ensure
+      writer.try(&.close)
+      reader.try(&.close)
     end
   end
 
   describe "--dry-run never opens Galaxy" do
-    it "opens Galaxy through `open` without --dry-run" do
-      CLITestHelper.with_fake_open do |path, log|
-        # A launch writes its file under HOME, so this one gets a scratch one.
-        env = {"PATH" => path, "HOME" => File.dirname(log)}
-        exit_code, _, _ = CLITestHelper.run_cli_with_env(["--vibe"], env)
-
-        exit_code.should eq(0)
-        File.read(log).should contain("galaxy://new-session?")
-      end
-    end
-
-    it "prints a plain launch" do
-      CLITestHelper.with_fake_open do |path, log|
-        exit_code, stdout, _ = CLITestHelper.run_cli_with_env(["--vibe", "--dry-run"], {"PATH" => path})
-
-        exit_code.should eq(0)
-        stdout.should start_with("open galaxy://new-session?path=")
-        stdout.should contain("&vibe=true")
-        File.exists?(log).should be_false
-      end
-    end
-
     it "prints a plain resume" do
-      CLITestHelper.with_fake_open do |path, log|
-        exit_code, stdout, _ = CLITestHelper.run_cli_with_env(
-          ["--resume", "abc123", "--vibe", "--dry-run"], {"PATH" => path})
+      CLITestHelper.with_launcher do |launcher|
+        exit_code, stdout, _ = launcher.launch(["--resume", "abc123", "--vibe", "--dry-run"])
 
         exit_code.should eq(0)
         stdout.should contain("&vibe=true&resume=abc123")
-        File.exists?(log).should be_false
+        launcher.links.should be_empty
       end
     end
 

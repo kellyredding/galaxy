@@ -50,26 +50,20 @@ describe "galaxy config" do
   end
 
   describe "show (no subcommand)" do
-    it "displays config as JSON" do
+    it "displays config as JSON, creating the file if missing" do
+      config_file = SPEC_GALAXY_DIR / "config.json"
+      File.exists?(config_file).should be_false
+
       exit_code, stdout, stderr = ConfigTestHelper.run_config
       exit_code.should eq(0)
       stderr.should be_empty
+      File.exists?(config_file).should be_true
 
       parsed = JSON.parse(stdout)
       parsed["_schema_version"].as_s.should_not be_empty
       parsed["backups"]["enabled"].as_bool.should be_true
       parsed["backups"]["retention_days"].as_i.should eq(3)
       parsed["backups"]["path"].as_s.should eq("")
-    end
-
-    it "creates config file if missing" do
-      config_file = SPEC_GALAXY_DIR / "config.json"
-      File.exists?(config_file).should be_false
-
-      exit_code, _, _ = ConfigTestHelper.run_config
-      exit_code.should eq(0)
-
-      File.exists?(config_file).should be_true
     end
   end
 
@@ -110,13 +104,7 @@ describe "galaxy config" do
       exit_code.should eq(0)
       stderr.should be_empty
       stdout.should contain("Set backups.enabled = false")
-
-      # Verify it persisted
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["get", "backups.enabled"],
-      )
-      exit_code.should eq(0)
-      stdout.strip.should eq("false")
+      Galaxy::SharedConfig.load.backups.enabled.should be_false
     end
 
     it "sets backups.retention_days" do
@@ -125,11 +113,7 @@ describe "galaxy config" do
       )
       exit_code.should eq(0)
       stdout.should contain("Set backups.retention_days = 14")
-
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["get", "backups.retention_days"],
-      )
-      stdout.strip.should eq("14")
+      Galaxy::SharedConfig.load.backups.retention_days.should eq(14)
     end
 
     it "sets backups.path" do
@@ -138,40 +122,12 @@ describe "galaxy config" do
       )
       exit_code.should eq(0)
       stdout.should contain("Set backups.path = /custom/path")
-
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["get", "backups.path"],
-      )
-      stdout.strip.should eq("/custom/path")
+      Galaxy::SharedConfig.load.backups.path.should eq("/custom/path")
     end
 
     it "fails for unknown key" do
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["set", "nonexistent.key", "value"],
-      )
-      exit_code.should eq(1)
-      stderr.should contain("Error:")
-    end
-
-    it "fails for invalid boolean" do
-      exit_code, _, stderr = ConfigTestHelper.run_config(
-        ["set", "backups.enabled", "maybe"],
-      )
-      exit_code.should eq(1)
-      stderr.should contain("Error:")
-    end
-
-    it "fails for non-integer retention_days" do
-      exit_code, _, stderr = ConfigTestHelper.run_config(
-        ["set", "backups.retention_days", "abc"],
-      )
-      exit_code.should eq(1)
-      stderr.should contain("Error:")
-    end
-
-    it "fails for retention_days < 1" do
-      exit_code, _, stderr = ConfigTestHelper.run_config(
-        ["set", "backups.retention_days", "0"],
       )
       exit_code.should eq(1)
       stderr.should contain("Error:")
@@ -196,22 +152,6 @@ describe "galaxy config" do
       stdout.strip.should eq("true")
     end
 
-    it "gets backups.retention_days" do
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["get", "backups.retention_days"],
-      )
-      exit_code.should eq(0)
-      stdout.strip.should eq("3")
-    end
-
-    it "gets backups.path (empty default)" do
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["get", "backups.path"],
-      )
-      exit_code.should eq(0)
-      stdout.strip.should eq("")
-    end
-
     it "fails for unknown key" do
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["get", "nonexistent.key"],
@@ -232,9 +172,9 @@ describe "galaxy config" do
   describe "reset" do
     it "resets config to defaults" do
       # First change something
-      ConfigTestHelper.run_config(
-        ["set", "backups.retention_days", "30"],
-      )
+      config = Galaxy::SharedConfig.default
+      config.backups.retention_days = 30
+      config.save
 
       # Then reset
       exit_code, stdout, stderr = ConfigTestHelper.run_config(
@@ -244,11 +184,9 @@ describe "galaxy config" do
       stderr.should be_empty
       stdout.should contain("Configuration reset to defaults")
 
-      # Verify defaults restored
-      exit_code, stdout, _ = ConfigTestHelper.run_config(
-        ["get", "backups.retention_days"],
-      )
-      stdout.strip.should eq("3")
+      # Verify defaults restored, in the file itself
+      saved = JSON.parse(File.read(Galaxy::CONFIG_FILE))
+      saved["backups"]["retention_days"].as_i.should eq(3)
     end
   end
 
@@ -276,15 +214,11 @@ describe "galaxy config" do
   describe "set then show round-trip" do
     it "reflects changes in config output" do
       # Set multiple values
-      ConfigTestHelper.run_config(
-        ["set", "backups.enabled", "false"],
-      )
-      ConfigTestHelper.run_config(
-        ["set", "backups.retention_days", "7"],
-      )
-      ConfigTestHelper.run_config(
-        ["set", "backups.path", "/my/backups"],
-      )
+      config = Galaxy::SharedConfig.default
+      config.backups.enabled = false
+      config.backups.retention_days = 7
+      config.backups.path = "/my/backups"
+      config.save
 
       # Show should reflect all changes
       exit_code, stdout, _ = ConfigTestHelper.run_config

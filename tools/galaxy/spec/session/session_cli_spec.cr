@@ -75,15 +75,12 @@ private def fake_watch(lines : Array(String)) : FakeWatch
   FakeWatch.new(lines)
 end
 
-# A galaxy-timeline stand-in. `row` answers the newest-row lookup and every
-# list; `after_20`, when given, answers lists that start at event 20 or later.
-private def fake_timeline(row : String, after_20 : String? = nil) : String
-  dir = "#{SPEC_GALAXY_DIR}/fake-timeline-#{Random.rand(1_000_000)}"
-  Dir.mkdir_p(dir)
-  script = "#{dir}/galaxy-timeline"
-  later = after_20 || row
-  File.write(script, <<-SH)
-    #!/bin/dash
+# The env that answers galaxy with a galaxy-timeline stand-in. `row` answers the
+# newest-row lookup and every list; `after_20`, when given, answers lists that
+# start at event 20 or later. `log` gets the words of each run.
+private def fake_timeline(row : String, after_20 : String? = nil, log : String? = nil) : Hash(String, String)
+  script = stand_in("session/galaxy-timeline", <<-'SH')
+    [ -z "$STAND_IN_LOG" ] || echo "$*" >> "$STAND_IN_LOG"
     after=0
     reverse=no
     while [ $# -gt 0 ]; do
@@ -94,13 +91,22 @@ private def fake_timeline(row : String, after_20 : String? = nil) : String
       shift
     done
     if [ "$reverse" = no ] && [ "$after" -ge 20 ]; then
-      echo '{"events":[#{later}]}'
+      printf '{"events":[%s]}\n' "$STAND_IN_LATER"
     else
-      echo '{"events":[#{row}]}'
+      printf '{"events":[%s]}\n' "$STAND_IN_ROW"
     fi
     SH
-  File.chmod(script, 0o755)
-  script
+  env = {"GALAXY_TIMELINE_BIN" => script, "STAND_IN_ROW" => row, "STAND_IN_LATER" => after_20 || row}
+  log.try { |path| env["STAND_IN_LOG"] = path }
+  env
+end
+
+# A galaxy-ledger stand-in that knows one session, STAND_IN_SESSION, as 43.
+private def fake_ledger : String
+  stand_in("session/galaxy-ledger", <<-'SH')
+    [ "$2" = "--session" ] && [ "$3" = "$STAND_IN_SESSION" ] && { echo 43; exit 0; }
+    exit 1
+    SH
 end
 
 describe "galaxy session" do
@@ -112,13 +118,13 @@ describe "galaxy session" do
   end
 
   it "tells a driver to wait for session:exited, not session:ended, before dismissing" do
-    _, stdout, _ = galaxy(["session", "help"])
+    stdout = Galaxy::SessionCLI.help
     stdout.should contain("galaxy session wait <id> --events session:exited")
     stdout.should contain("not\n  session:ended")
   end
 
   it "documents waiting agents and that a restart kills their work" do
-    _, stdout, _ = galaxy(["session", "help"])
+    stdout = Galaxy::SessionCLI.help
     stdout.should contain("waiting_agents")
     stdout.should contain(%([{"agent": "<agent id>", "task": "Wait until make check exits",))
     stdout.should contain("running_agents counts waiting agents too")
@@ -126,7 +132,7 @@ describe "galaxy session" do
   end
 
   it "tells a driver to read before resending unconfirmed input, under a new id" do
-    _, stdout, _ = galaxy(["session", "help"])
+    stdout = Galaxy::SessionCLI.help
     stdout.should contain(%(session.input:unconfirmed\n  with {"input_id","sent_event_id"}))
     stdout.should contain("galaxy session read <id> --after <sent_event_id>")
     stdout.should contain("send it again under a new\n  id")
@@ -136,7 +142,7 @@ describe "galaxy session" do
   end
 
   it "documents that input is typed once, and confirmed if its sign comes late" do
-    _, stdout, _ = galaxy(["session", "help"])
+    stdout = Galaxy::SessionCLI.help
     stdout.should contain("types the\n  pointer in once")
     stdout.should contain("With no sign of that in about 19 seconds it records")
     stdout.should contain("never types it again by itself")
@@ -146,7 +152,7 @@ describe "galaxy session" do
   end
 
   it "documents the event for a reset not typed, and both fates of the inbox" do
-    _, stdout, _ = galaxy(["session", "help"])
+    stdout = Galaxy::SessionCLI.help
     stdout.should contain(%(session:reset-failed with {"command", "reason":\n  "nothing_drawn", "inbox"}.))
     stdout.should contain("before it types /clear or /compact")
     stdout.should contain(%("released": the session is locked))
@@ -155,7 +161,7 @@ describe "galaxy session" do
   end
 
   it "says new and resume both refuse an untrusted start folder, and what counts as trusted" do
-    _, stdout, _ = galaxy(["session", "help"])
+    stdout = Galaxy::SessionCLI.help
     stdout.should contain("`new` and `resume`\nrefuse a start folder (--dir) Claude Code hasn't trusted")
     stdout.should contain("by a trusted folder above it but below ~,\nunless it holds .mcp.json or .claude/settings*.json.")
     stdout.should contain("and as new is when its start\n  folder isn't trusted.")
@@ -229,7 +235,7 @@ describe "galaxy session" do
     end
 
     it "documents --settings in its help" do
-      _, stdout, _ = galaxy(["session", "help"])
+      stdout = Galaxy::SessionCLI.help
       stdout.should contain("[--settings JSON]")
       stdout.should contain("SETTINGS:")
       _, new_help, _ = galaxy(["session", "new", "--help"])
@@ -258,13 +264,11 @@ describe "galaxy session" do
 
   describe "whoami" do
     it "asks Galaxy which open session holds the caller's ledger session, and prints it" do
-      ledger = "#{SPEC_GALAXY_DIR}/fake-ledger-#{Random.rand(1_000_000)}"
-      File.write(ledger, %(#!/bin/dash\n[ "$2" = "--session" ] && [ "$3" = "whoami-env" ] && { echo 43; exit 0; }\nexit 1\n))
-      File.chmod(ledger, 0o755)
       fake = FakeGalaxy.new { |_e| %({"ok":true,"session":{"id":"ABC00000-0000-4000-8000-000000000ABC","name":"galaxy: fixes","owner":null}}) }
 
       code, stdout, _ = galaxy(["session", "whoami"],
-        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_LEDGER_BIN" => ledger, "CLAUDE_CLI_SESSION_ID" => "whoami-env"})
+        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_LEDGER_BIN" => fake_ledger,
+         "CLAUDE_CLI_SESSION_ID" => "whoami-env", "STAND_IN_SESSION" => "whoami-env"})
 
       code.should eq(0)
       fake.requests.first["event"].as_s.should eq("session.whoami")
@@ -272,23 +276,18 @@ describe "galaxy session" do
       JSON.parse(stdout)["name"].as_s.should eq("galaxy: fixes")
     ensure
       fake.try(&.close)
-      File.delete(ledger) if ledger && File.exists?(ledger)
     end
 
     it "fails without asking Galaxy when nothing places the caller in a session" do
-      ledger = "#{SPEC_GALAXY_DIR}/fake-ledger-#{Random.rand(1_000_000)}"
-      File.write(ledger, "#!/bin/dash\nexit 1\n")
-      File.chmod(ledger, 0o755)
       fake = FakeGalaxy.new { |_e| %({"ok":true}) }
 
-      code, _, err = galaxy(["session", "whoami"], {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_LEDGER_BIN" => ledger})
+      code, _, err = galaxy(["session", "whoami"], {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_LEDGER_BIN" => fake_ledger})
 
       code.should eq(1)
       err.should contain("not running inside a Claude Code session the ledger knows")
       fake.requests.should be_empty
     ensure
       fake.try(&.close)
-      File.delete(ledger) if ledger && File.exists?(ledger)
     end
   end
 
@@ -544,7 +543,7 @@ describe "galaxy session" do
     end
 
     it "is documented with what it won't undo" do
-      _, stdout, _ = galaxy(["session", "help"])
+      stdout = Galaxy::SessionCLI.help
       stdout.should contain("galaxy session discard <id> --token T --input INPUT_ID")
       stdout.should contain("It doesn't recall a message the session did take.")
     end
@@ -616,19 +615,11 @@ describe "galaxy session" do
 
   describe "read" do
     it "reads the timeline after a cursor, details parsed" do
-      dir = "#{SPEC_GALAXY_DIR}/fake-timeline-#{Random.rand(100000)}"
-      Dir.mkdir_p(dir)
-      args_log = "#{dir}/args"
-      script = "#{dir}/galaxy-timeline"
-      File.write(script, <<-SH)
-        #!/bin/dash
-        echo "$@" > #{args_log}
-        echo '{"events":[{"id":12,"event_type":"turn:completed","occurred_at":"2026-11-20 19:39:20","source":"galaxy-ledger","detail_data":"{\\"assistant_response\\":\\"done\\"}"}]}'
-        SH
-      File.chmod(script, 0o755)
+      args_log = "#{SPEC_GALAXY_DIR}/timeline-args-#{Random.rand(1_000_000)}"
+      timeline = fake_timeline(%({"id":12,"event_type":"turn:completed","occurred_at":"2026-11-20 19:39:20","source":"galaxy-ledger","detail_data":"{\\"assistant_response\\":\\"done\\"}"}), log: args_log)
 
       code, stdout, err = galaxy(["session", "read", "ABC00000-0000-4000-8000-000000000ABC", "--after", "11", "--ledger-session-id", "830"],
-        {"GALAXY_TIMELINE_BIN" => script})
+        timeline)
 
       err.should eq("")
       code.should eq(0)
@@ -644,7 +635,7 @@ describe "galaxy session" do
       timeline = fake_timeline(%({"id":44,"event_type":"session.input:unconfirmed","occurred_at":"2026-12-08 22:59:24","source":"galaxy-app/driven","detail_data":"{\\"input_id\\":\\"lead-7\\",\\"sent_event_id\\":41}"}))
 
       _, stdout, _ = galaxy(["session", "read", "ABC00000-0000-4000-8000-000000000ABC", "--after", "43", "--ledger-session-id", "830"],
-        {"GALAXY_TIMELINE_BIN" => timeline})
+        timeline)
 
       event = JSON.parse(stdout)["events"][0]
       event["type"].as_s.should eq("session.input:unconfirmed")
@@ -677,7 +668,7 @@ describe "galaxy session" do
       timeline = fake_timeline(%({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":18}"}))
 
       code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "60"],
-        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
+        timeline.merge({"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path}))
 
       err.should eq("")
       code.should eq(0)
@@ -695,7 +686,7 @@ describe "galaxy session" do
       timeline = fake_timeline(%({"id":20,"event_type":"session:input-ready","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":null}"}))
 
       code, stdout, _ = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "60"],
-        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
+        timeline.merge({"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path}))
 
       code.should eq(0)
       JSON.parse(stdout)["opening_event_id"].raw.should be_nil
@@ -712,7 +703,7 @@ describe "galaxy session" do
       timeline = fake_timeline(%({"id":21,"event_type":"session:exited","occurred_at":"2026-11-21 16:50:59","source":"galaxy-app/driven","detail_data":"{\\"exit_code\\":1}"}))
 
       code, stdout, err = galaxy(["session", "new", "--as", "L", "--dir", "/tmp", "--timeout", "60"],
-        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
+        timeline.merge({"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path}))
 
       code.should eq(1)
       JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","token":"t0k","input_ready":false})))
@@ -750,7 +741,7 @@ describe "galaxy session" do
         after_20: %({"id":30,"event_type":"session:input-ready","occurred_at":"2026-11-21 17:00:00","source":"galaxy-app/driven","detail_data":"{\\"opening_event_id\\":28}"}))
 
       code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "60"],
-        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
+        timeline.merge({"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path}))
 
       err.should eq("")
       code.should eq(0)
@@ -770,7 +761,7 @@ describe "galaxy session" do
         after_20: %({"id":30,"event_type":"session:input-held","occurred_at":"2026-12-08 17:02:11","source":"galaxy-app/driven","detail_data":"{\\"reason\\":\\"resume_started_no_turn\\",\\"submit_outcome\\":\\"unconfirmed\\"}"}))
 
       code, stdout, err = galaxy(["session", "resume", "ABC00000-0000-4000-8000-000000000ABC", "--token", "t", "--timeout", "60"],
-        {"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path, "GALAXY_TIMELINE_BIN" => timeline})
+        timeline.merge({"GALAXY_SOCKET_PATH" => fake.path, "GALAXY_WATCH_SOCKET_PATH" => watch.path}))
 
       code.should eq(6)
       JSON.parse(stdout).should eq(JSON.parse(%({"id":"ABC00000-0000-4000-8000-000000000ABC","accepted":true,"input_ready":false})))

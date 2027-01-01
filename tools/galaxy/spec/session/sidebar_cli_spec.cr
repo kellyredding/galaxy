@@ -206,7 +206,7 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "names each field of a session's row, and says when each is null" do
-      _, stdout, _ = galaxy(["session", "--help"])
+      stdout = Galaxy::SessionCLI.help
       section = stdout.split("THE SIDEBAR:")[1].split("WHOAMI:")[0].split.join(" ")
       ROW_FIELDS.each { |field| section.should contain(%("#{field}")) }
       section.should contain("running, in_turn, running_agents and waiting_agents, as status has them")
@@ -220,7 +220,7 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "shows watch layout, its three lines, how to use them and what ends it" do
-      _, stdout, _ = galaxy(["session", "--help"])
+      stdout = Galaxy::SessionCLI.help
       stdout.should contain("galaxy session watch   layout [--events TYPES]")
       section = stdout.split("WATCHING THE LAYOUT:")[1].split("WHOAMI:")[0].split.join(" ")
       section.should contain("layout --json would answer differently")
