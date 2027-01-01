@@ -21,15 +21,13 @@ private def with_held_recorder(first : String = "", &)
   dir = Path.new(File.tempname("galaxy-ledger-recorder", nil))
   Dir.mkdir_p(dir)
   recorder = dir / "record"
-  File.write(recorder, <<-SH)
-  #!/bin/dash
+  write_stand_in(recorder, <<-SH)
   dir='#{dir}'
   #{first}
   printf '%s\\n' "$@" > "$dir/args"
   while [ ! -e "$dir/read" ]; do [ -e "$0" ] || exit 0; sleep 0.02; done
   cat > "$dir/text.part" && mv "$dir/text.part" "$dir/text"
   SH
-  File.chmod(recorder, 0o755)
   begin
     yield dir, recorder
   ensure
@@ -65,11 +63,10 @@ end
 describe GalaxyLedger::Hooks::OnMessageDisplay do
   describe "GALAXY_SKIP_HOOKS" do
     it "returns early when set to 1" do
-      ENV["GALAXY_SKIP_HOOKS"] = "1"
       sid = "md-skip-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
 
-      result = run_binary(
+      result = run_here(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
         extra_env: {"GALAXY_SKIP_HOOKS" => "1"},
@@ -77,8 +74,6 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
 
       result[:status].should eq(0)
       GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
-    ensure
-      ENV.delete("GALAXY_SKIP_HOOKS")
     end
   end
 
@@ -129,11 +124,12 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       sid = "md-open-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
 
-      run_binary(
+      result = run_binary(
         ["on-message-display"],
         stdin: {"session_id" => sid}.to_json,
       )
 
+      result[:status].should eq(0)
       GalaxyLedger::Hooks::TurnState.exists?(sid).should be_true
     ensure
       GalaxyLedger::Hooks::TurnState.delete(sid.not_nil!) if sid
@@ -229,7 +225,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       GalaxyLedger::Hooks::TurnState.mark_closed_by_stop(sid)
       Dir.mkdir_p(GalaxyLedger::Hooks::TurnState.pending_dir)
       pipe = GalaxyLedger::Hooks::TurnState.pending_path(sid).to_s
-      Process.run("mkfifo", [pipe]).success?.should be_true
+      LibC.mkfifo(pipe, 0o600).should eq(0)
       script = %(exec 3>"$0"; rm "$0"; printf '%s' "$1" >&3)
       stash = {"user_message" => "queued prompt"}.to_json
       other = Process.new("/bin/dash", ["-c", script, pipe, stash])
@@ -318,7 +314,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       # A pipe for the set-aside file holds the hook as it takes the message, so
       # the stop reaches a hook that is still running.
       pipe = GalaxyLedger::Hooks::TurnState.pending_path(sid).to_s
-      Process.run("mkfifo", [pipe]).success?.should be_true
+      LibC.mkfifo(pipe, 0o600).should eq(0)
 
       with_held_recorder do |_dir, recorder|
         hook = start_in_own_group(recorder, IO::Memory.new({"session_id" => sid}.to_json))
@@ -374,8 +370,10 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
             stdin: {"session_id" => cleared_sid, "source" => "clear"}.to_json,
             extra_env: {"CLAUDE_CLI_SESSION_ID" => sid},
           )
-          run_here(["on-message-display"], stdin: {"session_id" => sid}.to_json)
-          sleep 300.milliseconds
+          # Waits out any recorder it started, so a stray record would show.
+          to_the_last_child do
+            run_here(["on-message-display"], stdin: {"session_id" => sid}.to_json)
+          end
 
           GalaxyLedger::Hooks::TurnState.pending?(sid).should be_false
           GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
