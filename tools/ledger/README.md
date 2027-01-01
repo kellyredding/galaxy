@@ -21,10 +21,12 @@ make install
 Ledger uses Claude Code hooks for automatic tracking:
 
 ```bash
-galaxy-ledger hooks install   # Add hooks to ~/.claude/settings.json
-galaxy-ledger hooks status    # Check installed hooks
-galaxy-ledger hooks uninstall # Remove hooks
+galaxy-ledger install         # Add hooks to ~/.claude/settings.json, and skills
+galaxy-ledger install status  # Check what is installed
+galaxy-ledger uninstall       # Remove both
 ```
+
+With Claude Code 2.1.139 or later, which takes `args` in a hook, each one starts through `/bin/dash`. An install asks every `claude` it finds for its version: in `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and on `PATH`. If one is older or doesn't say, or there is none, it writes the plain commands that any version runs. Going back to an older Claude Code? Run `galaxy-ledger install` again once it's in place.
 
 ## Commands
 

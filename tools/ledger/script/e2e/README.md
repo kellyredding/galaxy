@@ -102,8 +102,9 @@ shows, and one when reply text is displayed, since a reply's records can reach
 the transcript only once the reply is over.
 
 With `LEDGER` set, the session loads the installed hooks rewritten to that
-binary and skips user settings, so the installed hooks do not run as well. The
-run fails if the transcript shows any other binary ran the Stop hook.
+binary and skips user settings, so the installed hooks do not run as well. Setup
+fails if no installed hook runs the ledger, and the run fails if the transcript
+shows any other binary ran the Stop hook.
 
 The ledger's databases, config and turn state all live in the sandbox. Outside
 it, Claude Code keeps its usual per-session files under `~/.claude`, and in the

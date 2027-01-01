@@ -27,10 +27,49 @@ private def own_groups(event : String) : Array(JSON::Any)
   GalaxyLedger::HooksManager::LEDGER_HOOKS[event].map { |group| JSON.parse(group.to_json) }
 end
 
+# The same groups as Claude Code 2.1.139 and later get them.
+private def dash_groups(event : String) : Array(JSON::Any)
+  own_groups(event).map do |group|
+    hook = group["hooks"][0].as_h
+    args = ["-c", "exec #{hook["command"]}"]
+    JSON.parse(group.as_h.merge({"hooks" => [hook.merge({"command" => "/bin/dash", "args" => args})]}).to_json)
+  end
+end
+
+private def dash_hook(script : String) : JSON::Any
+  JSON.parse({"type" => "command", "command" => "/bin/dash", "args" => ["-c", script]}.to_json)
+end
+
+# Hooks that start dash, or name the ledger, and aren't the ledger's own.
+private def others_like_it : Array(JSON::Any)
+  ledger = "~/.claude/galaxy/bin/galaxy-ledger"
+  bare = %({"type": "command", "command": "/bin/dash")
+  [
+    dash_hook("exec ~/bin/made-up on-stop"),
+    dash_hook("exec ~/bin/made-up galaxy-ledger on-stop"),
+    dash_hook("exec ~/bin/galaxy-ledger on-stop"),
+    dash_hook("#{ledger} on-stop"),
+    dash_hook("exec #{ledger} on-stop | exec ~/bin/made-up"),
+    dash_hook("exec #{ledger} sessions --json"),
+    dash_hook("exec ~/bin/made-up\nexec #{ledger} on-stop"),
+    JSON.parse(%(#{bare}})),
+    JSON.parse(%(#{bare}, "args": "exec #{ledger} on-stop"})),
+    JSON.parse(%(#{bare}, "args": []})),
+    JSON.parse(%(#{bare}, "args": ["-c", 1]})),
+    JSON.parse(%(#{bare}, "args": ["-e", "exec #{ledger} on-stop"]})),
+    JSON.parse(%(#{bare}, "args": ["-c", "exec #{ledger} on-stop", "more"]})),
+    JSON.parse(%({"type": "command", "command": "/opt/made-up", "args": ["-c", "exec #{ledger} on-stop"]})),
+  ]
+end
+
+private def written_hooks : Hash(String, Array(JSON::Any))
+  JSON.parse(File.read(GalaxyLedger::SETTINGS_FILE))["hooks"].as_h.transform_values(&.as_a)
+end
+
 # Every ledger hook right, with another tool's either side in two events.
-private def right_hooks : Hash(String, Array(JSON::Any))
+private def right_hooks(dash : Bool = false) : Hash(String, Array(JSON::Any))
   events = GalaxyLedger::HooksManager::LEDGER_HOOKS.keys.to_h do |event|
-    {event, own_groups(event)}
+    {event, dash ? dash_groups(event) : own_groups(event)}
   end
   ["PostToolUse", "SessionStart"].each do |event|
     events[event] = [other_group("before")] + events[event] + [other_group("after")]
@@ -377,9 +416,186 @@ describe GalaxyLedger::HooksManager do
         {"hooks" => GalaxyLedger::HooksManager::LEDGER_HOOKS}.to_pretty_json + "\n",
       )
     end
+
+    it "keeps every matcher, limit and async in both forms" do
+      expected = [
+        {"UserPromptSubmit", nil, "on-user-prompt-submit", 10, true},
+        {"PostToolUse", "Edit|Write|Read|Grep|Glob", "on-post-tool-use", 10, true},
+        {"Stop", nil, "on-stop", 30, nil},
+        {"StopFailure", nil, "on-stop-failure", 10, true},
+        {"MessageDisplay", nil, "on-message-display", 5, true},
+        {"Notification", "idle_prompt", "on-idle", 10, true},
+        {"SessionEnd", nil, "on-session-end", 10, nil},
+        {"SubagentStart", nil, "on-subagent-start", 10, true},
+        {"SubagentStop", nil, "on-subagent-stop", 10, true},
+        {"PermissionRequest", nil, "on-permission-request", 10, nil},
+        {"SessionStart", "startup", "on-startup", 10, nil},
+        {"SessionStart", "resume", "on-resume", 30, nil},
+        {"SessionStart", "clear", "on-clear", 30, nil},
+        {"SessionStart", "compact", "on-compact", 30, nil},
+        {"SessionStart", "fork", "on-fork", 30, nil},
+      ]
+
+      [false, true].each do |dash|
+        File.write(GalaxyLedger::SETTINGS_FILE, "{}")
+        GalaxyLedger::HooksManager.install(hook_args: dash).should be_true
+
+        written = written_hooks.flat_map do |event, groups|
+          groups.map do |group|
+            group["hooks"].as_a.size.should eq(1)
+            hook = group["hooks"][0]
+            command = hook["command"].as_s
+            if dash
+              command.should eq("/bin/dash")
+              args = hook["args"].as_a.map(&.as_s)
+              args.size.should eq(2)
+              args[0].should eq("-c")
+              command = args[1].lchop("exec ")
+              command.should_not eq(args[1])
+            else
+              hook["args"]?.should be_nil
+            end
+            {
+              event, group["matcher"]?.try(&.as_s), command.lchop("~/.claude/galaxy/bin/galaxy-ledger "),
+              hook["timeout"].as_i, hook["async"]?.try(&.as_bool),
+            }
+          end
+        end
+        written.should eq(expected)
+      end
+    end
+
+    it "writes each kind of entry for dash exactly so" do
+      File.write(GalaxyLedger::SETTINGS_FILE, "{}")
+      GalaxyLedger::HooksManager.install(hook_args: true).should be_true
+      hooks = written_hooks
+
+      hooks["StopFailure"][0].to_json.should eq(
+        %({"hooks":[{"type":"command","command":"/bin/dash",) +
+        %("args":["-c","exec ~/.claude/galaxy/bin/galaxy-ledger on-stop-failure"],) +
+        %("async":true,"timeout":10}]}),
+      )
+      hooks["SessionStart"][0].to_json.should eq(
+        %({"matcher":"startup","hooks":[{"type":"command","command":"/bin/dash",) +
+        %("args":["-c","exec ~/.claude/galaxy/bin/galaxy-ledger on-startup"],"timeout":10}]}),
+      )
+    end
+
+    it "changes each form into the other where it stands, then writes no more" do
+      [true, false].each do |dash|
+        write_hooks(right_hooks(dash: !dash))
+
+        GalaxyLedger::HooksManager.install(hook_args: dash).should be_true
+        written_hooks.should eq(right_hooks(dash: dash))
+
+        File.touch(GalaxyLedger::SETTINGS_FILE, LONG_AGO)
+        GalaxyLedger::HooksManager.install(hook_args: dash).should be_true
+        File.info(GalaxyLedger::SETTINGS_FILE).modification_time.should eq(LONG_AGO)
+      end
+    end
+
+    it "keeps one of each hook that is there in both forms" do
+      [true, false].each do |dash|
+        events = right_hooks(dash: true)
+        right_hooks.each { |event, groups| events[event] += groups }
+        write_hooks(events)
+
+        GalaxyLedger::HooksManager.install(hook_args: dash).should be_true
+
+        expected = right_hooks(dash: dash)
+        ["PostToolUse", "SessionStart"].each do |event|
+          expected[event] += [other_group("before"), other_group("after")]
+        end
+        written_hooks.should eq(expected)
+      end
+    end
+
+    it "never takes another tool's hook that starts dash or names the ledger for its own" do
+      others = others_like_it.map { |hook| group_of("", [hook]) }
+
+      [true, false].each do |dash|
+        write_hooks({"Stop" => others, "PreToolUse" => others})
+        GalaxyLedger::HooksManager.status.hook_events.should be_empty
+
+        GalaxyLedger::HooksManager.install(hook_args: dash).should be_true
+        read_groups("Stop").should eq(others + right_hooks(dash: dash)["Stop"])
+        read_groups("PreToolUse").should eq(others)
+
+        GalaxyLedger::HooksManager.uninstall.should be_true
+        written_hooks.should eq({"Stop" => others, "PreToolUse" => others})
+      end
+    end
+
+    it "changes only how the rest of the file is spelled" do
+      hook = other_hook("linter").to_json
+      File.write(GalaxyLedger::SETTINGS_FILE, <<-'JSON'.sub("HOOK", hook))
+        {"z": [], "a": {}, "text": "caf\u00e9 \/ \"q\" \\ \t <&> é 😀", "none": null,
+         "numbers": [1, -2, 0.5, 1.50, 1e3, 9223372036854775807],
+         "hooks": {"PreToolUse": [], "Made-up": [{"matcher": "", "hooks": [HOOK], "extra": [1]}]},
+         "last": {"y": false, "b": [[], {}]}}
+
+
+        JSON
+
+      GalaxyLedger::HooksManager.install(hook_args: true).should be_true
+
+      text = File.read(GalaxyLedger::SETTINGS_FILE)
+      settings = JSON.parse(text).as_h
+      settings.keys.should eq(["z", "a", "text", "none", "numbers", "hooks", "last"])
+      hooks = settings["hooks"].as_h
+      hooks.keys.first(2).should eq(["PreToolUse", "Made-up"])
+      hooks["PreToolUse"].as_a.should be_empty
+      hooks["Made-up"].to_json.should eq(%([{"matcher":"","hooks":[#{hook}],"extra":[1]}]))
+      settings.delete("hooks")
+      settings.to_json.should eq(
+        %({"z":[],"a":{},"text":"café / \\"q\\" \\\\ \\t <&> é 😀","none":null,) +
+        %("numbers":[1,-2,0.5,1.5,1000.0,9223372036854775807],"last":{"y":false,"b":[[],{}]}}),
+      )
+      text.should start_with("{\n  \"z\": [],\n  \"a\": {},\n")
+      text.should end_with("}\n}\n")
+    end
+
+    it "writes through a symlink, and keeps the file's permissions" do
+      real = GalaxyLedger::CLAUDE_CONFIG_DIR / "shared-settings.json"
+      File.write(real, "{}")
+      File.chmod(real, 0o600)
+      File.delete(GalaxyLedger::SETTINGS_FILE) if File.exists?(GalaxyLedger::SETTINGS_FILE)
+      File.symlink(real, GalaxyLedger::SETTINGS_FILE)
+
+      GalaxyLedger::HooksManager.install(hook_args: true).should be_true
+
+      File.symlink?(GalaxyLedger::SETTINGS_FILE).should be_true
+      File.info(real).permissions.value.should eq(0o600)
+      JSON.parse(File.read(real))["hooks"]["Stop"].as_a.should eq(dash_groups("Stop"))
+    ensure
+      File.delete?(GalaxyLedger::SETTINGS_FILE)
+      File.delete?(GalaxyLedger::CLAUDE_CONFIG_DIR / "shared-settings.json")
+    end
+
+    it "leaves a file it can't read as it was" do
+      ["", "{\n// a comment\n}", %({"a": 9223372036854775808}), "[1]"].each do |text|
+        File.write(GalaxyLedger::SETTINGS_FILE, text)
+
+        GalaxyLedger::HooksManager.install(hook_args: true).should be_false
+
+        File.read(GalaxyLedger::SETTINGS_FILE).should eq(text)
+      end
+    end
   end
 
   describe ".uninstall" do
+    it "takes out both forms, and nothing of another tool's" do
+      events = right_hooks(dash: true)
+      right_hooks.each { |event, groups| events[event] += groups }
+      events["PreCompact"] = [group_of("", [dash_hook("exec ~/.claude/galaxy/bin/galaxy-ledger on-retired")])]
+      write_hooks(events)
+
+      GalaxyLedger::HooksManager.uninstall.should be_true
+
+      others = [other_group("before"), other_group("after")]
+      written_hooks.should eq({"PostToolUse" => others + others, "SessionStart" => others + others})
+    end
+
     it "removes ledger hooks" do
       File.write(GalaxyLedger::SETTINGS_FILE, "{}")
       GalaxyLedger::HooksManager.install
@@ -494,6 +710,16 @@ describe GalaxyLedger::HooksManager do
       status.hook_events.size.should eq(GalaxyLedger::HooksManager::LEDGER_HOOKS.keys.size)
     end
 
+    it "counts either form, and a mix of them" do
+      mixed = right_hooks(dash: true)
+      ["Stop", "SessionStart"].each { |event| mixed[event] = own_groups(event) }
+
+      [right_hooks(dash: true), mixed].each do |events|
+        write_hooks(events)
+        GalaxyLedger::HooksManager.status.installed.should be_true
+      end
+    end
+
     # Asserted by name rather than left to the count above: a hook
     # registered under the wrong event, or with a matcher the event
     # does not support, installs cleanly and simply never fires.
@@ -571,6 +797,23 @@ describe "CLI install commands" do
       result[:output].should contain("Hooks installed successfully")
       result[:output].should contain("Skills installed successfully")
       result[:output].should contain("handoff")
+    end
+
+    it "writes the form the Claude Code it finds can take" do
+      claude = SPEC_GALAXY_DIR / "bin" / "stand-in-claude"
+      write_hooks(right_hooks)
+
+      {"2.1.139" => true, "2.1.138" => false}.each do |version, dash|
+        File.write(claude, "#!/bin/dash\necho '#{version} (Claude Code)'\n")
+        File.chmod(claude, 0o755)
+
+        result = run_binary(["install"], extra_env: {"GALAXY_CLAUDE_BIN" => claude.to_s})
+
+        result[:status].should eq(0)
+        written_hooks.should eq(right_hooks(dash: dash))
+      end
+    ensure
+      File.delete?(SPEC_GALAXY_DIR / "bin" / "stand-in-claude")
     end
 
     it "leaves settings that already hold its hooks byte for byte" do

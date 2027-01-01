@@ -12,8 +12,16 @@ import Foundation
 enum DrivenLaunch {
     static let disallowedTools = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
 
-    static let permissionHookCommand =
-        "~/.claude/galaxy/bin/galaxy-ledger allow-permission"
+    /// With `args`, Claude Code starts the program itself, so the path is whole:
+    /// there is no shell to work out a `~`, or to split a home with a space in it.
+    static func permissionHook(home: String = NSHomeDirectory()) -> [String: Any] {
+        [
+            "type": "command",
+            "command": "\(home)/.claude/galaxy/bin/galaxy-ledger",
+            "args": ["allow-permission"],
+            "timeout": 5,
+        ]
+    }
 
     /// What every hook and tool of a driven session reads to know it is one.
     static let drivenEnvironment = ["GALAXY_DRIVEN": "1"]
@@ -84,15 +92,7 @@ enum DrivenLaunch {
             "skillOverrides": Dictionary(uniqueKeysWithValues: hiddenSkills.map { ($0, "off") }),
             "hooks": [
                 "PermissionRequest": [
-                    [
-                        "hooks": [
-                            [
-                                "type": "command",
-                                "command": permissionHookCommand,
-                                "timeout": 5,
-                            ] as [String: Any]
-                        ]
-                    ]
+                    ["hooks": [permissionHook()]]
                 ]
             ]
         ]

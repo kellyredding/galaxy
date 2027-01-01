@@ -182,8 +182,15 @@ check("the inline settings install the always-allow permission hook") {
     return groups?.first?["matcher"] == nil
         && entries?.first?["type"] as? String == "command"
         && entries?.first?["command"] as? String
-            == "~/.claude/galaxy/bin/galaxy-ledger allow-permission"
+            == NSHomeDirectory() + "/.claude/galaxy/bin/galaxy-ledger"
+        && entries?.first?["args"] as? [String] == ["allow-permission"]
         && entries?.first?["timeout"] as? Int == 5
+}
+
+check("the permission hook's program is found in a home folder with a space in it") {
+    let hook = DrivenLaunch.permissionHook(home: "/made up")
+    return hook["command"] as? String == "/made up/.claude/galaxy/bin/galaxy-ledger"
+        && hook["args"] as? [String] == ["allow-permission"]
 }
 
 check("the inline settings refuse a call that would wait on a permission prompt") {

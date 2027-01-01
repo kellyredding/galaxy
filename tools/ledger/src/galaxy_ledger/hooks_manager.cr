@@ -3,7 +3,7 @@ require "json"
 module GalaxyLedger
   # Manages installation and removal of ledger hooks in Claude Code settings.json
   module HooksManager
-    # Hook definitions that will be installed
+    # Each hook in the form every Claude Code takes; `started_by_dash` gives the other.
     LEDGER_HOOKS = {
       "UserPromptSubmit" => [
         {
@@ -191,6 +191,9 @@ module GalaxyLedger
     # Marker to identify ledger-managed hooks
     LEDGER_MARKER = "galaxy-ledger"
 
+    # Started by Claude Code in place of `/bin/sh`, which is slow to start on some Macs.
+    DASH = "/bin/dash"
+
     struct HookStatus
       getter installed : Bool
       getter hook_events : Array(String)
@@ -200,8 +203,11 @@ module GalaxyLedger
       end
     end
 
-    # Install ledger hooks into settings.json
-    def self.install : Bool
+    # Install ledger hooks into settings.json.
+    #
+    # `hook_args` only for a Claude Code that takes them: an older one could start
+    # dash alone on the hook's JSON, and dash runs a `$(…)` in a prompt or a reply.
+    def self.install(hook_args : Bool = ClaudeVersion.takes_hook_args?) : Bool
       settings = load_settings
       current = settings["hooks"]?.try(&.as_h?) || {} of String => JSON::Any
       hooks = current.dup
@@ -209,6 +215,7 @@ module GalaxyLedger
       LEDGER_HOOKS.each do |event_name, event_hooks|
         existing = current[event_name]?.try(&.as_a?) || [] of JSON::Any
         own_groups = event_hooks.map { |group| JSON.parse(group.to_json) }
+        own_groups.each { |group| started_by_dash(group["hooks"][0]) } if hook_args
 
         hooks[event_name] = JSON::Any.new(replace_ledger_hooks(existing, own_groups))
       end
@@ -323,12 +330,36 @@ module GalaxyLedger
       hooks_array.any? { |h| ledger_subcommand(h) }
     end
 
+    # Dash is there for the `~`: a full path breaks settings shared with a machine
+    # whose user has another name. `exec`, because the ledger finds its session by
+    # its parent process, which has to be Claude Code.
+    private def self.started_by_dash(hook : JSON::Any)
+      entry = hook.as_h
+      rest = entry.reject("type", "command")
+      args = ["-c", "exec #{entry["command"]}"].map { |arg| JSON::Any.new(arg) }
+
+      rest.each_key { |key| entry.delete(key) }
+      entry["command"] = JSON::Any.new(DASH)
+      entry["args"] = JSON::Any.new(args)
+      entry.merge!(rest)
+    end
+
     # The subcommand a single hook runs the ledger with; nil for another tool's.
     private def self.ledger_subcommand(hook : JSON::Any) : String?
       command = hook["command"]?.try(&.as_s?)
+      return dash_subcommand(hook) if command == DASH
       return unless command && command.includes?(LEDGER_MARKER)
 
       command[/#{LEDGER_MARKER}\S*\s+([\w-]+)/, 1]? || ""
+    end
+
+    # Only for exactly what an install writes: anyone's hook can start dash, and
+    # one that names the ledger further on is still theirs.
+    private def self.dash_subcommand(hook : JSON::Any) : String?
+      args = hook["args"]?.try(&.as_a?)
+      return unless args && args.size == 2 && args[0] == "-c"
+
+      args[1].as_s?.try(&.[/\Aexec ~\/\.claude\/galaxy\/bin\/galaxy-ledger (on-[\w-]+)\z/, 1]?)
     end
 
     private def self.load_settings : JSON::Any

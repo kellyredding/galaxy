@@ -37,6 +37,11 @@ ENV["GALAXY_ARTIFACTS_BIN"] = SPEC_ARTIFACTS_NOOP.to_s
 SPEC_GALAXY_NOOP = SPEC_GALAXY_DIR / "bin" / "galaxy"
 ENV["GALAXY_BIN"] = SPEC_GALAXY_NOOP.to_s
 
+# No Claude Code, so an install starts none and writes the form for any version.
+# A spec that needs one writes a stand-in and names it here.
+SPEC_NO_CLAUDE = SPEC_GALAXY_DIR / "bin" / "no-claude"
+ENV["GALAXY_CLAUDE_BIN"] = SPEC_NO_CLAUDE.to_s
+
 # Ensure test directories exist
 Dir.mkdir_p(SPEC_CLAUDE_CONFIG_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR)
@@ -134,6 +139,7 @@ def binary_env : Hash(String, String)
     "GALAXY_AGENTS_BIN"           => SPEC_AGENTS_NOOP.to_s,
     "GALAXY_ARTIFACTS_BIN"        => SPEC_ARTIFACTS_NOOP.to_s,
     "GALAXY_BIN"                  => SPEC_GALAXY_NOOP.to_s,
+    "GALAXY_CLAUDE_BIN"           => SPEC_NO_CLAUDE.to_s,
     "HOME"                        => ENV["HOME"],
     "PATH"                        => ENV["PATH"],
     # Clear CLAUDE_CLI_SESSION_ID so subprocesses don't inherit it from

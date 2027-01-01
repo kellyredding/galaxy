@@ -275,7 +275,12 @@ class Session:
         if not hooks:
             raise Failure("no hooks in ~/.claude/settings.json to copy; "
                           "run `make install` once so they exist")
-        text = json.dumps(hooks).replace("~/.claude/galaxy/bin/galaxy-ledger", str(self.ledger))
+        # In `command`, or in the `args` of a hook that `/bin/dash` starts.
+        installed_text = json.dumps(hooks)
+        text = installed_text.replace("~/.claude/galaxy/bin/galaxy-ledger", str(self.ledger))
+        if text == installed_text:
+            raise Failure("no ledger hook in ~/.claude/settings.json to point at "
+                          f"{self.ledger}; run `make install` once so they exist")
         return {"hooks": json.loads(text), "skipDangerousModePermissionPrompt": True}
 
     def _write_settings(self):
