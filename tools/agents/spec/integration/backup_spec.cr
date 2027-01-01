@@ -3,7 +3,7 @@ require "../spec_helper"
 describe "CLI backup command", tags: "integration" do
   describe "--list" do
     it "shows no backups message" do
-      result = run_binary(["backup", "--list"])
+      result = run_here(["backup", "--list"])
 
       result[:status].should eq(0)
       result[:output].should contain("No backups found")
@@ -39,7 +39,7 @@ describe "CLI backup command", tags: "integration" do
         result1[:status].should eq(0)
         result1[:output].should contain("Backup created")
 
-        result2 = run_binary([
+        result2 = run_here([
           "backup", "--session-id", "1",
         ])
 
@@ -51,7 +51,7 @@ describe "CLI backup command", tags: "integration" do
     end
 
     it "shows disabled message when backups disabled" do
-      result = run_binary([
+      result = run_here([
         "backup", "--session-id", "1",
       ])
 
@@ -92,7 +92,7 @@ describe "CLI backup command", tags: "integration" do
           shared_config,
         )
 
-        result = run_binary([
+        result = run_here([
           "backup", "--prune-only",
         ])
 
@@ -126,7 +126,7 @@ describe "CLI backup command", tags: "integration" do
           shared_config,
         )
 
-        result = run_binary([
+        result = run_here([
           "backup", "--prune-only",
         ])
 
@@ -142,7 +142,7 @@ describe "CLI backup command", tags: "integration" do
 
   describe "help" do
     it "shows backup help with galaxy config reference" do
-      result = run_binary(["backup", "--help"])
+      result = run_here(["backup", "--help"])
 
       result[:status].should eq(0)
       result[:output].should contain("backup")

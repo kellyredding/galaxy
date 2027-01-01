@@ -213,7 +213,7 @@ describe "CLI agent commands", tags: "integration" do
         %({"agentType":"Explore","description":"Find timeline refs"}),
       )
 
-      result = run_binary([
+      result = run_here([
         "start",
         "--ledger-session-id", "1",
         "--agent-id", "m1",
@@ -366,7 +366,7 @@ describe "CLI agent commands", tags: "integration" do
 
       # A resumed agent re-runs start, and the sidecar is
       # frequently unreadable the second time around.
-      run_binary([
+      run_here([
         "start",
         "--ledger-session-id", "1",
         "--agent-id", "sd3",
@@ -388,7 +388,7 @@ describe "CLI agent commands", tags: "integration" do
         duration_ms: 331_875_i64,
       )
 
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
       ])
@@ -425,7 +425,7 @@ describe "CLI agent commands", tags: "integration" do
     it "marks as failed with empty stdin" do
       seed_start("f1")
 
-      result = run_binary(
+      result = run_here(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -448,7 +448,7 @@ describe "CLI agent commands", tags: "integration" do
 
       seed_start("t1")
 
-      result = run_binary(
+      result = run_here(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -502,7 +502,7 @@ describe "CLI agent commands", tags: "integration" do
       )
 
       # Second stop with transcript (adds prompt)
-      second = run_binary(
+      second = run_here(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -546,7 +546,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_stop("ids3", last_message: "Original msg", transcript_path: transcript.to_s)
 
       # Second stop with empty stdin (blank)
-      run_binary(
+      run_here(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -674,7 +674,7 @@ describe "CLI agent commands", tags: "integration" do
         paused = run_binary_to_the_last_child(stop_args, stdin: "CI is still running")
         paused[:output].should contain("waiting on 1 background task")
         saved_row("w1").status.should eq("waiting")
-        run_binary(["running", "--ledger-session-id", "1"])[:output]
+        run_here(["running", "--ledger-session-id", "1"])[:output]
           .should contain(%("count":1))
 
         File.write(waiting_agent_path("w1"), notification_record("ci") + "\n", mode: "a")
@@ -699,7 +699,7 @@ describe "CLI agent commands", tags: "integration" do
         write_transcript("w2", [launch_record("ci")])
         write_parent_transcript([notification_record("ci")])
 
-        result = run_binary([
+        result = run_here([
           "stop", "--ledger-session-id", "1", "--agent-id", "w2",
           "--agent-transcript-path", waiting_agent_path("w2"),
           "--last-message-stdin",
@@ -712,7 +712,7 @@ describe "CLI agent commands", tags: "integration" do
         write_transcript("w3", [launch_record("ci")])
         seed_wait("w3", 1_i64, "waiting", waiting_agent_path("w3"))
 
-        run_binary(["abandon", "--ledger-session-id", "1"])[:output]
+        run_here(["abandon", "--ledger-session-id", "1"])[:output]
           .should contain("Abandoned 1 agents")
         saved_row("w3").status.should eq("abandoned")
       end
@@ -721,7 +721,7 @@ describe "CLI agent commands", tags: "integration" do
     it "closes the row in its own session when the id also runs elsewhere" do
       [1_i64, 2_i64].each { |lsid| seed_start("dup", lsid) }
 
-      run_binary([
+      run_here([
         "stop", "--ledger-session-id", "2", "--agent-id", "dup",
         "--last-message-stdin",
       ], stdin: "done")
@@ -736,7 +736,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_start("ab1")
       seed_start("ab2", agent_type: "general-purpose")
 
-      result = run_binary([
+      result = run_here([
         "abandon",
         "--ledger-session-id", "1",
       ])
@@ -746,7 +746,7 @@ describe "CLI agent commands", tags: "integration" do
     end
 
     it "reports 0 when no running agents" do
-      result = run_binary([
+      result = run_here([
         "abandon",
         "--ledger-session-id", "1",
       ])
@@ -783,7 +783,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_start("ab1")
       seed_abandon("ab1")
 
-      result = run_binary([
+      result = run_here([
         "abandon",
         "--ledger-session-id", "1",
         "--agent-id", "ab1",
@@ -794,7 +794,7 @@ describe "CLI agent commands", tags: "integration" do
     end
 
     it "exits 0 with no-op message for missing agent" do
-      result = run_binary([
+      result = run_here([
         "abandon",
         "--ledger-session-id", "1",
         "--agent-id", "never-existed",
@@ -829,7 +829,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_start("t1")
       seed_stop("t1", last_message: "A long final report.")
 
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
         "--json",
@@ -847,7 +847,7 @@ describe "CLI agent commands", tags: "integration" do
     end
 
     it "shows empty message when no agents" do
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
       ])
@@ -857,7 +857,7 @@ describe "CLI agent commands", tags: "integration" do
     end
 
     it "returns empty JSON array" do
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
         "--json",
@@ -871,7 +871,7 @@ describe "CLI agent commands", tags: "integration" do
     it "lists no agents when there is no database yet" do
       remove_database
 
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
         "--json",
@@ -934,7 +934,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_for_show
 
       ["running", "stopped"].each do |agent_id|
-        result = run_binary([
+        result = run_here([
           "show",
           "--ledger-session-id", "2",
           "--agent-id", agent_id,
@@ -962,14 +962,10 @@ describe "CLI agent commands", tags: "integration" do
     it "shows human-readable detail, with a line for each field the agent has" do
       seed_for_show
       show = ->(agent_id : String) do
-        run_binary([
-          "show",
-          "--ledger-session-id", "2",
-          "--agent-id", agent_id,
-        ])
+        ["show", "--ledger-session-id", "2", "--agent-id", agent_id]
       end
 
-      running = show.call("running")
+      running = run_here(show.call("running"))
       running[:status].should eq(0)
       running[:output].should eq(<<-OUT + "\n")
         Agent: running
@@ -979,7 +975,7 @@ describe "CLI agent commands", tags: "integration" do
         OUT
 
       row = saved_row("stopped", 2_i64)
-      stopped = show.call("stopped")
+      stopped = run_binary(show.call("stopped"))
       stopped[:status].should eq(0)
       stopped[:output].should eq(<<-OUT + "\n")
         Agent: stopped
@@ -1024,7 +1020,7 @@ describe "CLI agent commands", tags: "integration" do
     end
 
     it "returns 0 when none running" do
-      result = run_binary([
+      result = run_here([
         "running",
         "--ledger-session-id", "1",
       ])
@@ -1051,7 +1047,7 @@ describe "CLI agent commands", tags: "integration" do
     end
 
     it "shows subcommand help" do
-      result = run_binary(["help", "start"])
+      result = run_here(["help", "start"])
       result[:status].should eq(0)
       result[:output].should contain("--agent-id")
     end

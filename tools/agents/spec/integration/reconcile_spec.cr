@@ -45,14 +45,15 @@ private def age_waiting(agent_id : String, lsid : Int64)
   File.touch(agent_transcript(agent_id), Time.utc - 2.seconds)
 end
 
+private def live_env(grace : String) : Hash(String, String)
+  {
+    "GALAXY_AGENTS_CLAUDE_COMMAND"        => SPEC_LIVE_PROCESS_COMMAND,
+    "GALAXY_AGENTS_WAITING_GRACE_SECONDS" => grace,
+  }
+end
+
 private def reconcile_live(grace : String) : JSON::Any
-  JSON.parse(run_binary(
-    ["reconcile"],
-    extra_env: {
-      "GALAXY_AGENTS_CLAUDE_COMMAND"        => SPEC_LIVE_PROCESS_COMMAND,
-      "GALAXY_AGENTS_WAITING_GRACE_SECONDS" => grace,
-    },
-  )[:output])
+  JSON.parse(run_here(["reconcile"], extra_env: live_env(grace))[:output])
 end
 
 private TIMELINE_RECORD = SPEC_GALAXY_DIR / "swept_timeline.log"
@@ -134,7 +135,7 @@ describe "CLI reconcile command", tags: "integration" do
     )
     flush_wal
 
-    result = run_binary(["reconcile", "--dry-run"])
+    result = run_here(["reconcile", "--dry-run"])
     parsed = JSON.parse(result[:output])
 
     parsed["dry_run"].as_bool.should be_true
@@ -157,7 +158,7 @@ describe "CLI reconcile command", tags: "integration" do
     )
     flush_wal
 
-    result = run_binary(
+    result = run_here(
       ["reconcile"],
       extra_env: {
         "GALAXY_AGENTS_SKIP_RECONCILE" => "1",
@@ -179,7 +180,7 @@ describe "CLI reconcile command", tags: "integration" do
     build_ledger_db([] of Tuple(Int64, Int64?))
     GalaxyAgents::Database.open { }
 
-    result = run_binary(["reconcile"])
+    result = run_here(["reconcile"])
     result[:status].should eq(0)
 
     parsed = JSON.parse(result[:output])
@@ -205,14 +206,14 @@ describe "CLI reconcile command", tags: "integration" do
   it "counts no agents when there is no database yet" do
     remove_database
 
-    result = run_binary(["reconcile"])
+    result = run_here(["reconcile"])
 
     result[:status].should eq(0)
     JSON.parse(result[:output])["running"].as_h.should be_empty
   end
 
   it "documents itself in its own help" do
-    result = run_binary(["reconcile", "--help"])
+    result = run_here(["reconcile", "--help"])
     result[:status].should eq(0)
     result[:output].should contain("--dry-run")
     result[:output].should contain(
@@ -229,8 +230,8 @@ describe "CLI reconcile command", tags: "integration" do
     result[:error].should contain("Unknown option")
   end
 
-  # End to end through the real binary: a declared death closes as
-  # failed, carrying its reason and the time it actually died.
+  # A declared death closes as failed, carrying its reason and the time it
+  # actually died.
   it "closes a declared death as failed, with the reason" do
     with_live_process do |owner|
       seed_start("e1", 8_i64)
@@ -238,7 +239,7 @@ describe "CLI reconcile command", tags: "integration" do
       write_transcript("e1", [error_record])
       flush_wal
 
-      result = run_binary(
+      result = run_here(
         ["reconcile"],
         extra_env: {
           "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
@@ -271,7 +272,7 @@ describe "CLI reconcile command", tags: "integration" do
       write_parent_transcript([cancel_record("c1")])
       flush_wal
 
-      result = run_binary(
+      result = run_here(
         ["reconcile"],
         extra_env: {
           "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
@@ -309,7 +310,7 @@ describe "CLI reconcile command", tags: "integration" do
       write_parent_transcript([cancel_record("c2")])
       flush_wal
 
-      result = run_binary(
+      result = run_here(
         ["reconcile", "--dry-run"],
         extra_env: {
           "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
@@ -334,9 +335,9 @@ describe "CLI reconcile command", tags: "integration" do
       write_parent_transcript([cancel_record("some-other")])
       flush_wal
 
-      # The binary judges liveness by name, so it is told
+      # Liveness is judged by name, so reconcile is told
       # which name this live process actually has.
-      result = run_binary(
+      result = run_here(
         ["reconcile"],
         extra_env: {
           "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
@@ -360,7 +361,7 @@ describe "CLI reconcile command", tags: "integration" do
       write_parent_transcript([cancel_record("b1")])
       flush_wal
 
-      result = run_binary(
+      result = run_here(
         ["reconcile"],
         extra_env: {
           "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,
@@ -385,7 +386,7 @@ describe "CLI reconcile command", tags: "integration" do
     write_parent_transcript([cancel_record("c3")])
     flush_wal
 
-    result = run_binary(["reconcile"])
+    result = run_here(["reconcile"])
     parsed = JSON.parse(result[:output])
     parsed["cancelled"].as_a.size.should eq(1)
     parsed["swept"].as_a.should be_empty
@@ -488,7 +489,7 @@ describe "CLI reconcile command", tags: "integration" do
         age_waiting("wf5", 34_i64)
         flush_wal
 
-        parsed = JSON.parse(run_binary(
+        parsed = JSON.parse(run_here(
           ["reconcile"],
           extra_env: {
             "GALAXY_AGENTS_CLAUDE_COMMAND"   => SPEC_LIVE_PROCESS_COMMAND,
@@ -505,7 +506,7 @@ describe "CLI reconcile command", tags: "integration" do
       build_ledger_db([{33_i64, dead_pid}])
       flush_wal
 
-      parsed = JSON.parse(run_binary(["reconcile"])[:output])
+      parsed = JSON.parse(run_here(["reconcile"])[:output])
       parsed["swept"].as_a.map(&.["agent_id"].as_s).should eq(["wf4"])
       saved_row("wf4", 33_i64).status.should eq("abandoned")
     end
@@ -646,7 +647,7 @@ describe "CLI reconcile command", tags: "integration" do
         flush_wal
 
         expected = {"52" => working.to_unix_ms}
-        dry = JSON.parse(run_binary(
+        dry = JSON.parse(run_here(
           ["reconcile", "--dry-run"],
           extra_env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
         )[:output])
@@ -675,7 +676,7 @@ describe "CLI reconcile command", tags: "integration" do
         build_ledger_db([{40_i64, owner}])
         write_transcript("rs1", [clean_record])
         write_parent_transcript([cancel_record("rs1")])
-        run_binary(start)
+        run_here(start)
         flush_wal
 
         parsed = reconcile_live(grace: "0")
@@ -715,7 +716,8 @@ describe "CLI reconcile command", tags: "integration" do
           writer.input.puts "go"
           resumed.send(nil)
         end
-        parsed = reconcile_live(grace: "0")
+        # A program, as the sweep has to run beside the resume.
+        parsed = JSON.parse(run_binary(["reconcile"], extra_env: live_env("0"))[:output])
         resumed.receive
         writer.wait
 
@@ -756,7 +758,7 @@ describe "CLI reconcile command", tags: "integration" do
 
     it "is saved when the agent starts, before the file exists" do
       path = agent_transcript("tp1")
-      run_binary([
+      run_here([
         "start", "--ledger-session-id", "42",
         "--agent-id", "tp1", "--agent-type", "Explore",
         "--parent-transcript-path", "#{File.dirname(File.dirname(path))}.jsonl",
@@ -820,7 +822,7 @@ describe "CLI reconcile command", tags: "integration" do
         build_ledger_db([{61_i64, owner}])
         flush_wal
 
-        dry = JSON.parse(run_binary(
+        dry = JSON.parse(run_here(
           ["reconcile", "--dry-run"],
           extra_env: {"GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND},
         )[:output])
@@ -910,7 +912,7 @@ describe "CLI reconcile command", tags: "integration" do
         write_transcript("tp3", [clean_record])
         flush_wal
 
-        JSON.parse(run_binary(["reconcile", "--dry-run"])[:output])
+        JSON.parse(run_here(["reconcile", "--dry-run"])[:output])
         saved_row("tp3", 44_i64).transcript_path
           .should eq("/nowhere/session/subagents/agent-tp3.jsonl")
 
@@ -1005,7 +1007,7 @@ describe "CLI reconcile command", tags: "integration" do
       write_transcript("d1", [error_record])
       flush_wal
 
-      parsed = JSON.parse(run_binary(
+      parsed = JSON.parse(run_here(
         ["reconcile", "--dry-run"],
         extra_env: {
           "GALAXY_AGENTS_CLAUDE_COMMAND" => SPEC_LIVE_PROCESS_COMMAND,

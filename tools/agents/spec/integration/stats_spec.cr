@@ -19,7 +19,7 @@ describe "CLI stats command", tags: "integration" do
   end
 
   it "returns zeroes for empty session" do
-    result = run_binary([
+    result = run_here([
       "stats", "--ledger-session-id", "1", "--json",
     ])
 
