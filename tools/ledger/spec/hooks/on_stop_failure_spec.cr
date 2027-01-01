@@ -254,3 +254,26 @@ describe "OnStopFailure turn state consumption" do
     end
   end
 end
+
+describe "OnStopFailure hands the failed turn to the timeline" do
+  it_hands_over_whole do
+    sid = "stop-failure-whole-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+    text = long_text
+    GalaxyLedger::Hooks::TurnState.write(sid, "u", text)
+
+    Handover.new(
+      hook: "on-stop-failure",
+      stdin: {"session_id" => sid}.to_json,
+      check: ->(args : Array(String), received : String, _output : String) : Nil do
+        args.should eq(["record", "--ledger-session-id", lid.to_s, "--event-type", "turn:failed",
+                        "--source", "galaxy-ledger", "--duration-identifier", "turn--u", "--detail-data-stdin"])
+        should_be_detail(received, {"user_message" => text, "follow_up_messages" => [] of String, "error" => true})
+      end,
+      went_on: ->(_output : String) : Nil do
+        GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
+      end,
+    )
+  end
+end

@@ -80,9 +80,9 @@ module GalaxyLedger
         end
 
         begin
-          Process.new(
+          Helpers.start_with_input(
             TIMELINE_BIN.to_s,
-            args: [
+            [
               "record",
               "--ledger-session-id",
               ledger_session_id.to_s,
@@ -92,9 +92,7 @@ module GalaxyLedger
               "turn--#{state.uuid}",
               "--detail-data-stdin",
             ],
-            input: IO::Memory.new(detail_data),
-            output: Process::Redirect::Close,
-            error: Process::Redirect::Close,
+            detail_data,
           )
         rescue
           # Best-effort

@@ -431,3 +431,26 @@ describe GalaxyLedger::Hooks::OnUserPromptSubmit do
     end
   end
 end
+
+describe "OnUserPromptSubmit hands the prompt to the timeline" do
+  it_hands_over_whole do
+    sid = "prompt-whole-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+    text = long_text
+
+    Handover.new(
+      hook: "on-user-prompt-submit",
+      stdin: {"session_id" => sid, "prompt" => text}.to_json,
+      check: ->(args : Array(String), received : String, _output : String) : Nil do
+        uuid = GalaxyLedger::Hooks::TurnState.read(sid).not_nil!.uuid
+        args.should eq(["record", "--ledger-session-id", lid.to_s, "--event-type", "turn:initiated",
+                        "--source", "galaxy-ledger", "--duration-identifier", "turn--#{uuid}", "--detail-data-stdin"])
+        should_be_detail(received, {"user_message" => text})
+      end,
+      went_on: ->(_output : String) : Nil do
+        (GalaxyLedger::Hooks::TurnState.read(sid).not_nil!.user_message == text).should be_true
+      end,
+    )
+  end
+end

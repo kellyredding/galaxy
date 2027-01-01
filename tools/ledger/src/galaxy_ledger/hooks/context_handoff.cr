@@ -185,16 +185,14 @@ module GalaxyLedger
         # Fire-and-forget update via stdin to avoid arg
         # length limits (handoff_content can be 8-10KB+)
         begin
-          Process.new(
+          Helpers.start_with_input(
             TIMELINE_BIN.to_s,
-            args: [
+            [
               "update",
               event_id.to_s,
               "--detail-data-stdin",
             ],
-            input: IO::Memory.new(enriched),
-            output: Process::Redirect::Close,
-            error: Process::Redirect::Close,
+            enriched,
           )
         rescue
           # Best-effort — enrichment failure is not fatal

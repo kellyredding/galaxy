@@ -239,6 +239,35 @@ describe GalaxyLedger::SkillsManager do
       content.should_not contain("galaxy-ledger search")
     end
 
+    # The command as the skill gives it, over a stand-in galaxy-timeline's rows.
+    it "finds an older match behind a row cut off mid-write" do
+      command = GalaxyLedger::SkillsManager::RECALL_SKILL
+        .match(/^```bash\n(galaxy-timeline list --pid PID --reverse .*?)^```$/m).not_nil![1]
+        .sub("PID", "1").sub("KEYWORD", "deploy")
+      whole = {"user_message" => "How do we deploy it?"}.to_json
+
+      with_transcript_dir do |dir|
+        # Newest first, as --reverse gives them.
+        File.write(dir / "rows.json", {"events" => [
+          {"id" => 2, "occurred_at" => "2026-02-02T10:00:00Z", "duration_identifier" => "turn--cut",
+           "detail_data" => whole[0, whole.size - 5]},
+          {"id" => 1, "occurred_at" => "2026-02-01T10:00:00Z", "duration_identifier" => "turn--older",
+           "detail_data" => whole},
+        ]}.to_json)
+        File.write(dir / "galaxy-timeline", "#!/bin/sh\ncat '#{dir}/rows.json'\n")
+        File.chmod(dir / "galaxy-timeline", 0o755)
+
+        output = IO::Memory.new
+        # sh reads no startup file, which could put an installed
+        # galaxy-timeline ahead of the stand-in.
+        Process.run("/bin/sh", ["-c", command],
+          env: {"PATH" => "#{dir}:#{ENV["PATH"]}"},
+          output: output, error: Process::Redirect::Inherit)
+
+        output.to_s.lines.should eq(["2026-02-01T10:00:00Z  turn--older  ...How do we deploy it?..."])
+      end
+    end
+
     it "says list-files shows only the files touched most recently" do
       content = GalaxyLedger::SkillsManager::RECALL_SKILL
       content.should contain(

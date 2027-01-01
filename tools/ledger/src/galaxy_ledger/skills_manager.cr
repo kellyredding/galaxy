@@ -282,7 +282,7 @@ module GalaxyLedger
     ```bash
     galaxy-timeline list --pid PID --reverse --json \
       --event-type turn:completed,turn:continued,session.input:sent,scrollback:reviewed \
-      | jq -r --arg k 'KEYWORD' '.events[] | . as $e | (.detail_data // "{}" | fromjson)
+      | jq -r --arg k 'KEYWORD' '.events[] | . as $e | (.detail_data // "{}" | fromjson?)
           | [.message, .user_message, .follow_up_messages[]?.content, .assistant_response]
           | map(strings) | join(" ") | gsub("\\s+"; " ")
           | select(test($k; "i"))

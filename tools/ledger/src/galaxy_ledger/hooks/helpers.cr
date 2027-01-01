@@ -26,6 +26,35 @@ module GalaxyLedger
         STDERR.puts "[galaxy-ledger] Backup error: #{ex.message}"
       end
 
+      # Starts a program with `text` as its input, without waiting. It goes in a
+      # file, not a pipe: a hook exits before a long text is through a pipe, so
+      # the pipe is only the last resort, when no file can be written.
+      def start_with_input(command : String, args : Array(String), text : String) : Process
+        file = unnamed_file(text)
+        Process.new(
+          command,
+          args: args,
+          input: file || IO::Memory.new(text),
+          output: Process::Redirect::Close,
+          error: Process::Redirect::Close,
+        )
+      ensure
+        file.try(&.close)
+      end
+
+      private def unnamed_file(text : String) : File?
+        # Made readable by its owner alone.
+        file = File.tempfile("galaxy-ledger-input", nil)
+        file.delete
+        file.print(text)
+        file.rewind
+        file
+      rescue
+        # On a full disk, close flushes again and raises again.
+        file.try(&.close) rescue nil
+        nil
+      end
+
       # Counts what a turn added to a session's transcripts, in a child of its
       # own: the Stop hook holds the turn's end until it returns.
       def read_usage_async(ledger_session_id : Int64, transcript_path : String?)

@@ -135,9 +135,9 @@ module GalaxyLedger
           "user_message" => prompt,
         }.to_json
         begin
-          Process.new(
+          Helpers.start_with_input(
             TIMELINE_BIN.to_s,
-            args: [
+            [
               "record",
               "--ledger-session-id",
               ledger_session_id.to_s,
@@ -147,9 +147,7 @@ module GalaxyLedger
               "turn--#{uuid}",
               "--detail-data-stdin",
             ],
-            input: IO::Memory.new(detail_data),
-            output: Process::Redirect::Close,
-            error: Process::Redirect::Close,
+            detail_data,
           )
         rescue
           # Best-effort — timeline unavailable is not

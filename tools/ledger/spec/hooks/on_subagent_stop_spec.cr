@@ -269,6 +269,60 @@ describe "OnSubagentStop dispatch" do
   end
 end
 
+describe "OnSubagentStop hands the last message to galaxy-agents" do
+  it_hands_over_whole do
+    sid = "subagent-whole-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+    text = long_text
+
+    Handover.new(
+      hook: "on-subagent-stop",
+      program: "GALAXY_AGENTS_BIN",
+      stdin: {"session_id" => sid, "agent_id" => "a1", "agent_type" => "Explore", "last_assistant_message" => text}.to_json,
+      check: ->(args : Array(String), received : String, _output : String) : Nil do
+        args.should eq(["stop", "--ledger-session-id", lid.to_s, "--agent-id", "a1", "--last-message-stdin"])
+        received.bytesize.should eq(text.bytesize)
+        (received == text).should be_true
+      end,
+      went_on: ->(output : String) : Nil do
+        output.should be_empty
+      end,
+    )
+  end
+
+  it "runs galaxy-agents with everything closed when there's no message" do
+    sid = "subagent-no-message-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+
+    with_transcript_dir do |dir|
+      agents = dir / "agents"
+      File.write(agents, <<-SH)
+      #!/bin/sh
+      /usr/bin/stat -f '%HT %Hr,%Lr' > "#{dir}/in"
+      /usr/bin/stat -f '%HT %Hr,%Lr' <&1 > "#{dir}/out"
+      /usr/bin/stat -f '%HT %Hr,%Lr' <&2 > "#{dir}/err"
+      echo "$*" | cat - "#{dir}/in" "#{dir}/out" "#{dir}/err" > "#{dir}/seen.part"
+      mv "#{dir}/seen.part" "#{dir}/seen"
+      SH
+      File.chmod(agents, 0o755)
+
+      run_binary(["on-subagent-stop"],
+        stdin: {"session_id" => sid, "agent_id" => "a1", "agent_type" => "Explore"}.to_json,
+        extra_env: {"GALAXY_AGENTS_BIN" => agents.to_s})
+
+      deadline = Time.monotonic + 1.minute
+      until File.exists?(dir / "seen")
+        raise "galaxy-agents never ran" if Time.monotonic > deadline
+        sleep 20.milliseconds
+      end
+      File.read_lines(dir / "seen")
+        .should eq(["stop --ledger-session-id #{lid} --agent-id a1"] + [null_device] * 3)
+    end
+  end
+end
+
 describe "OnSubagentStop graceful input handling" do
   it "handles empty stdin gracefully" do
     result = run_binary(

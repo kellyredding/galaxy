@@ -956,3 +956,35 @@ describe "OnClear orphan turn cleanup" do
     output["systemMessage"].should be_a(JSON::Any)
   end
 end
+
+# The hand-off's event is filled in by a second run of the timeline program. A
+# long working directory makes its text long.
+describe "OnClear hands the hand-off to the timeline" do
+  it_hands_over_whole do
+    sid = "clear-whole-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    text = "/#{long_text}"
+    GalaxyLedger::Database.stamp_stop_cwd(lid, text)
+    flush_wal
+
+    Handover.new(
+      hook: "on-clear",
+      stdin: {"session_id" => sid, "source" => "clear"}.to_json,
+      runs_it_first: true,
+      check: ->(args : Array(String), received : String, output : String) : Nil do
+        args.should eq(["update", "1", "--detail-data-stdin"])
+        detail = JSON.parse(received)
+        detail.as_h.keys.should eq(["source", "cwd", "git_branch", "files_edited_count", "files_read_count",
+                                    "artifact_count", "handoff_system_message", "handoff_content"])
+        (detail["cwd"].as_s == text).should be_true
+        handed_off = JSON.parse(output)["hookSpecificOutput"]["additionalContext"].as_s
+        (detail["handoff_content"].as_s == handed_off).should be_true
+        handed_off.bytesize.should be > 200 * 1024
+      end,
+      went_on: ->(output : String) : Nil do
+        JSON.parse(output)["hookSpecificOutput"]["additionalContext"].as_s
+          .should contain("## Session Context Handoff")
+      end,
+    )
+  end
+end

@@ -1272,3 +1272,137 @@ describe "OnStop CLI help" do
     result[:output].should contain("on-stop")
   end
 end
+
+describe "OnStop hands turn:completed's text to the timeline" do
+  it_hands_over_whole do
+    sid = "stop-whole-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+    text = long_text
+    GalaxyLedger::Hooks::TurnState.write(sid, "u", text)
+
+    Handover.new(
+      hook: "on-stop",
+      stdin: {"session_id" => sid, "last_assistant_message" => text}.to_json,
+      check: ->(args : Array(String), received : String, _output : String) : Nil do
+        args.should eq(["record", "--ledger-session-id", lid.to_s, "--event-type", "turn:completed",
+                        "--source", "galaxy-ledger", "--duration-identifier", "turn--u", "--detail-data-stdin"])
+        should_be_detail(received, {"user_message" => text, "follow_up_messages" => [] of String, "assistant_response" => text})
+      end,
+      went_on: ->(output : String) : Nil do
+        JSON.parse(output)["decision"].as_s.should eq("approve")
+        GalaxyLedger::Hooks::TurnState.exists?(sid).should be_false
+      end,
+    )
+  end
+end
+
+describe "OnStop hands turn:continued's text to the timeline" do
+  it_hands_over_whole do
+    sid = "stop-continued-whole-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+    text = long_text
+
+    Handover.new(
+      hook: "on-stop",
+      stdin: {"session_id" => sid, "last_assistant_message" => text}.to_json,
+      check: ->(args : Array(String), received : String, _output : String) : Nil do
+        args.should eq(["record", "--ledger-session-id", lid.to_s, "--event-type", "turn:continued",
+                        "--source", "galaxy-ledger", "--detail-data-stdin"])
+        should_be_detail(received, {"follow_up_messages" => [] of String, "assistant_response" => text})
+      end,
+      went_on: ->(output : String) : Nil do
+        JSON.parse(output)["decision"].as_s.should eq("approve")
+      end,
+    )
+  end
+end
+
+# A queued turn starts only once the one before it is recorded.
+describe "OnStop with a message queued behind the turn" do
+  {"turn:completed" => true, "turn:continued" => false}.each do |ended, opened_by_prompt|
+    it "waits for #{ended} to be recorded before it opens the next turn" do
+      sid = "stop-waits-#{Random.rand(100000)}"
+      GalaxyLedger::Database.create_session(sid)
+      flush_wal
+      GalaxyLedger::Hooks::TurnState.write(sid, "u", "ending") if opened_by_prompt
+      GalaxyLedger::Hooks::TurnState.write_pending(sid, "the queued prompt")
+
+      with_transcript_dir do |dir|
+        timeline = dir / "timeline"
+        File.write(timeline, <<-SH)
+        #!/bin/sh
+        case "$*" in *"--event-type #{ended} "*) sleep 1 ;; esac
+        echo "$*" >> "#{dir}/recorded"
+        SH
+        File.chmod(timeline, 0o755)
+
+        with_queue_transcript([{"enqueue", "the queued prompt"}]) do |t|
+          run_binary(["on-stop"],
+            stdin: {"session_id" => sid, "transcript_path" => t, "last_assistant_message" => "Done."}.to_json,
+            extra_env: {"GALAXY_TIMELINE_BIN" => timeline.to_s})
+        end
+
+        File.read_lines(dir / "recorded").map { |line| line[/--event-type (\S+)/, 1] }
+          .should eq([ended, "turn:initiated"])
+      end
+    end
+  end
+end
+
+# This checkout's timeline program, built into this tool's build folder so that
+# nothing else writes over it.
+private def real_timeline : String
+  build = BINARY_PATH.parent / "spec-timeline"
+  source = (Path[__DIR__] / ".." / ".." / ".." / "timeline").normalize
+  output = IO::Memory.new
+  status = Process.run("make", ["--no-print-directory", "-C", source.to_s, "dev", "BUILDDIR=#{build}"],
+    output: output, error: output)
+  raise "galaxy-timeline didn't build:\n#{output}" unless status.success?
+  (build / "galaxy-timeline").to_s
+end
+
+describe "OnStop with the real timeline" do
+  it "stores a turn with a long prompt and a long reply whole" do
+    timeline = real_timeline
+    sid = "stop-real-timeline-#{Random.rand(100000)}"
+    lid = GalaxyLedger::Database.create_session(sid)
+    flush_wal
+    prompt = "prompt #{long_text}end"
+    reply = "reply #{long_text}end"
+
+    with_transcript_dir do |dir|
+      database = dir / "timeline.db"
+      env = {
+        "GALAXY_TIMELINE_BIN"           => timeline,
+        "GALAXY_TIMELINE_DATABASE_PATH" => database.to_s,
+        "GALAXY_LEDGER_BIN"             => BINARY_PATH.to_s,
+        "HOME"                          => dir.to_s,
+      }
+      run_binary(["on-user-prompt-submit"], stdin: {"session_id" => sid, "prompt" => prompt}.to_json, extra_env: env)
+      run_binary(["on-stop"], stdin: {"session_id" => sid, "last_assistant_message" => reply}.to_json, extra_env: env)
+
+      stored = {} of String => String
+      deadline = Time.monotonic + 1.minute
+      while stored.size < 2
+        raise "only #{stored.keys} came to the timeline" if Time.monotonic > deadline
+        sleep 50.milliseconds
+        next unless File.exists?(database)
+        begin
+          DB.open("sqlite3://#{database}?busy_timeout=5000") do |db|
+            db.query_each("SELECT event_type, detail_data FROM events WHERE ledger_session_id = ?", lid) do |row|
+              event_type = row.read(String)
+              stored[event_type] = row.read(String?) || ""
+            end
+          end
+        rescue SQLite3::Exception
+          # The timeline is still making its tables.
+        end
+      end
+
+      should_be_detail(stored["turn:initiated"], {"user_message" => prompt})
+      should_be_detail(stored["turn:completed"], {"user_message" => prompt, "follow_up_messages" => [] of String, "assistant_response" => reply})
+    end
+  end
+end

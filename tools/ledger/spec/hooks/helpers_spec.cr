@@ -16,7 +16,81 @@ ensure
   end
 end
 
+# Runs on-subagent-stop, which has nothing left to do once its text is handed
+# over, from a shell that sets `limits` first.
+private def hand_over(dir : Path, text : String, limits : String = "") : Process::Status
+  sid = "input-#{Random.rand(100000)}"
+  GalaxyLedger::Database.create_session(sid)
+  flush_wal
+  agents = dir / "agents"
+  File.write(agents, <<-SH)
+  #!/bin/sh
+  ulimit -S -f unlimited
+  /usr/bin/stat -f '%HT' > "#{dir}/kind"
+  cat > "#{dir}/text.part" && mv "#{dir}/text.part" "#{dir}/text"
+  SH
+  File.chmod(agents, 0o755)
+
+  stdin = {"session_id" => sid, "agent_id" => "a1", "agent_type" => "Explore", "last_assistant_message" => text}
+  ENV.delete("GALAXY_LEDGER_SKIP_CLI")
+  Process.run("/bin/sh", ["-c", %(#{limits}exec "$0" on-subagent-stop), BINARY_PATH.to_s],
+    env: binary_env.merge({"GALAXY_AGENTS_BIN" => agents.to_s, "TMPDIR" => (dir / "tmp").to_s}),
+    input: IO::Memory.new(stdin.to_json),
+  )
+end
+
+# The input that program was given, once it has it.
+private def handed_over(dir : Path) : String
+  deadline = Time.monotonic + 1.minute
+  until File.exists?(dir / "text")
+    raise "the program never got its input" if Time.monotonic > deadline
+    sleep 20.milliseconds
+  end
+  File.read(dir / "text")
+end
+
 describe GalaxyLedger::Hooks::Helpers do
+  # `ulimit -f` caps how far into a file a process may write. With its signal
+  # ignored, a write past that fails as on a full disk; without, it kills.
+  describe ".start_with_input" do
+    it "gives a short text by pipe when TMPDIR names a folder that isn't there" do
+      with_transcript_dir do |dir|
+        hand_over(dir, "é 漢字 🌌").success?.should be_true
+
+        handed_over(dir).should eq("é 漢字 🌌")
+        File.read(dir / "kind").should eq("Fifo File\n")
+      end
+    end
+
+    it "gives a short text by pipe when the disk fills as it goes in a file" do
+      with_transcript_dir do |dir|
+        Dir.mkdir(dir / "tmp")
+        # Short enough to sit in the file's buffer until it's flushed.
+        text = "é" * 6_000
+        # A connection held open spares the hook making the database's index
+        # file, which the cap would forbid.
+        GalaxyLedger::Database.open do |db|
+          db.scalar("SELECT COUNT(*) FROM ledger_sessions")
+          hand_over(dir, text, "trap '' XFSZ; ulimit -S -f 8; ").success?.should be_true
+        end
+
+        (handed_over(dir) == text).should be_true
+        File.read(dir / "kind").should eq("Fifo File\n")
+        Dir.children(dir / "tmp").should be_empty
+      end
+    end
+
+    it "leaves no text behind when the hook is killed as it writes" do
+      with_transcript_dir do |dir|
+        Dir.mkdir(dir / "tmp")
+        status = hand_over(dir, "x" * 4_000_000, "ulimit -S -f 2048; ")
+
+        status.normal_exit?.should be_false
+        Dir.children(dir / "tmp").should be_empty
+      end
+    end
+  end
+
   describe ".driven?" do
     it "is true when GALAXY_DRIVEN is 1" do
       with_driven("1") { GalaxyLedger::Hooks::Helpers.driven?.should be_true }

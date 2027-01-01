@@ -587,6 +587,177 @@ def with_recorded_timeline(then_run : String = "", &)
   end
 end
 
+# Over 200 KB in characters of one to four bytes, its lines numbered so a
+# missing or repeated part shows.
+def long_text : String
+  String.build do |text|
+    line = 0
+    while text.bytesize <= 200 * 1024
+      text << (line += 1) << " é — 漢字 🌌 \"quoted\"\n"
+    end
+  end
+end
+
+# The detail data a program was given: these fields, in this order.
+def should_be_detail(received : String, expected)
+  detail = JSON.parse(received)
+  wanted = JSON.parse(expected.to_json)
+  detail.as_h.keys.should eq(wanted.as_h.keys)
+  # Not `eq`, which would print both long texts.
+  (detail == wanted).should be_true
+end
+
+# One hook's hand-over of a turn's text, for `it_hands_over_whole`.
+record Handover,
+  hook : String,
+  stdin : String,
+  # Given the program's arguments, its input and what the hook printed.
+  check : Proc(Array(String), String, String, Nil),
+  # Given what the hook printed when the program isn't there.
+  went_on : Proc(String, Nil),
+  program : String = "GALAXY_TIMELINE_BIN",
+  # The hook runs the program once before it hands the text over.
+  runs_it_first : Bool = false
+
+# What `stat` calls /dev/null, and so a closed stream.
+def null_device : String
+  output = IO::Memory.new
+  Process.run("/usr/bin/stat", ["-f", "%HT %Hr,%Lr", "/dev/null"], output: output)
+  output.to_s.strip
+end
+
+# A stand-in for the program a hook hands a turn's text to. It answers any
+# other call as a recorded event, and holds the one with the text, unread,
+# until `read` is called.
+class StandIn
+  getter bin : Path
+  # The hook's TMPDIR, so whatever it leaves there shows.
+  getter tmp : Path
+
+  def initialize(@dir : Path)
+    @bin = @dir / "program"
+    @tmp = @dir / "tmp"
+    Dir.mkdir_p(@tmp)
+    File.write(@bin, <<-SH)
+    #!/bin/sh
+    dir='#{@dir}'
+    case " $* " in
+      *-stdin" "*) ;;
+      *)
+        [ -e "$dir/leave" ] && rm "$0"
+        echo '{"id":1}'
+        exit 0 ;;
+    esac
+    printf '%s\\n' "$@" > "$dir/args.part" && mv "$dir/args.part" "$dir/args"
+    while [ ! -e "$dir/read" ]; do [ -d "$dir" ] || exit 0; sleep 0.02; done
+    /usr/bin/stat -f '%HT %Lp %l' > "$dir/stdin"
+    /usr/bin/stat -f '%HT %Hr,%Lr' <&1 > "$dir/stdout"
+    /usr/bin/stat -f '%HT %Hr,%Lr' <&2 > "$dir/stderr"
+    cat > "$dir/text.part" && mv "$dir/text.part" "$dir/text"
+    SH
+    File.chmod(@bin, 0o755)
+  end
+
+  # Removing the folder also ends a stand-in still holding its input.
+  def self.open(&)
+    dir = Path.new(File.tempname("galaxy-ledger-stand-in", nil))
+    begin
+      yield new(dir)
+    ensure
+      FileUtils.rm_rf(dir.to_s)
+    end
+  end
+
+  def read
+    File.write(@dir / "read", "")
+  end
+
+  def remove(runs_it_first : Bool)
+    runs_it_first ? File.write(@dir / "leave", "") : File.delete(@bin)
+  end
+
+  # A file the stand-in writes, once it has.
+  def wait_for(name : String) : String
+    deadline = Time.monotonic + 1.minute
+    until File.exists?(@dir / name)
+      raise "the stand-in never wrote #{name}" if Time.monotonic > deadline
+      sleep 20.milliseconds
+    end
+    File.read(@dir / name)
+  end
+
+  # Long, because a loaded machine makes a hook slow.
+  def run(handover : Handover) : String
+    ENV.delete("GALAXY_LEDGER_SKIP_CLI")
+    output = IO::Memory.new
+    hook = Process.new(
+      BINARY_PATH.to_s,
+      args: [handover.hook],
+      env: binary_env.merge({handover.program => @bin.to_s, "TMPDIR" => @tmp.to_s}),
+      input: IO::Memory.new(handover.stdin),
+      output: output,
+      error: Process::Redirect::Close,
+    )
+    ended = Channel(Process::Status).new(1)
+    spawn { ended.send(hook.wait) }
+    select
+    when status = ended.receive
+      status.success?.should be_true
+    when timeout(2.minutes)
+      hook.signal(Signal::KILL)
+      ended.receive
+      raise "#{handover.hook} was still running after 2 minutes"
+    end
+    output.to_s
+  end
+end
+
+# The ways the program a hook hands a turn's text to can behave. The block
+# leaves the session as the hook should find it, and says what the hook is
+# given and what should come of it.
+def it_hands_over_whole(file = __FILE__, line = __LINE__, end_line = __END_LINE__, &setup : -> Handover)
+  it "hands over a long text whole, as a file only its owner can read", file, line, end_line do
+    handover = setup.call
+    StandIn.open do |program|
+      program.read
+      output = program.run(handover)
+      received = program.wait_for("text")
+
+      handover.check.call(program.wait_for("args").lines, received, output)
+      program.wait_for("stdin").should start_with("Regular File 600 ")
+      program.wait_for("stdout").strip.should eq(null_device)
+      program.wait_for("stderr").strip.should eq(null_device)
+      Dir.children(program.tmp).should be_empty
+    end
+  end
+
+  it "is gone long before a slow program reads, which still gets it whole", file, line, end_line do
+    handover = setup.call
+    StandIn.open do |program|
+      output = program.run(handover)
+      Dir.children(program.tmp).should be_empty
+      program.read
+      received = program.wait_for("text")
+
+      handover.check.call(program.wait_for("args").lines, received, output)
+      # No links left: its name was gone before the program read it.
+      program.wait_for("stdin").strip.should eq("Regular File 600 0")
+    end
+  end
+
+  it "ends as it did when the program isn't there", file, line, end_line do
+    handover = setup.call
+    StandIn.open do |program|
+      program.remove(handover.runs_it_first)
+      output = program.run(handover)
+
+      File.exists?(program.bin).should be_false
+      handover.went_on.call(output)
+      Dir.children(program.tmp).should be_empty
+    end
+  end
+end
+
 # A live process that `ps` reports as `claude`, yielded by pid and
 # torn down afterwards.
 #

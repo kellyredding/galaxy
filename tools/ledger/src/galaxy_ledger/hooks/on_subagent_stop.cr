@@ -7,8 +7,6 @@ module GalaxyLedger
     # Parses hook JSON from stdin, filters empty agent_type
     # (skills), resolves ledger_session_id, and shells out
     # to galaxy-agents stop with agent transcript path.
-    # Pipes last_assistant_message via stdin using the
-    # --last-message-stdin flag.
     #
     # Fire-and-forget: errors are silently ignored.
     class OnSubagentStop
@@ -58,22 +56,18 @@ module GalaxyLedger
           args << tp
         end
 
-        # Pass last_message via stdin
-        last_msg = @stdin_last_message
-        input = if last_msg
-                  args << "--last-message-stdin"
-                  IO::Memory.new(last_msg)
-                else
-                  Process::Redirect::Close
-                end
-
-        Process.new(
-          AGENTS_BIN,
-          args: args,
-          input: input,
-          output: Process::Redirect::Close,
-          error: Process::Redirect::Close,
-        )
+        if last_msg = @stdin_last_message
+          args << "--last-message-stdin"
+          Helpers.start_with_input(AGENTS_BIN, args, last_msg)
+        else
+          Process.new(
+            AGENTS_BIN,
+            args: args,
+            input: Process::Redirect::Close,
+            output: Process::Redirect::Close,
+            error: Process::Redirect::Close,
+          )
+        end
       rescue
         # Best-effort
       end
