@@ -138,6 +138,8 @@ module GalaxyAgents
         output: Process::Redirect::Close,
         error: Process::Redirect::Close,
       )
+      # A fiber hands the input over, and an exit before it runs loses it.
+      Fiber.yield
     rescue
       # Best-effort
     end

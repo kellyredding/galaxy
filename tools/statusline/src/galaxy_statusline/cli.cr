@@ -244,6 +244,8 @@ module GalaxyStatusline
           output: Process::Redirect::Close,
           error: Process::Redirect::Close,
         )
+        # A fiber hands the input over, and an exit before it runs loses it.
+        Fiber.yield
       rescue
         # Silently fail - statusline works perfectly without ledger
       end
