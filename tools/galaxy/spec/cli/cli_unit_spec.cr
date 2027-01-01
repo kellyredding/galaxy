@@ -133,10 +133,12 @@ describe Galaxy::CLI do
 
   describe ".find_claude_persona_path" do
     it "returns a path when claude-persona is installed" do
-      # This test depends on claude-persona actually being installed
-      path = Galaxy::CLI.find_claude_persona_path
-      if path
-        File.info(path).permissions.owner_execute?.should be_true
+      with_scratch_home do |home|
+        installed = home / ".local" / "bin" / "claude-persona"
+        Dir.mkdir_p(installed.parent)
+        write_script(installed, "exit 0", shell: "/bin/dash")
+
+        Galaxy::CLI.find_claude_persona_path.should eq(installed.to_s)
       end
     end
   end

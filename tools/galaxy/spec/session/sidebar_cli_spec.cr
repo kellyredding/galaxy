@@ -1,8 +1,6 @@
 require "../spec_helper"
 require "socket"
 
-private BINARY = File.expand_path(File.join(__DIR__, "../../build/galaxy"))
-
 private SESSION = "ABC00000-0000-4000-8000-000000000ABC"
 private MARKER  = "DEF00000-0000-4000-8000-000000000DEF"
 private OTHER   = "12300000-0000-4000-8000-000000000123"
@@ -70,7 +68,7 @@ end
 private def galaxy(args : Array(String), env = {} of String => String) : {Int32, String, String}
   out_io = IO::Memory.new
   err_io = IO::Memory.new
-  status = Process.run(BINARY, args: args, output: out_io, error: err_io, env: spec_env(env), clear_env: true)
+  status = Process.run(galaxy_binary, args: args, output: out_io, error: err_io, env: spec_env(env), clear_env: true)
   {status.exit_code, out_io.to_s, err_io.to_s}
 end
 
@@ -121,7 +119,7 @@ private class PipedGalaxy
   def initialize(args : Array(String), watch : MadeUpWatch)
     env = {"GALAXY_WATCH_SOCKET_PATH" => watch.path,
            "GALAXY_SOCKET_PATH"       => "/tmp/gxr-none-#{Random.rand(1_000_000)}.sock"}
-    @process = Process.new(BINARY, args: args, output: :pipe, error: :pipe, env: spec_env(env), clear_env: true)
+    @process = Process.new(galaxy_binary, args: args, output: :pipe, error: :pipe, env: spec_env(env), clear_env: true)
     output.read_timeout = LIMIT
     errors.read_timeout = LIMIT
   end

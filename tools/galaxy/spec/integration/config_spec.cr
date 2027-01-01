@@ -5,10 +5,6 @@ require "../spec_helper"
 # directory to verify end-to-end CLI behavior.
 
 module ConfigTestHelper
-  BINARY_PATH = File.expand_path(
-    File.join(__DIR__, "../../build/galaxy"),
-  )
-
   def self.run_config(
     args : Array(String) = [] of String,
   ) : {Int32, String, String}
@@ -30,7 +26,7 @@ module ConfigTestHelper
     }
 
     status = Process.run(
-      BINARY_PATH,
+      galaxy_binary,
       args: args,
       output: stdout,
       error: stderr,
@@ -39,10 +35,6 @@ module ConfigTestHelper
     )
 
     {status.exit_code, stdout.to_s, stderr.to_s}
-  end
-
-  def self.binary_exists? : Bool
-    File.exists?(BINARY_PATH)
   end
 
   # Reset config to defaults between tests
@@ -59,8 +51,6 @@ describe "galaxy config" do
 
   describe "show (no subcommand)" do
     it "displays config as JSON" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, stderr = ConfigTestHelper.run_config
       exit_code.should eq(0)
       stderr.should be_empty
@@ -73,8 +63,6 @@ describe "galaxy config" do
     end
 
     it "creates config file if missing" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       config_file = SPEC_GALAXY_DIR / "config.json"
       File.exists?(config_file).should be_false
 
@@ -87,8 +75,6 @@ describe "galaxy config" do
 
   describe "help" do
     it "shows config documentation" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, stderr = ConfigTestHelper.run_config(
         ["help"],
       )
@@ -102,16 +88,12 @@ describe "galaxy config" do
     end
 
     it "shows help with -h flag" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, _ = ConfigTestHelper.run_config(["-h"])
       exit_code.should eq(0)
       stdout.should contain("galaxy config")
     end
 
     it "shows help with --help flag" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, _ = ConfigTestHelper.run_config(
         ["--help"],
       )
@@ -122,8 +104,6 @@ describe "galaxy config" do
 
   describe "set" do
     it "sets backups.enabled to false" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, stderr = ConfigTestHelper.run_config(
         ["set", "backups.enabled", "false"],
       )
@@ -140,8 +120,6 @@ describe "galaxy config" do
     end
 
     it "sets backups.retention_days" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, _ = ConfigTestHelper.run_config(
         ["set", "backups.retention_days", "14"],
       )
@@ -155,8 +133,6 @@ describe "galaxy config" do
     end
 
     it "sets backups.path" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, _ = ConfigTestHelper.run_config(
         ["set", "backups.path", "/custom/path"],
       )
@@ -170,8 +146,6 @@ describe "galaxy config" do
     end
 
     it "fails for unknown key" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["set", "nonexistent.key", "value"],
       )
@@ -180,8 +154,6 @@ describe "galaxy config" do
     end
 
     it "fails for invalid boolean" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["set", "backups.enabled", "maybe"],
       )
@@ -190,8 +162,6 @@ describe "galaxy config" do
     end
 
     it "fails for non-integer retention_days" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["set", "backups.retention_days", "abc"],
       )
@@ -200,8 +170,6 @@ describe "galaxy config" do
     end
 
     it "fails for retention_days < 1" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["set", "backups.retention_days", "0"],
       )
@@ -210,8 +178,6 @@ describe "galaxy config" do
     end
 
     it "fails with missing arguments" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["set", "backups.enabled"],
       )
@@ -222,8 +188,6 @@ describe "galaxy config" do
 
   describe "get" do
     it "gets backups.enabled" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, stderr = ConfigTestHelper.run_config(
         ["get", "backups.enabled"],
       )
@@ -233,8 +197,6 @@ describe "galaxy config" do
     end
 
     it "gets backups.retention_days" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, _ = ConfigTestHelper.run_config(
         ["get", "backups.retention_days"],
       )
@@ -243,8 +205,6 @@ describe "galaxy config" do
     end
 
     it "gets backups.path (empty default)" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, _ = ConfigTestHelper.run_config(
         ["get", "backups.path"],
       )
@@ -253,8 +213,6 @@ describe "galaxy config" do
     end
 
     it "fails for unknown key" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["get", "nonexistent.key"],
       )
@@ -263,8 +221,6 @@ describe "galaxy config" do
     end
 
     it "fails with missing arguments" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["get"],
       )
@@ -275,8 +231,6 @@ describe "galaxy config" do
 
   describe "reset" do
     it "resets config to defaults" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       # First change something
       ConfigTestHelper.run_config(
         ["set", "backups.retention_days", "30"],
@@ -300,8 +254,6 @@ describe "galaxy config" do
 
   describe "path" do
     it "shows config file location" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, stdout, stderr = ConfigTestHelper.run_config(
         ["path"],
       )
@@ -313,8 +265,6 @@ describe "galaxy config" do
 
   describe "unknown subcommand" do
     it "shows error for unknown config subcommand" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       exit_code, _, stderr = ConfigTestHelper.run_config(
         ["nonexistent"],
       )
@@ -325,8 +275,6 @@ describe "galaxy config" do
 
   describe "set then show round-trip" do
     it "reflects changes in config output" do
-      pending!("Binary not built") unless ConfigTestHelper.binary_exists?
-
       # Set multiple values
       ConfigTestHelper.run_config(
         ["set", "backups.enabled", "false"],

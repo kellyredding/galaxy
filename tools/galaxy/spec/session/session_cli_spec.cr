@@ -1,8 +1,6 @@
 require "../spec_helper"
 require "socket"
 
-private BINARY = File.expand_path(File.join(__DIR__, "../../build/galaxy"))
-
 # Stands in for galaxy.sock: answers each request envelope with `reply`
 # (given the parsed envelope), and keeps every envelope it was sent.
 private class FakeGalaxy
@@ -36,7 +34,7 @@ private def galaxy(args : Array(String), env = {} of String => String) : {Int32,
   err_io = IO::Memory.new
   base = {"HOME" => ENV["HOME"], "PATH" => ENV["PATH"], "GALAXY_DIR" => SPEC_GALAXY_DIR.to_s,
           "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}
-  status = Process.run(BINARY, args: args, output: out_io, error: err_io, env: base.merge(env), clear_env: true)
+  status = Process.run(galaxy_binary, args: args, output: out_io, error: err_io, env: base.merge(env), clear_env: true)
   {status.exit_code, out_io.to_s, err_io.to_s}
 end
 

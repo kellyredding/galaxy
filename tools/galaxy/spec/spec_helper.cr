@@ -15,9 +15,8 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 # created, and per run, so specs run side by side never share one.
 SPEC_EMPTY_HOME = SPEC_GALAXY_DIR / "empty-home"
 
-# Fixtures are copied into the temp directory and used from there. The
-# delegation specs run the real claude-persona, which migrates any persona
-# whose version is older than its own and so rewrote the committed fixture.
+# Fixtures are copied into the temp directory and used from there, so nothing
+# a run does can rewrite the committed ones.
 # Set before requiring galaxy so CLAUDE_PERSONA_DIR picks it up.
 SPEC_FIXTURES = SPEC_GALAXY_DIR / "fixtures"
 FileUtils.cp_r((Path[__DIR__] / "fixtures").to_s, SPEC_FIXTURES.to_s)
@@ -25,6 +24,36 @@ ENV["CLAUDE_PERSONA_DIR"] = SPEC_FIXTURES.to_s
 
 require "spec"
 require "../src/galaxy"
+
+def galaxy_binary(path : String = File.expand_path("../build/galaxy", __DIR__)) : String
+  raise "The galaxy program isn't built (no #{path}). Run `make dev` first." unless File.exists?(path)
+  path
+end
+
+STAND_INS = Path.new(File.realpath(SPEC_GALAXY_DIR)) / "stand-ins"
+
+# A dash script written once for each spec process, since a script just written
+# costs several times more to start. What differs comes from its env or args.
+def stand_in(name : String, body : String) : String
+  path = STAND_INS / name
+  unless File.exists?(path)
+    Dir.mkdir_p(path.parent)
+    write_script(path, body, shell: "/bin/dash")
+  end
+  path.to_s
+end
+
+def with_scratch_home(&)
+  with_helper_dir do |home|
+    was = ENV["HOME"]?
+    ENV["HOME"] = home.to_s
+    begin
+      yield home
+    ensure
+      ENV["HOME"] = was
+    end
+  end
+end
 
 # A folder of its own, links resolved, for a program's stand-in
 # releasekit-update (write_script), never the installed one.

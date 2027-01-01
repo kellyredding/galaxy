@@ -5,9 +5,6 @@ require "../spec_helper"
 
 # Helper module for CLI integration tests
 module CLITestHelper
-  # Path to the dev binary (built by `make dev`)
-  BINARY_PATH = File.expand_path(File.join(__DIR__, "../../build/galaxy"))
-
   # Run CLI with minimal env — no claude-persona findable.
   # HOME points to a temp dir (so ~/.local/bin/claude-persona won't exist),
   # PATH is empty (so `which` fallback also fails).
@@ -41,7 +38,7 @@ module CLITestHelper
     stderr = IO::Memory.new
 
     status = Process.run(
-      BINARY_PATH,
+      galaxy_binary,
       args: args,
       output: stdout,
       error: stderr,
@@ -52,8 +49,43 @@ module CLITestHelper
     {status.exit_code, stdout.to_s, stderr.to_s}
   end
 
-  def self.binary_exists? : Bool
-    File.exists?(BINARY_PATH)
+  # A HOME whose claude-persona is a stand-in, found ahead of any installed one.
+  # It says the args and env it was handed, and exits STAND_IN_EXIT.
+  def self.persona_home : String
+    stand_in("persona-home/.local/bin/claude-persona", <<-SH)
+      printf 'arg %s\\n' "$@"
+      export -p
+      echo "from claude-persona" >&2
+      exit "${STAND_IN_EXIT:-0}"
+      SH
+    (STAND_INS / "persona-home").to_s
+  end
+
+  # Records the link it is given instead of opening Galaxy.
+  def self.open_stand_in : String
+    stand_in("open/open", <<-SH)
+      echo "$1" >> "$STAND_IN_LOG"
+      echo "can't open $1" >&2
+      exit "${STAND_IN_EXIT:-0}"
+      SH
+  end
+
+  # Runs galaxy from the stand-in's HOME with only the env named here, the
+  # stand-in `open` first on PATH. Also returns what the stand-in claude-persona
+  # says when handed exactly these args and this env (dash adds PWD).
+  def self.delegate(
+    args : Array(String),
+    env_overrides : Hash(String, String) = {} of String => String,
+  ) : {Int32, String, String, String}
+    home = persona_home
+    env = {"HOME" => home, "PATH" => "#{File.dirname(open_stand_in)}:/usr/bin:/bin"}.merge(env_overrides)
+    stdout = IO::Memory.new
+    stderr = IO::Memory.new
+    status = Process.run(galaxy_binary, args, env: env, clear_env: true, chdir: home, output: stdout, error: stderr)
+
+    handed = args.map { |arg| "arg #{arg}\n" }.join +
+             env.merge({"PWD" => home}).to_a.sort.map { |name, value| "export #{name}='#{value}'\n" }.join
+    {status.exit_code, stdout.to_s, stderr.to_s, handed}
   end
 
   # A stand-in `open`, first on PATH, that records its arguments instead of
@@ -75,7 +107,7 @@ module CLITestHelper
   # backup from today, or none.
   def self.run_doctor(args : Array(String), helper_exit : Int32, backed_up : Bool) : {Int32, String, String}
     with_helper_dir do |dir|
-      File.copy(BINARY_PATH, dir / "galaxy")
+      File.copy(galaxy_binary, dir / "galaxy")
       level = helper_exit == 0 ? "ok " : "off"
       write_script(dir / "releasekit-update", "echo '#{level}  the install record'\nexit #{helper_exit}", shell: "/bin/dash")
       galaxy_dir = dir / "galaxy-dir"
@@ -86,12 +118,6 @@ module CLITestHelper
       status = Process.run((dir / "galaxy").to_s, args, env: env, clear_env: true, output: stdout, error: stderr)
       {status.exit_code, stdout.to_s, stderr.to_s}
     end
-  end
-
-  def self.claude_persona_available? : Bool
-    Process.run("which", args: ["claude-persona"],
-      output: Process::Redirect::Close,
-      error: Process::Redirect::Close).success?
   end
 
   # A scratch HOME, a folder to launch from and a stand-in `open` that keeps the
@@ -133,7 +159,7 @@ module CLITestHelper
         "GALAXY_DIR"         => (root / "elsewhere").to_s,
         "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s,
       }
-      status = Process.run(BINARY_PATH, args,
+      status = Process.run(galaxy_binary, args,
         env: env, clear_env: true, chdir: from, output: stdout, error: stderr)
       {status.exit_code, stdout.to_s, stderr.to_s}
     end
@@ -154,10 +180,14 @@ module CLITestHelper
   end
 end
 
+describe "the built program" do
+  it "says to run `make dev` when it isn't there" do
+    expect_raises(Exception, "Run `make dev` first.") { galaxy_binary("/nonexistent/galaxy") }
+  end
+end
+
 describe "a launch's link and its one-use file" do
   it "holds the folder, persona, vibe and resume as JSON, in HOME wherever GALAXY_DIR is" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       launcher.launch(["test-basic", "--vibe", "--resume", "abc-123"])
 
@@ -175,8 +205,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "makes the folder 0700 and the file 0600" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       launcher.launch
 
@@ -191,8 +219,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "keeps the folder, persona, vibe and resume in the link, and adds the token that names the file" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       launcher.launch(["test-basic", "--vibe", "--resume", "abc 123"])
       token = launcher.tokens.first
@@ -204,8 +230,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "opens a folder named with `&`, `=`, a space and a line break as itself" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       folder = launcher.folder("a&b=c d\ne")
       launcher.launch(from: folder)
@@ -218,8 +242,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "writes nothing and shows no token with --dry-run" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       exit_code, stdout, stderr = launcher.launch(["--vibe", "--dry-run"])
 
@@ -232,8 +254,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "says so, opens nothing and exits 1 when the file can't be written" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       refused = -> do
         exit_code, stdout, stderr = launcher.launch
@@ -267,8 +287,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "removes the file and shows no token when `open` fails" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher(open_exit: 1) do |launcher|
       exit_code, stdout, stderr = launcher.launch
       token = launcher.links.first.split("&token=").last
@@ -283,8 +301,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "clears files over an hour old and keeps newer ones" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       Dir.mkdir_p(launcher.token_dir)
       old = launcher.token_dir / ("a" * 32)
@@ -303,8 +319,6 @@ describe "a launch's link and its one-use file" do
   end
 
   it "launches and clears the rest when an old entry can't be cleared" do
-    pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
     CLITestHelper.with_launcher do |launcher|
       # A folder, which deleting a file can't remove, among several old files.
       stuck = launcher.token_dir / "stuck"
@@ -336,8 +350,6 @@ end
 describe "galaxy CLI" do
   describe "help" do
     it "shows help with --help flag" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["--help"])
 
       exit_code.should eq(0)
@@ -348,8 +360,6 @@ describe "galaxy CLI" do
     end
 
     it "shows help with -h flag" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["-h"])
 
       exit_code.should eq(0)
@@ -358,8 +368,6 @@ describe "galaxy CLI" do
     end
 
     it "shows help with help command" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["help"])
 
       exit_code.should eq(0)
@@ -371,10 +379,7 @@ describe "galaxy CLI" do
   describe "dynamic help" do
     context "with claude-persona installed" do
       it "shows persona commands in help" do
-        pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-        pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
-
-        exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["--help"])
+        exit_code, stdout, stderr = CLITestHelper.run_cli(["--help"], {"HOME" => CLITestHelper.persona_home})
 
         exit_code.should eq(0)
         stdout.should contain("galaxy <persona>")
@@ -385,8 +390,6 @@ describe "galaxy CLI" do
 
     context "without claude-persona installed" do
       it "shows vanilla-only help with persona install hint" do
-        pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
         # run_cli uses minimal env — claude-persona not findable
         exit_code, stdout, stderr = CLITestHelper.run_cli(["--help"])
 
@@ -401,8 +404,6 @@ describe "galaxy CLI" do
 
   describe "version" do
     it "shows version with --version flag" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["--version"])
 
       exit_code.should eq(0)
@@ -411,8 +412,6 @@ describe "galaxy CLI" do
     end
 
     it "shows version with -v flag" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["-v"])
 
       exit_code.should eq(0)
@@ -421,8 +420,6 @@ describe "galaxy CLI" do
     end
 
     it "shows version with version command" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["version"])
 
       exit_code.should eq(0)
@@ -431,8 +428,6 @@ describe "galaxy CLI" do
     end
 
     it "version matches Galaxy::VERSION constant" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, _ = CLITestHelper.run_cli_with_env(["version"])
 
       exit_code.should eq(0)
@@ -442,8 +437,6 @@ describe "galaxy CLI" do
 
   describe "unknown flag" do
     it "shows error for unknown flag" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["--unknown"])
 
       exit_code.should eq(1)
@@ -455,8 +448,6 @@ describe "galaxy CLI" do
 
   describe "doctor" do
     it "prints the helper's check, then Galaxy's own, and exits 1 when Galaxy's is off" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor"], helper_exit: 0, backed_up: false)
 
       stderr.should be_empty
@@ -465,8 +456,6 @@ describe "galaxy CLI" do
     end
 
     it "prints both as one JSON object with --json, nothing else on stdout, with the plain doctor's exit status" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       [{0, true, 0}, {0, false, 1}, {3, true, 3}, {3, false, 3}].each do |helper_exit, backed_up, want|
         plain_exit, _, _ = CLITestHelper.run_doctor(["doctor"], helper_exit, backed_up)
         exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor", "--json"], helper_exit, backed_up)
@@ -490,16 +479,12 @@ describe "galaxy CLI" do
     end
 
     it "names --json in the help" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       _, stdout, _ = CLITestHelper.run_cli(["--help"])
 
       stdout.should match(/--json\s+With doctor:/)
     end
 
     it "is the only command that takes --json" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       [["--json"], ["version", "--json"], ["list", "--json"]].each do |args|
         exit_code, stdout, stderr = CLITestHelper.run_cli(args)
 
@@ -515,8 +500,6 @@ describe "galaxy CLI" do
     env = {"GALAXY_DIR" => (SPEC_GALAXY_DIR / "doctor-entry").to_s}
 
     it "runs Galaxy's own checks and exits with the helper's status, else 1 with one off" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       [{"3", 3}, {"0", 1}].each do |given, want|
         exit_code, stdout, _ = CLITestHelper.run_cli([Galaxy::Doctor::ENTRY, given], env)
 
@@ -526,8 +509,6 @@ describe "galaxy CLI" do
     end
 
     it "is left out of the help" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       _, stdout, _ = CLITestHelper.run_cli(["--help"])
 
       stdout.should_not contain(Galaxy::Doctor::ENTRY)
@@ -536,8 +517,6 @@ describe "galaxy CLI" do
 
   describe "graceful degradation" do
     it "shows install hint when delegating without claude-persona" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       # run_cli uses minimal env — no claude-persona findable
       # "list" is not a Galaxy command and not a persona TOML,
       # so it falls through to delegation which fails
@@ -549,8 +528,6 @@ describe "galaxy CLI" do
     end
 
     it "shows install hint for persona launch without claude-persona" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       # "test-basic" TOML exists in fixtures, so it's detected as a persona.
       # But claude-persona binary is not findable → install hint.
       exit_code, stdout, stderr = CLITestHelper.run_cli(
@@ -565,43 +542,32 @@ describe "galaxy CLI" do
 
   describe "delegation to claude-persona" do
     it "delegates list command" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-      pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
+      exit_code, stdout, stderr, handed = CLITestHelper.delegate(["list"])
 
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["list"])
-
-      # claude-persona list should exit 0 (even if no personas found)
       exit_code.should eq(0)
+      stdout.should eq(handed)
+      stderr.should eq("from claude-persona\n")
     end
 
     it "delegates show command for unknown persona" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-      pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
+      exit_code, stdout, stderr, handed = CLITestHelper.delegate(
+        ["show", "nonexistent-persona-xyz"], {"STAND_IN_EXIT" => "1"})
 
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["show", "nonexistent-persona-xyz"])
-
-      # claude-persona show <nonexistent> should exit 1
       exit_code.should eq(1)
-      stderr.should contain("not found")
+      stdout.should eq(handed)
+      stderr.should eq("from claude-persona\n")
     end
 
     it "passes through exit codes from claude-persona" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-      pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
+      exit_code, _, _, _ = CLITestHelper.delegate(["show"], {"STAND_IN_EXIT" => "7"})
 
-      # "show" with no args triggers claude-persona's usage error (exit 1)
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(["show"])
-
-      exit_code.should eq(1)
+      exit_code.should eq(7)
     end
   end
 
   describe "non-interactive flag detection" do
     it "delegates --dry-run locally" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-      pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
-
-      exit_code, stdout, stderr = CLITestHelper.run_cli_with_env(
+      exit_code, stdout, _, handed = CLITestHelper.delegate(
         ["test-basic", "--dry-run"],
         {
           "CLAUDE_PERSONA_DIR"        => SPEC_FIXTURES.to_s,
@@ -609,9 +575,8 @@ describe "galaxy CLI" do
         }
       )
 
-      # Dry-run should output the claude command
       exit_code.should eq(0)
-      stdout.should contain("claude")
+      stdout.should eq(handed)
     end
   end
 
@@ -621,8 +586,6 @@ describe "galaxy CLI" do
     # Each line is written only after galaxy has run for the one before, so the
     # loop's next read always meets an empty pipe, however long galaxy takes.
     it "leaves the loop's stdin pipe readable" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       script = <<-SH
         ran=$(mktemp -d)
         for line in one two three; do
@@ -639,7 +602,7 @@ describe "galaxy CLI" do
       stderr = IO::Memory.new
       # GALAXY_SKIP_CLI is the spec process's own; the binary must run its CLI.
       # BASH_ENV goes too, so bash reads no settings file before the script.
-      env = {"GX" => CLITestHelper::BINARY_PATH, "GALAXY_SKIP_CLI" => nil, "BASH_ENV" => nil} of String => String?
+      env = {"GX" => galaxy_binary, "GALAXY_SKIP_CLI" => nil, "BASH_ENV" => nil} of String => String?
       Process.run("/bin/bash", ["-c", script], env: env, output: stdout, error: stderr)
 
       stdout.to_s.should eq("got one\ngot two\ngot three\n")
@@ -649,8 +612,6 @@ describe "galaxy CLI" do
 
   describe "--dry-run never opens Galaxy" do
     it "opens Galaxy through `open` without --dry-run" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       CLITestHelper.with_fake_open do |path, log|
         # A launch writes its file under HOME, so this one gets a scratch one.
         env = {"PATH" => path, "HOME" => File.dirname(log)}
@@ -662,8 +623,6 @@ describe "galaxy CLI" do
     end
 
     it "prints a plain launch" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       CLITestHelper.with_fake_open do |path, log|
         exit_code, stdout, _ = CLITestHelper.run_cli_with_env(["--vibe", "--dry-run"], {"PATH" => path})
 
@@ -675,8 +634,6 @@ describe "galaxy CLI" do
     end
 
     it "prints a plain resume" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-
       CLITestHelper.with_fake_open do |path, log|
         exit_code, stdout, _ = CLITestHelper.run_cli_with_env(
           ["--resume", "abc123", "--vibe", "--dry-run"], {"PATH" => path})
@@ -688,20 +645,18 @@ describe "galaxy CLI" do
     end
 
     it "hands a persona launch and a persona resume to claude-persona's dry run" do
-      pending!("Binary not built. Run `make dev` first.") unless CLITestHelper.binary_exists?
-      pending!("claude-persona not installed") unless CLITestHelper.claude_persona_available?
-
-      CLITestHelper.with_fake_open do |path, log|
+      with_helper_dir do |dir|
+        log = (dir / "open-calls.log").to_s
         env = {
-          "PATH"                      => path,
           "CLAUDE_PERSONA_DIR"        => SPEC_FIXTURES.to_s,
           "CLAUDE_PERSONA_CONFIG_DIR" => SPEC_FIXTURES.to_s,
+          "STAND_IN_LOG"              => log,
         }
         [["test-basic", "--dry-run"], ["test-basic", "--resume", "abc123", "--dry-run"]].each do |args|
-          exit_code, stdout, _ = CLITestHelper.run_cli_with_env(args, env)
+          exit_code, stdout, _, handed = CLITestHelper.delegate(args, env)
 
           exit_code.should eq(0)
-          stdout.should contain("claude")
+          stdout.should eq(handed)
         end
         File.exists?(log).should be_false
       end

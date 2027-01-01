@@ -5,10 +5,6 @@ require "../spec_helper"
 # directory with logging stubs for sub-tool binaries.
 
 module BackupTestHelper
-  BINARY_PATH = File.expand_path(
-    File.join(__DIR__, "../../build/galaxy"),
-  )
-
   # Build a logging stub for a sub-tool binary.
   # Logs full argument list to a file, exits 0.
   # Returns {stub_path, log_path}.
@@ -84,7 +80,7 @@ module BackupTestHelper
     }.merge(extra_env)
 
     status = Process.run(
-      BINARY_PATH,
+      galaxy_binary,
       args: args,
       output: stdout,
       error: stderr,
@@ -93,10 +89,6 @@ module BackupTestHelper
     )
 
     {status.exit_code, stdout.to_s, stderr.to_s}
-  end
-
-  def self.binary_exists? : Bool
-    File.exists?(BINARY_PATH)
   end
 
   # Write shared config with backups enabled and
@@ -177,8 +169,6 @@ describe "galaxy backups" do
 
   describe "help (no subcommand)" do
     it "shows help when called with no args" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       exit_code, stdout, stderr =
         BackupTestHelper.run_backups
       exit_code.should eq(0)
@@ -191,8 +181,6 @@ describe "galaxy backups" do
     end
 
     it "shows help with help subcommand" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       exit_code, stdout, _ =
         BackupTestHelper.run_backups(["help"])
       exit_code.should eq(0)
@@ -203,8 +191,6 @@ describe "galaxy backups" do
     end
 
     it "shows help with -h flag" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       exit_code, stdout, _ =
         BackupTestHelper.run_backups(["-h"])
       exit_code.should eq(0)
@@ -212,8 +198,6 @@ describe "galaxy backups" do
     end
 
     it "shows help with --help flag" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       exit_code, stdout, _ =
         BackupTestHelper.run_backups(["--help"])
       exit_code.should eq(0)
@@ -223,8 +207,6 @@ describe "galaxy backups" do
 
   describe "unknown subcommand" do
     it "exits with error for unknown subcommand" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       exit_code, _, stderr =
         BackupTestHelper.run_backups(["bogus"])
       exit_code.should eq(1)
@@ -237,8 +219,6 @@ describe "galaxy backups" do
 
   describe "create" do
     it "invokes all 5 sub-tool backup commands" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -283,8 +263,6 @@ describe "galaxy backups" do
     end
 
     it "defaults to session-id 0 when not specified" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-sid-default"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -320,8 +298,6 @@ describe "galaxy backups" do
     end
 
     it "passes --session-id value to sub-tools" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-sid-custom"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -357,8 +333,6 @@ describe "galaxy backups" do
     end
 
     it "copies app data files into backup dir" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -406,8 +380,6 @@ describe "galaxy backups" do
     end
 
     it "skips missing app data files" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -439,8 +411,6 @@ describe "galaxy backups" do
     end
 
     it "continues when a tool fails" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -490,8 +460,6 @@ describe "galaxy backups" do
     end
 
     it "shows disabled message when backups disabled" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups"
       BackupTestHelper.write_config(
         backup_dir, enabled: false)
@@ -505,8 +473,6 @@ describe "galaxy backups" do
 
     describe "--dry-run" do
       it "shows what would be backed up" do
-        pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
@@ -543,8 +509,6 @@ describe "galaxy backups" do
       end
 
       it "shows session-id 0 by default in dry run" do
-        pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
@@ -572,8 +536,6 @@ describe "galaxy backups" do
       end
 
       it "shows custom session-id in dry run" do
-        pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
@@ -605,8 +567,6 @@ describe "galaxy backups" do
       end
 
       it "does not invoke any sub-tool binaries" do
-        pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
@@ -638,8 +598,6 @@ describe "galaxy backups" do
       end
 
       it "shows skip for missing app data files" do
-        pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
         backup_dir = SPEC_GALAXY_DIR / "backups"
         Dir.mkdir_p(backup_dir)
         BackupTestHelper.write_config(backup_dir)
@@ -667,8 +625,6 @@ describe "galaxy backups" do
       end
 
       it "still shows disabled message" do
-        pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
         backup_dir = SPEC_GALAXY_DIR / "backups"
         BackupTestHelper.write_config(
           backup_dir, enabled: false)
@@ -685,8 +641,6 @@ describe "galaxy backups" do
 
   describe "list" do
     it "shows no backups message when dir empty" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-list"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -698,8 +652,6 @@ describe "galaxy backups" do
     end
 
     it "shows no backups when dir does not exist" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "nonexistent-dir"
       BackupTestHelper.write_config(backup_dir)
 
@@ -710,8 +662,6 @@ describe "galaxy backups" do
     end
 
     it "lists backups grouped by date" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-list2"
       date_dir = backup_dir / "2026-04-04"
       Dir.mkdir_p(date_dir)
@@ -739,8 +689,6 @@ describe "galaxy backups" do
     end
 
     it "shows multiple date directories" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-list3"
       Dir.mkdir_p(backup_dir / "2026-04-03")
       Dir.mkdir_p(backup_dir / "2026-04-04")
@@ -769,8 +717,6 @@ describe "galaxy backups" do
 
   describe "prune" do
     it "invokes prune on all 5 sub-tools" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-prune"
       Dir.mkdir_p(backup_dir)
       BackupTestHelper.write_config(backup_dir)
@@ -805,8 +751,6 @@ describe "galaxy backups" do
     end
 
     it "removes stale date dirs with only json files" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-prune2"
       old_date = (Time.local - 10.days).to_s(
         "%Y-%m-%d",
@@ -840,8 +784,6 @@ describe "galaxy backups" do
     end
 
     it "preserves recent date dirs" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-prune3"
       today = Time.local.to_s("%Y-%m-%d")
       today_dir = backup_dir / today
@@ -871,8 +813,6 @@ describe "galaxy backups" do
     end
 
     it "shows disabled message when backups disabled" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups"
       BackupTestHelper.write_config(
         backup_dir, enabled: false)
@@ -888,8 +828,6 @@ describe "galaxy backups" do
   # cheap and idempotent within a day, and must retry a day left incomplete.
   describe "create --if-due" do
     it "backs up when today has no backup yet" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
       BackupTestHelper.write_config(backup_dir)
       stubs = BackupTestHelper.build_all_stubs
@@ -907,8 +845,6 @@ describe "galaxy backups" do
     end
 
     it "does nothing once every tool has a backup for today" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
       BackupTestHelper.write_config(backup_dir)
       today_dir = backup_dir / Time.local.to_s("%Y-%m-%d")
@@ -930,8 +866,6 @@ describe "galaxy backups" do
     end
 
     it "tries again when a tool's backup is missing for today" do
-      pending!("Binary not built") unless BackupTestHelper.binary_exists?
-
       backup_dir = SPEC_GALAXY_DIR / "backups-if-due-#{Random.rand(100000)}"
       BackupTestHelper.write_config(backup_dir)
       today_dir = backup_dir / Time.local.to_s("%Y-%m-%d")
