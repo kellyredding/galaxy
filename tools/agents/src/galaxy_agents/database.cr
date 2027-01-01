@@ -327,6 +327,9 @@ module GalaxyAgents
     ) : Bool
       open do |db|
         # Primary path: transition live -> terminal
+        #
+        # A close that brings no prompt or last message keeps
+        # the row's: the sweep has neither to give.
         result = db.exec(
           <<-SQL,
               UPDATE agents
@@ -334,8 +337,8 @@ module GalaxyAgents
                   completed_at =
                     COALESCE(?, datetime('now')),
                   duration_ms = ?,
-                  prompt = ?,
-                  last_message = ?,
+                  prompt = COALESCE(?, prompt),
+                  last_message = COALESCE(?, last_message),
                   transcript_path =
                     COALESCE(?, transcript_path),
                   updated_at = datetime('now')
@@ -386,8 +389,8 @@ module GalaxyAgents
                     completed_at =
                       COALESCE(?, datetime('now')),
                     duration_ms = ?,
-                    prompt = ?,
-                    last_message = ?,
+                    prompt = COALESCE(?, prompt),
+                    last_message = COALESCE(?, last_message),
                     transcript_path =
                       COALESCE(?, transcript_path),
                     updated_at = datetime('now')

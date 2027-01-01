@@ -468,6 +468,73 @@ describe GalaxyAgents::Database do
         7_i64, "never-started",
       ).should be_nil
     end
+
+    it "keeps a waiting agent's prompt and last message when the close brings none" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "fork")
+      GalaxyAgents::Database.wait_agent(
+        1_i64, "abc123", prompt: "Watch CI", last_message: "CI is still running")
+
+      GalaxyAgents::Database.stop_agent(1_i64, "abc123", "stopped").should be_true
+
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.prompt, a.last_message}.should eq({"Watch CI", "CI is still running"})
+    end
+
+    it "replaces a waiting agent's prompt and last message with the close's" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "fork")
+      GalaxyAgents::Database.wait_agent(
+        1_i64, "abc123", prompt: "Watch CI", last_message: "CI is still running")
+
+      GalaxyAgents::Database.stop_agent(
+        1_i64, "abc123", "stopped", prompt: "Watch the deploy", last_message: "All green").should be_true
+
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.prompt, a.last_message}.should eq({"Watch the deploy", "All green"})
+    end
+
+    it "keeps them when a close that brings none finds a moved session id" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "fork")
+      GalaxyAgents::Database.wait_agent(
+        1_i64, "abc123", prompt: "Watch CI", last_message: "CI is still running")
+
+      GalaxyAgents::Database.stop_agent(99_i64, "abc123", "stopped").should be_true
+
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.prompt, a.last_message}.should eq({"Watch CI", "CI is still running"})
+    end
+
+    it "replaces them when a close that finds a moved session id brings new ones" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "fork")
+      GalaxyAgents::Database.wait_agent(
+        1_i64, "abc123", prompt: "Watch CI", last_message: "CI is still running")
+
+      GalaxyAgents::Database.stop_agent(
+        99_i64, "abc123", "stopped", prompt: "Watch the deploy", last_message: "All green").should be_true
+
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.prompt, a.last_message}.should eq({"Watch the deploy", "All green"})
+    end
+
+    # A resume leaves the earlier stop's text on the row, so a close that
+    # brings nothing ends the new life with it.
+    it "keeps a resumed agent's earlier text until a close brings new" do
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "Explore")
+      GalaxyAgents::Database.stop_agent(
+        1_i64, "abc123", "stopped", prompt: "Find files", last_message: "Found 15")
+
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "Explore")
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.status, a.prompt, a.last_message}.should eq({"running", "Find files", "Found 15"})
+
+      GalaxyAgents::Database.stop_agent(1_i64, "abc123", "failed")
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.status, a.prompt, a.last_message}.should eq({"failed", "Find files", "Found 15"})
+
+      GalaxyAgents::Database.start_agent(1_i64, "abc123", "Explore")
+      GalaxyAgents::Database.stop_agent(1_i64, "abc123", "stopped", last_message: "Found 20")
+      a = GalaxyAgents::Database.get_agent(1_i64, "abc123").not_nil!
+      {a.status, a.prompt, a.last_message}.should eq({"stopped", "Find files", "Found 20"})
+    end
   end
 
   describe ".abandon_running" do
@@ -599,6 +666,19 @@ describe GalaxyAgents::Database do
         0_i64, "a1",
       )
       result.should be_nil
+    end
+
+    it "keeps a waiting agent's prompt and last message" do
+      GalaxyAgents::Database.start_agent(1_i64, "a1", "fork")
+      GalaxyAgents::Database.wait_agent(
+        1_i64, "a1", prompt: "Watch CI", last_message: "CI is still running")
+
+      GalaxyAgents::Database.abandon_agent(1_i64, "a1").should_not be_nil
+
+      a = GalaxyAgents::Database.get_agent(1_i64, "a1").not_nil!
+      {a.status, a.prompt, a.last_message}.should eq(
+        {"abandoned", "Watch CI", "CI is still running"},
+      )
     end
   end
 

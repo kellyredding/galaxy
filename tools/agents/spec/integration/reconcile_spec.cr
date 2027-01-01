@@ -55,6 +55,49 @@ private def reconcile_live(grace : String) : JSON::Any
   )[:output])
 end
 
+private TIMELINE_RECORD = SPEC_GALAXY_DIR / "swept_timeline.log"
+
+# The row and transcript a stop leaves a waiting agent with, its prompt
+# included, written without running the program.
+private def save_waiting(agent_id : String, lsid : Int64)
+  seed_start(agent_id, lsid, "fork")
+  prompt = {"type" => "user", "message" => {"role" => "user", "content" => "Watch CI"}}.to_json
+  write_transcript(agent_id, [prompt, launch_record("ci")])
+  GalaxyAgents::Database.wait_agent(
+    lsid, agent_id,
+    prompt: "Watch CI", last_message: "CI is still running",
+    transcript_path: agent_transcript(agent_id), duration_ms: 4_000_i64,
+  ).should be_true
+end
+
+# Reconciles once with the recording timeline, and returns what reconcile
+# reported and the record it published.
+private def reconcile_recording : {JSON::Any, String}
+  # A timeline stand-in that writes down each record it is given.
+  recorder = stand_in("timeline-recorder", <<-SH)
+  #!/bin/dash
+  IFS= read -r detail
+  printf '%s %s\\n' "$*" "$detail" >> "#{TIMELINE_RECORD}"
+  SH
+  File.delete?(TIMELINE_RECORD)
+  result = run_binary(["reconcile"], extra_env: {
+    "GALAXY_AGENTS_CLAUDE_COMMAND"        => SPEC_LIVE_PROCESS_COMMAND,
+    "GALAXY_AGENTS_WAITING_GRACE_SECONDS" => "0",
+    "GALAXY_TIMELINE_BIN"                 => recorder,
+  })
+  # The publish is detached, so it can land after reconcile has exited.
+  deadline = Time.monotonic + 1.minute
+  until (File.exists?(TIMELINE_RECORD) && File.read(TIMELINE_RECORD).ends_with?('\n')) || Time.monotonic > deadline
+    sleep 25.milliseconds
+  end
+  {JSON.parse(result[:output]), File.read(TIMELINE_RECORD).chomp}
+end
+
+private def published_record(event : String, agent_id : String, lsid : Int64, detail : String) : String
+  "record --ledger-session-id #{lsid} --event-type #{event} --source galaxy-agents " \
+  "--detail-data-stdin --duration-identifier agent--#{agent_id} #{detail}"
+end
+
 describe "CLI reconcile command", tags: "integration" do
   before_each do
     ledger = SPEC_LEDGER_DATABASE_PATH.to_s
@@ -468,6 +511,86 @@ describe "CLI reconcile command", tags: "integration" do
       parsed = JSON.parse(run_binary(["reconcile"])[:output])
       parsed["swept"].as_a.map(&.["agent_id"].as_s).should eq(["wf4"])
       saved_row("wf4", 33_i64).status.should eq("abandoned")
+    end
+  end
+
+  # Each example checks the text last, so that losing it doesn't hide whether
+  # the rest of the close is as it should be.
+  describe "closing a waiting agent" do
+    before_each do
+      FileUtils.rm_rf((SPEC_CLAUDE_CONFIG_DIR / "projects").to_s)
+    end
+
+    it "finishes it, keeping its prompt and last message" do
+      with_live_process do |owner|
+        save_waiting("cw1", 70_i64)
+        build_ledger_db([{70_i64, owner}])
+        write_parent_transcript([notification_record("ci")])
+        age_waiting("cw1", 70_i64)
+        flush_wal
+        paused = saved_row("cw1", 70_i64)
+        {paused.prompt, paused.last_message}.should eq({"Watch CI", "CI is still running"})
+
+        parsed, published = reconcile_recording
+
+        parsed["finished"].as_a.size.should eq(1)
+        closed = saved_row("cw1", 70_i64)
+        closed.status.should eq("stopped")
+        closed.completed_at.should eq(paused.completed_at)
+        closed.duration_ms.should eq(paused.duration_ms)
+        closed.transcript_path.should eq(agent_transcript("cw1"))
+        published.should eq(published_record("agent:stopped", "cw1", 70_i64,
+          %({"agent_id":"cw1","agent_type":"fork","duration_ms":#{paused.duration_ms},"prompt":null,"last_message":null})))
+        {closed.prompt, closed.last_message}.should eq({"Watch CI", "CI is still running"})
+      end
+    end
+
+    it "fails it, keeping its prompt and taking the error" do
+      with_live_process do |owner|
+        save_waiting("cw2", 71_i64)
+        build_ledger_db([{71_i64, owner}])
+        seen_at("cw2", "2026-08-13 19:45:00")
+        File.write(agent_transcript("cw2"), error_record + "\n", mode: "a")
+        flush_wal
+        paused = saved_row("cw2", 71_i64)
+        {paused.prompt, paused.last_message}.should eq({"Watch CI", "CI is still running"})
+
+        parsed, published = reconcile_recording
+
+        parsed["failed"].as_a.size.should eq(1)
+        closed = saved_row("cw2", 71_i64)
+        closed.status.should eq("failed")
+        closed.completed_at.should eq("2026-08-13 19:45:10")
+        closed.duration_ms.should eq(10_000)
+        closed.transcript_path.should eq(agent_transcript("cw2"))
+        published.should eq(published_record("agent:failed", "cw2", 71_i64,
+          %({"agent_id":"cw2","agent_type":"fork","duration_ms":10000,"prompt":null,"last_message":"API Error: Connection lost mid-response."})))
+        {closed.prompt, closed.last_message}.should eq({"Watch CI", "API Error: Connection lost mid-response."})
+      end
+    end
+
+    it "cancels it, keeping its prompt and saying it was stopped" do
+      with_live_process do |owner|
+        save_waiting("cw3", 72_i64)
+        build_ledger_db([{72_i64, owner}])
+        seen_at("cw3")
+        write_parent_transcript([cancel_record("cw3")])
+        flush_wal
+        paused = saved_row("cw3", 72_i64)
+        {paused.prompt, paused.last_message}.should eq({"Watch CI", "CI is still running"})
+
+        parsed, published = reconcile_recording
+
+        parsed["cancelled"].as_a.size.should eq(1)
+        closed = saved_row("cw3", 72_i64)
+        closed.status.should eq("canceled")
+        closed.completed_at.should eq("2026-08-14 21:05:00")
+        closed.duration_ms.should eq(300_000)
+        closed.transcript_path.should eq(agent_transcript("cw3"))
+        published.should eq(published_record("agent:failed", "cw3", 72_i64,
+          %({"agent_id":"cw3","agent_type":"fork","duration_ms":300000,"prompt":null,"last_message":"Agent stopped by request"})))
+        {closed.prompt, closed.last_message}.should eq({"Watch CI", "Agent stopped by request"})
+      end
     end
   end
 
