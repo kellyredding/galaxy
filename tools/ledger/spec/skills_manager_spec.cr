@@ -254,13 +254,13 @@ describe GalaxyLedger::SkillsManager do
           {"id" => 1, "occurred_at" => "2026-02-01T10:00:00Z", "duration_identifier" => "turn--older",
            "detail_data" => whole},
         ]}.to_json)
-        File.write(dir / "galaxy-timeline", "#!/bin/sh\ncat '#{dir}/rows.json'\n")
+        File.write(dir / "galaxy-timeline", "#!/bin/dash\ncat '#{dir}/rows.json'\n")
         File.chmod(dir / "galaxy-timeline", 0o755)
 
         output = IO::Memory.new
-        # sh reads no startup file, which could put an installed
+        # dash reads no startup file, which could put an installed
         # galaxy-timeline ahead of the stand-in.
-        Process.run("/bin/sh", ["-c", command],
+        Process.run("/bin/dash", ["-c", command],
           env: {"PATH" => "#{dir}:#{ENV["PATH"]}"},
           output: output, error: Process::Redirect::Inherit)
 

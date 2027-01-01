@@ -33,8 +33,8 @@ private def run_on_fork_as_worker(
   dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-worker-#{Random.rand(100000)}"
   Dir.mkdir_p(dir)
   host, worker = dir / host_name, dir / "claude bg-spare"
-  File.symlink("/bin/bash", host.to_s)
-  File.symlink("/bin/bash", worker.to_s)
+  File.symlink("/bin/dash", host.to_s)
+  File.symlink("/bin/dash", worker.to_s)
   input = dir / "input.json"
   File.write(input, {"session_id" => fork_sid, "source" => "fork", "transcript_path" => transcript}.to_json)
   # The trailing true keeps each shell alive as its child's parent.

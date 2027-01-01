@@ -406,7 +406,7 @@ describe "OnClear additionalContext" do
     log = SPEC_GALAXY_DIR / "artifacts_invocations.log"
     File.delete(log) if File.exists?(log)
     File.write(stub, <<-SH)
-      #!/bin/sh
+      #!/bin/dash
       echo "$@" >> "#{log}"
       echo '{"count":1,"artifacts":[{"number":1,"artifact_type":"csv","title":"Data"}]}'
       SH
@@ -431,7 +431,7 @@ describe "OnClear additionalContext" do
       ctx.should contain("### Session Artifacts (1 saved)")
       ctx.should contain("### Artifact Capture")
     ensure
-      File.write(stub, "#!/bin/sh\nexit 0\n")
+      File.write(stub, "#!/bin/dash\nexit 0\n")
       File.chmod(stub, 0o755)
       File.delete(log) if File.exists?(log)
     end
@@ -446,7 +446,7 @@ describe "OnClear additionalContext" do
     stub = SPEC_GALAXY_DIR / "bin" / "galaxy-snapshots"
     File.write(
       stub,
-      %(#!/bin/sh\necho '{"count":1,"total_chars":10,"snapshots":[]}'\n),
+      %(#!/bin/dash\necho '{"count":1,"total_chars":10,"snapshots":[]}'\n),
     )
     File.chmod(stub, 0o755)
 

@@ -299,7 +299,7 @@ describe "OnSubagentStop hands the last message to galaxy-agents" do
     with_transcript_dir do |dir|
       agents = dir / "agents"
       File.write(agents, <<-SH)
-      #!/bin/sh
+      #!/bin/dash
       /usr/bin/stat -f '%HT %Hr,%Lr' > "#{dir}/in"
       /usr/bin/stat -f '%HT %Hr,%Lr' <&1 > "#{dir}/out"
       /usr/bin/stat -f '%HT %Hr,%Lr' <&2 > "#{dir}/err"

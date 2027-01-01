@@ -24,7 +24,7 @@ private def hand_over(dir : Path, text : String, limits : String = "") : Process
   flush_wal
   agents = dir / "agents"
   File.write(agents, <<-SH)
-  #!/bin/sh
+  #!/bin/dash
   ulimit -S -f unlimited
   /usr/bin/stat -f '%HT' > "#{dir}/kind"
   cat > "#{dir}/text.part" && mv "#{dir}/text.part" "#{dir}/text"
@@ -33,7 +33,7 @@ private def hand_over(dir : Path, text : String, limits : String = "") : Process
 
   stdin = {"session_id" => sid, "agent_id" => "a1", "agent_type" => "Explore", "last_assistant_message" => text}
   ENV.delete("GALAXY_LEDGER_SKIP_CLI")
-  Process.run("/bin/sh", ["-c", %(#{limits}exec "$0" on-subagent-stop), BINARY_PATH.to_s],
+  Process.run("/bin/dash", ["-c", %(#{limits}exec "$0" on-subagent-stop), BINARY_PATH.to_s],
     env: binary_env.merge({"GALAXY_AGENTS_BIN" => agents.to_s, "TMPDIR" => (dir / "tmp").to_s}),
     input: IO::Memory.new(stdin.to_json),
   )
@@ -52,6 +52,7 @@ end
 describe GalaxyLedger::Hooks::Helpers do
   # `ulimit -f` caps how far into a file a process may write. With its signal
   # ignored, a write past that fails as on a full disk; without, it kills.
+  # dash counts it in 512-byte blocks.
   describe ".start_with_input" do
     it "gives a short text by pipe when TMPDIR names a folder that isn't there" do
       with_transcript_dir do |dir|
@@ -71,7 +72,7 @@ describe GalaxyLedger::Hooks::Helpers do
         # file, which the cap would forbid.
         GalaxyLedger::Database.open do |db|
           db.scalar("SELECT COUNT(*) FROM ledger_sessions")
-          hand_over(dir, text, "trap '' XFSZ; ulimit -S -f 8; ").success?.should be_true
+          hand_over(dir, text, "trap '' XFSZ; ulimit -S -f 16; ").success?.should be_true
         end
 
         (handed_over(dir) == text).should be_true
@@ -83,7 +84,7 @@ describe GalaxyLedger::Hooks::Helpers do
     it "leaves no text behind when the hook is killed as it writes" do
       with_transcript_dir do |dir|
         Dir.mkdir(dir / "tmp")
-        status = hand_over(dir, "x" * 4_000_000, "ulimit -S -f 2048; ")
+        status = hand_over(dir, "x" * 4_000_000, "ulimit -S -f 4096; ")
 
         status.normal_exit?.should be_false
         Dir.children(dir / "tmp").should be_empty

@@ -22,7 +22,7 @@ private def with_held_recorder(first : String = "", &)
   Dir.mkdir_p(dir)
   recorder = dir / "record"
   File.write(recorder, <<-SH)
-  #!/bin/sh
+  #!/bin/dash
   dir='#{dir}'
   #{first}
   printf '%s\\n' "$@" > "$dir/args"
@@ -232,7 +232,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
       Process.run("mkfifo", [pipe]).success?.should be_true
       script = %(exec 3>"$0"; rm "$0"; printf '%s' "$1" >&3)
       stash = {"user_message" => "queued prompt"}.to_json
-      other = Process.new("/bin/sh", ["-c", script, pipe, stash])
+      other = Process.new("/bin/dash", ["-c", script, pipe, stash])
 
       run_binary(["on-message-display"], stdin: {"session_id" => sid}.to_json)
 
@@ -324,7 +324,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
         hook = start_in_own_group(recorder, IO::Memory.new({"session_id" => sid}.to_json))
         script = %(exec 3>"$0"; kill -s TERM -- "-$1"; printf '%s' "$2" >&3)
         stash = {"user_message" => "queued prompt"}.to_json
-        stopper = Process.new("/bin/sh", ["-c", script, pipe, hook.pid.to_s, stash])
+        stopper = Process.new("/bin/dash", ["-c", script, pipe, hook.pid.to_s, stash])
 
         status_of(hook).success?.should be_true
         File.exists?(pipe).should be_false

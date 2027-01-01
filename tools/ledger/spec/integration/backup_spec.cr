@@ -18,11 +18,11 @@ private def build_galaxy_logging_stub : {Path, Path}
   # Clear any stale log from a previous test.
   File.delete(log_path) if File.exists?(log_path)
 
-  File.write(stub_path, <<-BASH)
-  #!/bin/bash
-  echo "$@" >> "#{log_path}"
+  File.write(stub_path, <<-SH)
+  #!/bin/dash
+  printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
-  BASH
+  SH
   File.chmod(stub_path, 0o755)
 
   {stub_path, log_path}
@@ -36,12 +36,12 @@ private def build_failing_galaxy_stub : {Path, Path}
 
   File.delete(log_path) if File.exists?(log_path)
 
-  File.write(stub_path, <<-BASH)
-  #!/bin/bash
-  echo "$@" >> "#{log_path}"
+  File.write(stub_path, <<-SH)
+  #!/bin/dash
+  printf '%s\\n' "$*" >> "#{log_path}"
   echo "simulated failure" >&2
   exit 1
-  BASH
+  SH
   File.chmod(stub_path, 0o755)
 
   {stub_path, log_path}
@@ -58,7 +58,7 @@ end
 # Restore the galaxy stub to a no-op so logging stubs don't
 # leak into other test files.
 private def restore_galaxy_noop
-  File.write(SPEC_GALAXY_NOOP, "#!/bin/sh\nexit 0\n")
+  File.write(SPEC_GALAXY_NOOP, "#!/bin/dash\nexit 0\n")
   File.chmod(SPEC_GALAXY_NOOP, 0o755)
 end
 

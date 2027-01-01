@@ -244,8 +244,10 @@ end
 # A /bin/sleep whose argv[0] is the title, as `exec -a` sets it, the way a
 # process retitles itself; yielded once ps shows it under that title.
 private def with_titled_process(title : String, &)
+  # bash for `exec -a`, without the startup file BASH_ENV would have it load.
   process = Process.new("/bin/bash",
     args: ["-c", "exec -a #{Process.quote(title)} /bin/sleep 600"],
+    env: {"BASH_ENV" => nil},
     output: Process::Redirect::Close,
     error: Process::Redirect::Close)
   pid = process.pid.to_i64
@@ -265,7 +267,7 @@ private def with_titled_process(title : String, &)
   end
 end
 
-# A real outer `claude` running a hook inside a real inner one: /bin/bash
+# A real outer `claude` running a hook inside a real inner one: /bin/dash
 # reached through a symlink named claude, so `ps` reports the name while the
 # signed binary runs. `; true` after each command keeps every shell alive as
 # its child's parent instead of exec'ing the command in its place, which is
@@ -283,7 +285,7 @@ private def run_nested_startup(
   dir = Path.new(Dir.tempdir) / "galaxy-ledger-spec-nested-#{Random.rand(100000)}"
   Dir.mkdir_p(dir)
   claude = dir / "claude"
-  File.symlink("/bin/bash", claude.to_s)
+  File.symlink("/bin/dash", claude.to_s)
   gate = dir / "go"
   input = dir / "input.json"
   File.write(input, {"session_id" => inner_session_id}.to_json)

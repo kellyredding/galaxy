@@ -4,7 +4,7 @@ require "./spec_helper"
 # hook's detached recorder can on a busy machine.
 private def start_slow_recorder(gate : Path, name : String) : Process
   script = %(until [ -e "$1" ]; do sleep 0.02; done; exec "$GALAXY_TIMELINE_BIN" record "$2")
-  Process.new("/bin/sh", ["-c", script, "sh", gate.to_s, name], env: binary_env)
+  Process.new("/bin/dash", ["-c", script, "dash", gate.to_s, name], env: binary_env)
 end
 
 describe "with_recorded_timeline" do

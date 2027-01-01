@@ -517,7 +517,7 @@ describe GalaxyLedger::Hooks::TurnState do
         Process.run("mkfifo", [pipe]).success?.should be_true
         script = %(exec 3>"$0"; cat "$1" > "$2"; cat "$3" >&3)
         stash = state.pending_path(drop_sid).to_s
-        writer = Process.new("/bin/sh", ["-c", script, pipe, later, stash, t])
+        writer = Process.new("/bin/dash", ["-c", script, pipe, later, stash, t])
         begin
           state.drop_taken_pending(drop_sid, pipe, Time.utc)
 

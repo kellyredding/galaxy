@@ -48,13 +48,15 @@ Dir.mkdir_p(SPEC_GALAXY_DIR)
 Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
-File.write(SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n")
+# Hooks wait for some of these. On a busy Mac /bin/sh took a median of 8 s to
+# start and end, and dash 0.07 s. Unlike bash, dash loads no BASH_ENV file.
+File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
 File.chmod(SPEC_TIMELINE_NOOP, 0o755)
-File.write(SPEC_AGENTS_NOOP, "#!/bin/sh\nexit 0\n")
+File.write(SPEC_AGENTS_NOOP, "#!/bin/dash\nexit 0\n")
 File.chmod(SPEC_AGENTS_NOOP, 0o755)
-File.write(SPEC_ARTIFACTS_NOOP, "#!/bin/sh\nexit 0\n")
+File.write(SPEC_ARTIFACTS_NOOP, "#!/bin/dash\nexit 0\n")
 File.chmod(SPEC_ARTIFACTS_NOOP, 0o755)
-File.write(SPEC_GALAXY_NOOP, "#!/bin/sh\nexit 0\n")
+File.write(SPEC_GALAXY_NOOP, "#!/bin/dash\nexit 0\n")
 File.chmod(SPEC_GALAXY_NOOP, 0o755)
 
 # Generated from Config.default to include all required fields so
@@ -564,7 +566,7 @@ def with_recorded_timeline(then_run : String = "", &)
   ENV["GALAXY_SPEC_TIMELINE_LOG"] = log.to_s
 
   File.write(SPEC_TIMELINE_NOOP, <<-SH)
-  #!/bin/sh
+  #!/bin/dash
   [ "$GALAXY_SPEC_TIMELINE_LOG" = "#{log}" ] || exit 0
   body=$(cat)
   n=0
@@ -580,7 +582,7 @@ def with_recorded_timeline(then_run : String = "", &)
     yield log
   ensure
     ENV.delete("GALAXY_SPEC_TIMELINE_LOG")
-    File.write(SPEC_TIMELINE_NOOP, "#!/bin/sh\nexit 0\n")
+    File.write(SPEC_TIMELINE_NOOP, "#!/bin/dash\nexit 0\n")
     File.chmod(SPEC_TIMELINE_NOOP, 0o755)
     File.delete(log) if File.exists?(log)
     Dir.delete(lock) if Dir.exists?(lock)
@@ -639,7 +641,7 @@ class StandIn
     @tmp = @dir / "tmp"
     Dir.mkdir_p(@tmp)
     File.write(@bin, <<-SH)
-    #!/bin/sh
+    #!/bin/dash
     dir='#{@dir}'
     case " $* " in
       *-stdin" "*) ;;

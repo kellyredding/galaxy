@@ -36,7 +36,7 @@ private def with_held_transcript(&)
   pipe = File.tempname("stop-transcript", ".pipe")
   reading = "#{pipe}.reading"
   Process.run("mkfifo", [pipe]).success?.should be_true
-  writer = Process.new("/bin/sh", ["-c", %(exec 3>"$0"; : > "$1"; exec sleep 600), pipe, reading])
+  writer = Process.new("/bin/dash", ["-c", %(exec 3>"$0"; : > "$1"; exec sleep 600), pipe, reading])
   begin
     yield pipe, reading
   ensure
@@ -1332,7 +1332,7 @@ describe "OnStop with a message queued behind the turn" do
       with_transcript_dir do |dir|
         timeline = dir / "timeline"
         File.write(timeline, <<-SH)
-        #!/bin/sh
+        #!/bin/dash
         case "$*" in *"--event-type #{ended} "*) sleep 1 ;; esac
         echo "$*" >> "#{dir}/recorded"
         SH

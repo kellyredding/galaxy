@@ -17,7 +17,7 @@ private def run_hooks_as_one_claude(
 
   ENV.delete("GALAXY_LEDGER_SKIP_CLI")
   process = Process.new(
-    "/bin/bash",
+    "/bin/dash",
     args: ["-c", commands.join("; ") + "; true"],
     env: binary_env.merge({"CLAUDE_CLI_SESSION_ID" => env_id}).merge(extra_env),
     output: Process::Redirect::Close,
@@ -57,13 +57,13 @@ end
 private def with_recorded_agents(&)
   log = Path.new(Dir.tempdir) / "galaxy-ledger-agents-#{Random.rand(100000)}.log"
   File.write(log, "")
-  File.write(SPEC_AGENTS_NOOP, "#!/bin/sh\ncat > /dev/null\necho \"$*\" >> #{Process.quote(log.to_s)}\n")
+  File.write(SPEC_AGENTS_NOOP, "#!/bin/dash\ncat > /dev/null\necho \"$*\" >> #{Process.quote(log.to_s)}\n")
   File.chmod(SPEC_AGENTS_NOOP, 0o755)
 
   begin
     yield log
   ensure
-    File.write(SPEC_AGENTS_NOOP, "#!/bin/sh\nexit 0\n")
+    File.write(SPEC_AGENTS_NOOP, "#!/bin/dash\nexit 0\n")
     File.chmod(SPEC_AGENTS_NOOP, 0o755)
     File.delete(log) if File.exists?(log)
   end
