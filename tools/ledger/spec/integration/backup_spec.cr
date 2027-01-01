@@ -18,12 +18,10 @@ private def build_galaxy_logging_stub : {Path, Path}
   # Clear any stale log from a previous test.
   File.delete(log_path) if File.exists?(log_path)
 
-  File.write(stub_path, <<-SH)
-  #!/bin/dash
+  write_stand_in(stub_path, <<-SH)
   printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
   SH
-  File.chmod(stub_path, 0o755)
 
   {stub_path, log_path}
 end
@@ -36,13 +34,11 @@ private def build_failing_galaxy_stub : {Path, Path}
 
   File.delete(log_path) if File.exists?(log_path)
 
-  File.write(stub_path, <<-SH)
-  #!/bin/dash
+  write_stand_in(stub_path, <<-SH)
   printf '%s\\n' "$*" >> "#{log_path}"
   echo "simulated failure" >&2
   exit 1
   SH
-  File.chmod(stub_path, 0o755)
 
   {stub_path, log_path}
 end
@@ -63,18 +59,13 @@ end
 describe "Backup integration: on-startup" do
   describe "fresh session backup delegation" do
     it "invokes galaxy backups create with session ID" do
-      stub_path, log_path = build_galaxy_logging_stub
+      # The stub is where run_here's GALAXY_BIN already points.
+      _, log_path = build_galaxy_logging_stub
 
       session_id = "backup-int-#{Random.rand(100000)}"
       hook_input = {"session_id" => session_id}.to_json
 
-      result = run_binary(
-        ["on-startup"],
-        stdin: hook_input,
-        extra_env: {
-          "GALAXY_BIN" => stub_path.to_s,
-        },
-      )
+      result = run_here(["on-startup"], stdin: hook_input)
       result[:status].should eq(0)
 
       # Resolve the ledger session ID that was created
@@ -153,7 +144,7 @@ describe "Backup integration: on-startup" do
       {"on-compact", "a compaction"},
     }.each do |hook, label|
       it "asks on #{label}" do
-        stub_path, log_path = build_galaxy_logging_stub
+        _, log_path = build_galaxy_logging_stub
 
         env_id = "backup-#{hook}-env-#{Random.rand(100000)}"
         old_ledger_id = GalaxyLedger::Database.create_session(
@@ -171,13 +162,10 @@ describe "Backup integration: on-startup" do
           "source"     => hook.lchop("on-"),
         }.to_json
 
-        result = run_binary(
+        result = run_here(
           [hook],
           stdin: hook_input,
-          extra_env: {
-            "CLAUDE_CLI_SESSION_ID" => env_id,
-            "GALAXY_BIN"            => stub_path.to_s,
-          },
+          extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
         )
         result[:status].should eq(0)
 
