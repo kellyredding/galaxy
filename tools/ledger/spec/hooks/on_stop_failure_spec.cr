@@ -2,9 +2,9 @@ require "../spec_helper"
 
 describe "OnStopFailure GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-
     session_id = "skip-hooks-test-#{Random.rand(100000)}"
+    GalaxyLedger::Database.create_session(session_id)
+    GalaxyLedger::Hooks::TurnState.write(session_id, "u", "failing")
 
     input = {
       "session_id"             => session_id,
@@ -13,13 +13,16 @@ describe "OnStopFailure GALAXY_SKIP_HOOKS" do
       "last_assistant_message" => "Error occurred",
     }.to_json
 
-    result = run_binary(
+    result = run_here(
       ["on-stop-failure"],
       stdin: input,
+      extra_env: {"GALAXY_SKIP_HOOKS" => "1"},
     )
     result[:status].should eq(0)
+    # Without the skip, the open turn would be failed and taken away.
+    GalaxyLedger::Hooks::TurnState.exists?(session_id).should be_true
   ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
+    GalaxyLedger::Hooks::TurnState.delete(session_id) if session_id
   end
 end
 
