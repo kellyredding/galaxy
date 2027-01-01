@@ -17,8 +17,9 @@ links. This page is what a driver needs to know beyond it.
   shell pane is never locked.
 - **It always launches in vibe mode,** with `AskUserQuestion`, `EnterPlanMode`
   and `ExitPlanMode` disallowed and an inline `galaxy-ledger allow-permission`
-  hook (`DrivenLaunch`). `Session.startProcess` applies all of it on every
-  launch, so it survives `/clear`, handoff, resume and a restart of Galaxy.
+  hook that Claude Code starts with no shell (`DrivenLaunch`; `args`, 2.1.139 or
+  later). `Session.startProcess` applies all of it on every launch, so it
+  survives `/clear`, handoff, resume and a restart of Galaxy.
 - **It never waits at a permission prompt.** A command Claude Code would still
   ask about, such as a delete it can't rule out as dangerous, is refused and the
   agent told, even while the session is released to a person
