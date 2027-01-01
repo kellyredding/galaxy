@@ -1,6 +1,17 @@
 require "../spec_helper"
 require "./fake_galaxy"
 
+# Each line sent to the socket so far: a listener takes connections in the order
+# they were made, so a line of our own comes after all of them.
+private def sent_before_now(socket_path : String, received : Channel(String)) : Array(String)
+  UNIXSocket.open(socket_path, &.puts("no more"))
+  sent = [] of String
+  while (line = received.receive) != "no more"
+    sent << line
+  end
+  sent
+end
+
 describe GalaxyLedger::EventPublisher do
   describe ".build_envelope" do
     it "builds valid JSON with all required fields" do
@@ -155,16 +166,15 @@ describe GalaxyLedger::EventPublisher do
       socket_path = "/tmp/galaxy-test-late-#{Random.rand(100000)}.sock"
       log_path = "/tmp/galaxy-test-failures-#{Random.rand(100000)}.log"
       UNIXServer.new(socket_path).close(delete: false)
-      received = Channel(String).new(1)
-      accepted = 0
+      received = Channel(String).new(8)
       server = nil.as(UNIXServer?)
 
+      # Runs only once this fiber gives way, which is the pause after the
+      # refused connect.
       spawn do
-        sleep 10.milliseconds
         File.delete(socket_path)
         listening = server = UNIXServer.new(socket_path)
         while client = listening.accept?
-          accepted += 1
           received.send(client.gets || "")
           client.close
         end
@@ -177,18 +187,18 @@ describe GalaxyLedger::EventPublisher do
             event: "session:ready",
             ref: "clear",
             socket_path: socket_path,
-            backoff: [1.second, 1.minute],
+            backoff: [100.milliseconds, 1.minute],
             failure_log_path: log_path,
             deadline: 30.seconds,
           ).should be_true
         end
 
-        parsed = JSON.parse(received.receive)
+        sent = sent_before_now(socket_path, received)
+        sent.size.should eq(1)
+        parsed = JSON.parse(sent.first)
         parsed["event"].as_s.should eq("session:ready")
         parsed["ref"].as_s.should eq("clear")
-        sleep 150.milliseconds
-        accepted.should eq(1)
-        elapsed.should be >= 1.second
+        elapsed.should be >= 100.milliseconds
         # A third attempt would first wait out the second, longer pause.
         elapsed.should be < 1.minute
         File.exists?(log_path).should be_false
@@ -198,45 +208,30 @@ describe GalaxyLedger::EventPublisher do
       end
     end
 
-    it "never sends again an envelope it wrote whole, though Galaxy never closed" do
+    it "never sends again an envelope it wrote whole, though Galaxy never closed in time" do
       ledger_session_id = GalaxyLedger::Database.create_session("reliable-5")
-      socket_path = "/tmp/galaxy-test-stalled-#{Random.rand(100000)}.sock"
       log_path = "/tmp/galaxy-test-failures-#{Random.rand(100000)}.log"
-      server = UNIXServer.new(socket_path)
-      received = Channel(String).new(4)
-      held = [] of UNIXSocket
 
-      spawn do
-        while client = server.accept?
-          held << client
-          received.send(client.gets || "")
-        end
-      end
+      # It closes within SEND_DEADLINE, so an attempt that outlasted the
+      # deadline given here would be confirmed and log nothing.
+      FakeGalaxy.serve(close_after: GalaxyLedger::EventPublisher::SEND_DEADLINE / 2) do |galaxy|
+        GalaxyLedger::EventPublisher.publish_reliably(
+          ledger_session_id: ledger_session_id,
+          event: "session:ready",
+          ref: "clear",
+          socket_path: galaxy.path,
+          backoff: [10.milliseconds, 10.milliseconds, 10.milliseconds],
+          failure_log_path: log_path,
+          deadline: 50.milliseconds,
+        ).should be_true
 
-      begin
-        elapsed = Time.measure do
-          GalaxyLedger::EventPublisher.publish_reliably(
-            ledger_session_id: ledger_session_id,
-            event: "session:ready",
-            ref: "clear",
-            socket_path: socket_path,
-            backoff: [10.milliseconds, 10.milliseconds, 10.milliseconds],
-            failure_log_path: log_path,
-            deadline: 3.seconds,
-          ).should be_true
-        end
-
-        JSON.parse(received.receive)["ref"].as_s.should eq("clear")
-        sleep 100.milliseconds
-        held.size.should eq(1)
-        # Past SEND_DEADLINE, so the deadline passed here is what ended it.
-        elapsed.should be >= 2.9.seconds
+        sent = sent_before_now(galaxy.path, galaxy.lines)
+        sent.size.should eq(1)
+        JSON.parse(sent.first)["ref"].as_s.should eq("clear")
         log = File.read(log_path)
         log.should contain("session:ready ref=clear ledger_session_id=#{ledger_session_id}")
         log.should contain("written, unconfirmed on attempt 1")
       ensure
-        held.each(&.close)
-        server.close
         File.delete?(log_path)
       end
     end
@@ -296,39 +291,39 @@ describe GalaxyLedger::EventPublisher do
     end
 
     it "is confirmed when Galaxy accepts the connection late" do
-      FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
-        result = nil
-        elapsed = Time.measure do
-          result = GalaxyLedger::EventPublisher.send_to_socket(
-            %({"v":1,"event":"late"}), galaxy.path, 30.seconds)
-        end
-
-        result.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
+      # Past SEND_DEADLINE, which only the longer deadline given here outlasts.
+      late = GalaxyLedger::EventPublisher::SEND_DEADLINE + 200.milliseconds
+      FakeGalaxy.serve(accept_after: late) do |galaxy|
+        GalaxyLedger::EventPublisher.send_to_socket(%({"v":1,"event":"late"}), galaxy.path, 30.seconds)
+          .should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
         JSON.parse(galaxy.lines.receive)["event"].as_s.should eq("late")
-        elapsed.should be >= 450.milliseconds
       end
     end
 
     it "delivers a 25 KB envelope whole to a Galaxy that reads it late" do
       envelope = {v: 1, event: "big", pad: "x" * 25_000}.to_json
-      FakeGalaxy.serve(accept_after: 500.milliseconds) do |galaxy|
-        GalaxyLedger::EventPublisher.send_to_socket(envelope, galaxy.path, 30.seconds)
-          .should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
+      accept = Channel(Nil).new
+      FakeGalaxy.serve(accept_when: accept) do |galaxy|
+        sent = Channel(GalaxyLedger::EventPublisher::Delivery).new(1)
+        spawn { sent.send(GalaxyLedger::EventPublisher.send_to_socket(envelope, galaxy.path, 30.seconds)) }
+        # It runs until the socket's buffer is full, and has to wait there.
+        Fiber.yield
+        select
+        when early = sent.receive
+          fail "the send ended as #{early} before Galaxy read any of it"
+        else
+          accept.send(nil)
+        end
+
+        sent.receive.should eq(GalaxyLedger::EventPublisher::Delivery::Confirmed)
         galaxy.lines.receive.should eq(envelope)
       end
     end
 
     it "is written but unconfirmed when Galaxy never reads or closes" do
       FakeGalaxy.serve(stalled: true) do |galaxy|
-        result = nil
-        elapsed = Time.measure do
-          result = GalaxyLedger::EventPublisher.send_to_socket(
-            %({"v":1,"event":"stalled"}), galaxy.path, 3.seconds)
-        end
-
-        result.should eq(GalaxyLedger::EventPublisher::Delivery::WrittenUnconfirmed)
-        # Past SEND_DEADLINE, so the deadline passed here is what ended it.
-        elapsed.should be >= 2.9.seconds
+        GalaxyLedger::EventPublisher.send_to_socket(%({"v":1,"event":"stalled"}), galaxy.path, 50.milliseconds)
+          .should eq(GalaxyLedger::EventPublisher::Delivery::WrittenUnconfirmed)
       end
     end
 
@@ -366,9 +361,6 @@ describe GalaxyLedger::EventPublisher do
       end
 
       begin
-        # Give server a moment to bind
-        sleep 10.milliseconds
-
         result = GalaxyLedger::EventPublisher.send_to_socket(
           envelope: %({"v":1,"event":"session.metrics","ledger_session_id":42}),
           socket_path: socket_path,
@@ -406,8 +398,6 @@ describe GalaxyLedger::EventPublisher do
       end
 
       begin
-        sleep 10.milliseconds
-
         # Publish using the real publish method but with overridden socket path
         identifiers = GalaxyLedger::Database.session_identifiers(ledger_session_id)
         envelope = GalaxyLedger::EventPublisher.build_envelope(
@@ -447,8 +437,6 @@ describe GalaxyLedger::EventPublisher do
       end
 
       begin
-        sleep 10.milliseconds
-
         # Should not raise, should return true or false gracefully
         # (may succeed if write completes before close propagates)
         GalaxyLedger::EventPublisher.send_to_socket(
