@@ -2,20 +2,20 @@
 #
 # test-signing: runs ReleaseKit's vendored sign.sh (rk_sign op) over Galaxy's
 # settings (bin/lib/app.sh), as bin/package does, with stand-in op, security
-# and codesign first on PATH. ReleaseKit's own specs cover signing itself; this
+# and codesign on PATH. ReleaseKit's own specs cover signing itself; this
 # holds only Galaxy's wiring: that Galaxy's settings are what it names, and
 # that its 1Password item and only the pinned identity sign. The Makefile's
 # wiring-check holds that Galaxy names no key source of its own.
 #
 # Every run's HOME is a sandbox holding a real login keychain file, and the test
-# fails if this machine's keychain search list changed while it ran. No real
-# op, security or codesign runs. Everything lives in one temp folder, removed on
-# exit. Run by make check.
-# shellcheck disable=SC2016,SC2034 # variables quoted for the stand-ins and eval, expanded as they run
+# fails if this machine's keychain search list changed while it ran. No real op,
+# security or codesign runs: PATH is the stand-ins' folder alone, with links to
+# what else signing uses. All in one temp folder, removed on exit, by make check.
+# shellcheck disable=SC2016 # variables quoted for the stand-ins and bash -c, expanded as they run
 
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "${0%/*}/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/sandbox-home.sh
 . "$root/vendor/ReleaseKit/scripts/sandbox-home.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-signing.XXXXXX")"
@@ -38,118 +38,143 @@ tsg_check() {
 
 echo "signing"
 
-# --- The pin -------------------------------------------------------------------
-
-TSG_PIN="$("$root/bin/signing-identity" pin)"
-[ -n "$TSG_PIN" ] || { echo "signing: bin/signing-identity pins no certificate" >&2; exit 1; }
-TSG_OTHER=0123456789ABCDEF0123456789ABCDEF01234567
-TSG_WHERE="the certificate certificates/release.der"
-
 # --- Stand-ins ---------------------------------------------------------------
 
-mkdir -p "$tmp/bin" "$tmp/Galaxy.app" "$tmp/t"
-tsg_command() { printf '#!/bin/sh\n%s\n' "$2" >"$1"; chmod +x "$1"; }
+mkdir "$tmp/bin" "$tmp/Galaxy.app" "$tmp/t" "$tmp/pinned" "$tmp/other"
+ln -s /bin/{bash,date,rm} /usr/bin/{awk,cut,dirname,env,grep,mktemp,sed,shasum,tail,tr} "$tmp/bin/"
+
+# Programs, not functions: sign.sh finds security with type -P, which passes a
+# function by. dash, which reads no BASH_ENV that could change PATH.
+tsg_command() { printf '#!/bin/dash\n%s\n' "$2" >"$tmp/bin/$1"; }
 
 # op: the file read writes a p12 that opens with made-up-op-pass, holding
-# TSG_OP_IDENTITY (default the pinned one); the password read prints it.
-tsg_command "$tmp/bin/op" '
+# TSG_IDENTITY; the password read prints it.
+tsg_command op '
 echo "op $*" >>"$TSG_DIR/calls"
-case "$*" in
-  *--out-file*) out="$(echo "$*" | sed "s/.*--out-file \([^ ]*\).*/\1/")"
-    printf "opens-with made-up-op-pass\nidentity %s\n" "${TSG_OP_IDENTITY:-$TSG_PIN}" >"$out" ;;
-  *) printf "made-up-op-pass\n" ;;
-esac'
+out=
+while [ $# -gt 0 ]; do
+  [ "$1" != --out-file ] || out="$2"
+  shift
+done
+if [ -n "$out" ]; then printf "opens-with made-up-op-pass\nidentity %s\n" "$TSG_IDENTITY" >"$out"
+else echo made-up-op-pass; fi'
 # security: keychains are files in the temp folder, and the search list one
 # path a line in TSG_DIR/list, starting with the sandbox's real login keychain.
 # Given -i, it reads its command from a line on standard input, where sign.sh
 # puts each password. An import opens a stand-in p12 only with its own password;
 # find-identity prints what the real one prints for a self-signed identity.
-tsg_command "$tmp/bin/security" '
+tsg_command security '
 if [ "$1" = -i ]; then IFS= read -r line; eval "set -- $line"; fi
 case "$1" in
   list-keychains)
     case " $* " in
-      *" -s "*) echo "security list-keychains -s" >>"$TSG_DIR/calls"; shift 4; printf "%s\n" "$@" >"$TSG_DIR/list" ;;
+      *" -s "*) shift 4; printf "%s\n" "$@" >"$TSG_DIR/list" ;;
       *) while IFS= read -r kc; do echo "    \"$kc\""; done <"$TSG_DIR/list" ;;
     esac ;;
-  create-keychain) eval "kc=\${$#}"; : >"$kc"; echo "security create-keychain" >>"$TSG_DIR/calls" ;;
-  set-keychain-settings | unlock-keychain | set-key-partition-list) ;;
+  create-keychain) eval "kc=\${$#}"; : >"$kc" ;;
+  set-keychain-settings | unlock-keychain | set-key-partition-list | delete-keychain) ;;
   import)
-    echo "security import" >>"$TSG_DIR/calls"
     file="$2"; shift 2
     while [ $# -gt 0 ]; do
       case "$1" in -k) kc="$2"; shift ;; -P) pass="$2"; shift ;; esac
       shift
     done
-    if ! grep -qx "opens-with $pass" "$file"; then
+    while read -r word value; do
+      case "$word" in opens-with) opens="$value" ;; identity) identity="$value" ;; esac
+    done <"$file"
+    if [ "$opens" != "$pass" ]; then
       echo "security: SecKeychainItemImport: MAC verification failed during PKCS12 import (wrong password?)" >&2
       exit 1
     fi
-    sed -n "s/^identity //p" "$file" >>"$kc" ;;
+    echo "$identity" >>"$kc" ;;
   find-identity)
-    echo "security $*" >>"$TSG_DIR/calls"
     eval "kc=\${$#}"
     printf "\nPolicy: Code Signing\n  Matching identities\n"
     n=0
     while read -r sha; do n=$((n + 1)); echo "  $n) $sha \"Galaxy Release Signing\" (CSSMERR_TP_NOT_TRUSTED)"; done <"$kc"
     echo "     $n identities found" ;;
-  delete-keychain) echo "security delete-keychain" >>"$TSG_DIR/calls"; rm -f "$2" ;;
   *) echo "security: the stand-in has no $1" >&2; exit 1 ;;
 esac'
-tsg_command "$tmp/bin/codesign" 'echo "codesign $*" >>"$TSG_DIR/calls"'
+tsg_command codesign 'echo "codesign $*" >>"$TSG_DIR/calls"'
+chmod +x "$tmp/bin/op" "$tmp/bin/security" "$tmp/bin/codesign"
 
-# --- Signing -----------------------------------------------------------------
+# --- The runs ----------------------------------------------------------------
 
-# Runs rk_sign op, over Galaxy's settings, on a stand-in app with the variables
-# in TSG_ENV, in an environment of its own. HOME is a fresh $tmp/d with a real
-# login keychain file, so the real home is never seen. Its exit status goes to
-# $status, its output to $tmp/out, every stand-in's call to $tmp/d/calls.
-status=0
-tsg_sign() {
-  rm -rf "${tmp:?}/d"
-  mkdir -p "$tmp/d/Library/Preferences" "$tmp/d/Library/Keychains"
-  : >"$tmp/d/Library/Keychains/login.keychain-db"
-  : >"$tmp/d/calls"
-  printf '%s\n' "$tmp/d/Library/Keychains/login.keychain-db" >"$tmp/d/list"
-  status=0
-  # shellcheck disable=SC2086 # the case's variables, one word each
-  env -i ${TSG_ENV:-} \
-    PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/d" TMPDIR="$tmp/t" TSG_DIR="$tmp/d" TSG_PIN="$TSG_PIN" RK_SIGNING_PAUSE=0 \
-    GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM \
-    /bin/bash -c 'set -euo pipefail; . "$1/bin/lib/app.sh"; . "$1/vendor/ReleaseKit/scripts/sign.sh"; rk_sign op "$2"' \
-    _ "$root" "$tmp/Galaxy.app" >"$tmp/out" 2>&1 || status=$?
+# In one clean bash: the pin, printed with neither variable set, the settings'
+# names, a signing with the pinned identity in 1Password and one with another.
+# rk_sign sets -e in a subshell of its own, which an || here would undo.
+TSG_OTHER=0123456789ABCDEF0123456789ABCDEF01234567
+for run in pinned other; do
+  : >"$tmp/$run/calls"
+  echo "$HOME/Library/Keychains/login.keychain-db" >"$tmp/$run/list"
+done
+env -i PATH="$tmp/bin" HOME="$HOME" TMPDIR="$tmp/t" TSG_OTHER="$TSG_OTHER" RK_SIGNING_TRIES=1 /bin/bash -c '
+  set -euo pipefail
+  "$1/bin/signing-identity" pin >"$2/pin"
+  export GALAXY_SIGNING_OP_ACCOUNT=example.1password.com GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM
+  . "$1/bin/lib/app.sh"
+  printf "%s\n" "$RK_SIGNING_NAME" "$RK_SIGNING_LABEL" "$RK_SIGNING_PROGRESS_LABEL" \
+    "$RK_SIGNING_OP_ACCOUNT_VAR" "$RK_SIGNING_OP_ITEM_VAR" >"$2/names"
+  . "$1/vendor/ReleaseKit/scripts/sign.sh"
+  export TSG_DIR TSG_IDENTITY
+  set +e
+  TSG_DIR="$2/pinned" TSG_IDENTITY="$(<"$2/pin")"
+  rk_sign op "$2/Galaxy.app" >"$TSG_DIR/out" 2>&1
+  echo $? >"$TSG_DIR/status"
+  TSG_DIR="$2/other" TSG_IDENTITY="$TSG_OTHER"
+  rk_sign op "$2/Galaxy.app" >"$TSG_DIR/out" 2>&1
+  echo $? >"$TSG_DIR/status"' _ "$root" "$tmp" || echo "signing: the runs ended early" >&2
+
+[ -s "$tmp/pin" ] || { echo "signing: bin/signing-identity pins no certificate" >&2; exit 1; }
+TSG_PIN="$(<"$tmp/pin")"
+
+# Whether COUNT of the calls RUN made to op and codesign match PATTERN, a glob.
+# Usage: tsg_calls RUN COUNT PATTERN
+tsg_calls() {
+  local call count=0
+  while IFS= read -r call; do
+    # shellcheck disable=SC2053 # a glob
+    if [[ "$call" == $3 ]]; then count=$((count + 1)); fi
+  done <"$tmp/$1/calls"
+  [ "$count" = "$2" ]
 }
-
-tsg_says() {
-  grep -qF -- "$1" "$tmp/out" || {
-    sed 's/^/        /' "$tmp/out" >&2
-    return 1
-  }
+# Whether RUN ended with STATUS and said TEXT; shows what it said otherwise.
+# Usage: tsg_ended RUN STATUS TEXT
+tsg_ended() {
+  local out=""
+  [ ! -f "$tmp/$1/out" ] || out="$(<"$tmp/$1/out")"
+  if [ -f "$tmp/$1/status" ] && [ "$(<"$tmp/$1/status")" = "$2" ] && [[ "$out" == *"$3"* ]]; then return 0; fi
+  printf '%s\n' "$out" >&2
+  return 1
 }
-tsg_count() { grep -c -- "$1" "$tmp/d/calls" || true; }
-tsg_calls() { [ "$(tsg_count "$1")" = "$2" ]; }
-tsg_signed_with() { grep -q -- "^codesign --force --keychain .* --sign $1 " "$tmp/d/calls"; }
-tsg_machine_reads() { tsg_calls '^op read --account example.1password.com --out-file .*/signing.p12 --force op://VAULT/ITEM/signing/p12$' "$1"; }
 
 # --- Galaxy's settings ---------------------------------------------------------
 
-tsg_settings() {
-  env -i HOME="$tmp" PATH=/usr/bin:/bin /bin/bash -c '. "$1/bin/lib/app.sh" && printf "%s\n" \
-    "$RK_SIGNING_NAME" "$RK_SIGNING_LABEL" "$RK_SIGNING_PROGRESS_LABEL" "$RK_SIGNING_OP_ACCOUNT_VAR" "$RK_SIGNING_OP_ITEM_VAR"' _ "$root"
+tsg_names() {
+  [ -f "$tmp/names" ] && [ "$(<"$tmp/names")" = "galaxy-macos-release
+Galaxy.app
+Galaxy.app and the tools
+GALAXY_SIGNING_OP_ACCOUNT
+GALAXY_SIGNING_OP_ITEM" ]
 }
-tsg_check "names the signing, what it signs and Galaxy's 1Password variables" \
-  test "$(tsg_settings)" = "$(printf '%s\n' galaxy-macos-release Galaxy.app "Galaxy.app and the tools" \
-    GALAXY_SIGNING_OP_ACCOUNT GALAXY_SIGNING_OP_ITEM)"
+tsg_check "names the signing, what it signs and Galaxy's 1Password variables" tsg_names
 
 # --- 1Password at this machine -------------------------------------------------
 
-tsg_sign
-tsg_check "at this machine: signs with Galaxy's 1Password item and the pinned identity" \
-  eval 'test "$status" = 0 && tsg_machine_reads 1 && tsg_signed_with "$TSG_PIN"'
+tsg_pinned_signs() {
+  tsg_ended pinned 0 "" \
+    && tsg_calls pinned 1 "op read --account example.1password.com --out-file */signing.p12 --force op://VAULT/ITEM/signing/p12" \
+    && tsg_calls pinned 1 "op read --account example.1password.com op://VAULT/ITEM/password" \
+    && tsg_calls pinned 1 "codesign --force --keychain * --sign $TSG_PIN *" \
+    && tsg_calls pinned 1 "codesign *"
+}
+tsg_check "at this machine: signs with Galaxy's 1Password item and the pinned identity" tsg_pinned_signs
 
-TSG_ENV=TSG_OP_IDENTITY=$TSG_OTHER tsg_sign
-tsg_check "at this machine, an identity that isn't the pinned one: refused, naming the pin" \
-  eval 'test "$status" = 1 && tsg_says "Nothing was signed: 1Password'"'"'s identity isn'"'"'t the pinned $TSG_PIN ($TSG_WHERE)."'
+tsg_other_refused() {
+  tsg_ended other 1 "Nothing was signed: 1Password's identity isn't the pinned $TSG_PIN (the certificate certificates/release.der)." \
+    && tsg_calls other 0 "codesign *"
+}
+tsg_check "at this machine, an identity that isn't the pinned one: refused, naming the pin" tsg_other_refused
 
 echo "signing: $passed passed, $failed failed"
 [ "$failed" = 0 ]
