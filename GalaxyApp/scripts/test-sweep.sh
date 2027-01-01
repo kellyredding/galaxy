@@ -3,11 +3,23 @@
 # refuses and what it lets through. The rules themselves are tested by the
 # sweep (Lint/rule-tests). Run by make check.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# Every bash started from here would read the file it names.
+unset BASH_ENV
+[[ "$0" != */* ]] || cd "${0%/*}"
+cd ..
 
 tmp="$(mktemp -d)"
 sw_cleanup() { rm -rf "${tmp:?}"; }
 trap sw_cleanup EXIT
+
+# shellcheck disable=SC2016 # the stand-in expands it
+printf '#!/bin/dash\nexit "$SW_AGSTATUS"\n' >"$tmp/ast-grep"
+chmod +x "$tmp/ast-grep"
+
+# A make run by hand first reads git for ReleaseKit's gate record; this says
+# the folder was read already, as `make test-scripts` does (releasekit.mk).
+RK_GATE_ROOT="$(pwd -P)"
+export RK_GATE_ROOT
 
 passed=0
 failed=0
@@ -15,16 +27,12 @@ failed=0
 # Runs the sweep with ast-grep exiting <status>, or missing when <status> is
 # "none", and expects <want> (refuses or passes).
 sw_case() {
-  local want="$1" name="$2" agstatus="$3" status=0 ok=1
-  rm -f "$tmp/ast-grep"
-  if [ "$agstatus" != none ]; then
-    printf '#!/bin/sh\nexit %s\n' "$agstatus" >"$tmp/ast-grep"
-    chmod +x "$tmp/ast-grep"
-  fi
-  PATH="$tmp:/usr/bin:/bin" make --no-print-directory -s sweep >"$tmp/out" 2>&1 || status=$?
+  local want="$1" name="$2" agstatus="$3" path="$tmp:/usr/bin:/bin" status=0 ok=1 out line
+  [ "$agstatus" != none ] || path=/usr/bin:/bin
+  out="$(PATH="$path" SW_AGSTATUS="$agstatus" make --no-print-directory -s sweep 2>&1)" || status=$?
   case "$want:$status:$agstatus" in
     refuses:0:*) ;;
-    refuses:*:none) grep -qF "brew install ast-grep" "$tmp/out" && ok=0 ;;
+    refuses:*:none) [[ "$out" == *"brew install ast-grep"* ]] && ok=0 ;;
     refuses:*) ok=0 ;;
     passes:0:*) ok=0 ;;
   esac
@@ -34,7 +42,9 @@ sw_case() {
   else
     failed=$((failed + 1))
     echo "  FAIL  $want $name" >&2
-    sed 's/^/        /' "$tmp/out" >&2
+    while IFS= read -r line; do
+      printf '        %s\n' "$line"
+    done <<<"$out" >&2
   fi
 }
 
