@@ -26,9 +26,9 @@ galaxy-ledger install status  # Check what is installed
 galaxy-ledger uninstall       # Remove both
 ```
 
-With Claude Code 2.1.139 or later, which takes `args` in a hook, each one starts through `/bin/dash`. An install asks every `claude` it finds for its version: in `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and on `PATH`. If one is older or doesn't say, or there is none, it writes the plain commands that any version runs. Going back to an older Claude Code? Run `galaxy-ledger install` again once it's in place.
+With Claude Code 2.1.139 or later, which takes `args` in a hook, each one starts through `/usr/bin/nice` and `/bin/dash`. An install asks every `claude` it finds for its version: in `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin` and on `PATH`. If one is older or doesn't say, or there is none, it writes the plain commands that any version runs. Going back to an older Claude Code? Run `galaxy-ledger install` again once it's in place. Until then a version that ignores `args` starts `nice` with nothing to run, so each hook fails and nothing is tracked.
 
-Going back to Galaxy 0.5.0 or older? Those versions don't recognize hooks that start through `/bin/dash`, so run `galaxy-ledger uninstall` while the newer version is still installed. Otherwise installing the older one adds every hook a second time, and each runs twice.
+Going back to Galaxy 0.5.0 or older? Those versions don't recognize hooks that start through `/usr/bin/nice`, so run `galaxy-ledger uninstall` while the newer version is still installed. Otherwise installing the older one adds every hook a second time, and each runs twice.
 
 ## Commands
 

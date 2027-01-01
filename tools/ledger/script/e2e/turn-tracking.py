@@ -275,7 +275,7 @@ class Session:
         if not hooks:
             raise Failure("no hooks in ~/.claude/settings.json to copy; "
                           "run `make install` once so they exist")
-        # In `command`, or in the `args` of a hook that `/bin/dash` starts.
+        # In `command`, or in the last of the `args` that `/usr/bin/nice` is given.
         installed_text = json.dumps(hooks)
         text = installed_text.replace("~/.claude/galaxy/bin/galaxy-ledger", str(self.ledger))
         if text == installed_text:

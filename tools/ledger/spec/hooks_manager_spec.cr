@@ -31,20 +31,31 @@ end
 private def dash_groups(event : String) : Array(JSON::Any)
   own_groups(event).map do |group|
     hook = group["hooks"][0].as_h
-    args = ["-c", "exec #{hook["command"]}"]
-    JSON.parse(group.as_h.merge({"hooks" => [hook.merge({"command" => "/bin/dash", "args" => args})]}).to_json)
+    args = ["-n", "0", "/bin/dash", "-c", "exec #{hook["command"]}"]
+    JSON.parse(group.as_h.merge({"hooks" => [hook.merge({"command" => "/usr/bin/nice", "args" => args})]}).to_json)
   end
 end
 
 private def dash_hook(script : String) : JSON::Any
-  JSON.parse({"type" => "command", "command" => "/bin/dash", "args" => ["-c", script]}.to_json)
+  hook_with("/usr/bin/nice", ["-n", "0", "/bin/dash", "-c", script])
 end
 
-# Hooks that start dash, or name the ledger, and aren't the ledger's own.
+private def hook_with(command : String, args : Array(String)) : JSON::Any
+  JSON.parse({"type" => "command", "command" => command, "args" => args}.to_json)
+end
+
+# Hooks that start `nice` or dash, or name the ledger, and aren't the ledger's own.
 private def others_like_it : Array(JSON::Any)
   ledger = "~/.claude/galaxy/bin/galaxy-ledger"
-  bare = %({"type": "command", "command": "/bin/dash")
+  bare = %({"type": "command", "command": "/usr/bin/nice")
+  dash = %("-n", "0", "/bin/dash", "-c")
   [
+    hook_with("/bin/dash", ["-c", "exec #{ledger} on-stop"]),
+    hook_with("/bin/dash", ["-n", "0", "/bin/dash", "-c", "exec #{ledger} on-stop"]),
+    hook_with("/usr/bin/nice", ["/bin/dash", "-c", "exec #{ledger} on-stop"]),
+    hook_with("/usr/bin/nice", ["-n", "5", "/bin/dash", "-c", "exec #{ledger} on-stop"]),
+    hook_with("/usr/bin/nice", ["-n", "0", "/bin/sh", "-c", "exec #{ledger} on-stop"]),
+    hook_with("/usr/bin/nice", ["-n", "0", "/opt/made-up"]),
     dash_hook("exec ~/bin/made-up on-stop"),
     dash_hook("exec ~/bin/made-up galaxy-ledger on-stop"),
     dash_hook("exec ~/bin/galaxy-ledger on-stop"),
@@ -55,10 +66,12 @@ private def others_like_it : Array(JSON::Any)
     JSON.parse(%(#{bare}})),
     JSON.parse(%(#{bare}, "args": "exec #{ledger} on-stop"})),
     JSON.parse(%(#{bare}, "args": []})),
-    JSON.parse(%(#{bare}, "args": ["-c", 1]})),
-    JSON.parse(%(#{bare}, "args": ["-e", "exec #{ledger} on-stop"]})),
-    JSON.parse(%(#{bare}, "args": ["-c", "exec #{ledger} on-stop", "more"]})),
-    JSON.parse(%({"type": "command", "command": "/opt/made-up", "args": ["-c", "exec #{ledger} on-stop"]})),
+    JSON.parse(%(#{bare}, "args": [#{dash}]})),
+    JSON.parse(%(#{bare}, "args": [#{dash}, 1]})),
+    JSON.parse(%(#{bare}, "args": ["-n", 0, "/bin/dash", "-c", "exec #{ledger} on-stop"]})),
+    JSON.parse(%(#{bare}, "args": ["-n", "0", "/bin/dash", "-e", "exec #{ledger} on-stop"]})),
+    JSON.parse(%(#{bare}, "args": [#{dash}, "exec #{ledger} on-stop", "more"]})),
+    hook_with("/opt/made-up", ["-n", "0", "/bin/dash", "-c", "exec #{ledger} on-stop"]),
   ]
 end
 
@@ -446,12 +459,11 @@ describe GalaxyLedger::HooksManager do
             hook = group["hooks"][0]
             command = hook["command"].as_s
             if dash
-              command.should eq("/bin/dash")
+              command.should eq("/usr/bin/nice")
               args = hook["args"].as_a.map(&.as_s)
-              args.size.should eq(2)
-              args[0].should eq("-c")
-              command = args[1].lchop("exec ")
-              command.should_not eq(args[1])
+              args[...-1].should eq(["-n", "0", "/bin/dash", "-c"])
+              command = args.last.lchop("exec ")
+              command.should_not eq(args.last)
             else
               hook["args"]?.should be_nil
             end
@@ -471,14 +483,40 @@ describe GalaxyLedger::HooksManager do
       hooks = written_hooks
 
       hooks["StopFailure"][0].to_json.should eq(
-        %({"hooks":[{"type":"command","command":"/bin/dash",) +
-        %("args":["-c","exec ~/.claude/galaxy/bin/galaxy-ledger on-stop-failure"],) +
+        %({"hooks":[{"type":"command","command":"/usr/bin/nice",) +
+        %("args":["-n","0","/bin/dash","-c","exec ~/.claude/galaxy/bin/galaxy-ledger on-stop-failure"],) +
         %("async":true,"timeout":10}]}),
       )
       hooks["SessionStart"][0].to_json.should eq(
-        %({"matcher":"startup","hooks":[{"type":"command","command":"/bin/dash",) +
-        %("args":["-c","exec ~/.claude/galaxy/bin/galaxy-ledger on-startup"],"timeout":10}]}),
+        %({"matcher":"startup","hooks":[{"type":"command","command":"/usr/bin/nice",) +
+        %("args":["-n","0","/bin/dash","-c","exec ~/.claude/galaxy/bin/galaxy-ledger on-startup"],"timeout":10}]}),
       )
+    end
+
+    it "starts the ledger with its `args`, and without them runs nothing it is given" do
+      home = GalaxyLedger::CLAUDE_CONFIG_DIR / "made up home"
+      ledger = home / ".claude/galaxy/bin/galaxy-ledger"
+      Dir.mkdir_p(ledger.parent)
+      File.write(ledger, "#!/bin/dash\necho \"$*\"\ncat\nexit 7\n")
+      File.chmod(ledger, 0o755)
+      ran = home / "ran"
+      prompt = {"prompt" => "$(: > '#{ran}') `: > '#{ran}'`"}.to_json
+      File.write(home / "prompt", prompt)
+      File.write(GalaxyLedger::SETTINGS_FILE, "{}")
+      GalaxyLedger::HooksManager.install(hook_args: true).should be_true
+      hook = written_hooks["UserPromptSubmit"][0]["hooks"][0]
+
+      said = IO::Memory.new
+      started = File.open(home / "prompt") do |input|
+        Process.run(hook["command"].as_s, hook["args"].as_a.map(&.as_s),
+          env: {"HOME" => home.to_s}, input: input, output: said)
+      end
+      {said.to_s, started.exit_code}.should eq({"on-user-prompt-submit\n#{prompt}", 7})
+
+      alone = File.open(home / "prompt") { |input| Process.run(hook["command"].as_s, input: input) }
+      {alone.exit_code, File.exists?(ran)}.should eq({1, false})
+    ensure
+      FileUtils.rm_rf(home.to_s) if home
     end
 
     it "changes each form into the other where it stands, then writes no more" do
@@ -510,7 +548,7 @@ describe GalaxyLedger::HooksManager do
       end
     end
 
-    it "never takes another tool's hook that starts dash or names the ledger for its own" do
+    it "never takes another tool's hook that starts nice or dash, or names the ledger, for its own" do
       others = others_like_it.map { |hook| group_of("", [hook]) }
 
       [true, false].each do |dash|

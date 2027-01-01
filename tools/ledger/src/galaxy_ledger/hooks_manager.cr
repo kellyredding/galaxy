@@ -194,6 +194,11 @@ module GalaxyLedger
     # Started by Claude Code in place of `/bin/sh`, which is slow to start on some Macs.
     DASH = "/bin/dash"
 
+    # Here for a Claude Code that ignores `args`: `nice` alone runs nothing, where
+    # dash alone would run a `$(…)` in the prompt or reply it is given.
+    NICE      = "/usr/bin/nice"
+    NICE_ARGS = ["-n", "0", DASH, "-c"]
+
     struct HookStatus
       getter installed : Bool
       getter hook_events : Array(String)
@@ -205,8 +210,8 @@ module GalaxyLedger
 
     # Install ledger hooks into settings.json.
     #
-    # `hook_args` only for a Claude Code that takes them: an older one could start
-    # dash alone on the hook's JSON, and dash runs a `$(…)` in a prompt or a reply.
+    # `hook_args` only for a Claude Code that takes them: in one that ignores them,
+    # every hook fails.
     def self.install(hook_args : Bool = ClaudeVersion.takes_hook_args?) : Bool
       settings = load_settings
       current = settings["hooks"]?.try(&.as_h?) || {} of String => JSON::Any
@@ -336,10 +341,10 @@ module GalaxyLedger
     private def self.started_by_dash(hook : JSON::Any)
       entry = hook.as_h
       rest = entry.reject("type", "command")
-      args = ["-c", "exec #{entry["command"]}"].map { |arg| JSON::Any.new(arg) }
+      args = [*NICE_ARGS, "exec #{entry["command"]}"].map { |arg| JSON::Any.new(arg) }
 
       rest.each_key { |key| entry.delete(key) }
-      entry["command"] = JSON::Any.new(DASH)
+      entry["command"] = JSON::Any.new(NICE)
       entry["args"] = JSON::Any.new(args)
       entry.merge!(rest)
     end
@@ -347,19 +352,19 @@ module GalaxyLedger
     # The subcommand a single hook runs the ledger with; nil for another tool's.
     private def self.ledger_subcommand(hook : JSON::Any) : String?
       command = hook["command"]?.try(&.as_s?)
-      return dash_subcommand(hook) if command == DASH
+      return dash_subcommand(hook) if command == NICE
       return unless command && command.includes?(LEDGER_MARKER)
 
       command[/#{LEDGER_MARKER}\S*\s+([\w-]+)/, 1]? || ""
     end
 
-    # Only for exactly what an install writes: anyone's hook can start dash, and
+    # Only for exactly what an install writes: anyone's hook can start `nice`, and
     # one that names the ledger further on is still theirs.
     private def self.dash_subcommand(hook : JSON::Any) : String?
       args = hook["args"]?.try(&.as_a?)
-      return unless args && args.size == 2 && args[0] == "-c"
+      return unless args && args.size == NICE_ARGS.size + 1 && args[...-1] == NICE_ARGS
 
-      args[1].as_s?.try(&.[/\Aexec ~\/\.claude\/galaxy\/bin\/galaxy-ledger (on-[\w-]+)\z/, 1]?)
+      args.last.as_s?.try(&.[/\Aexec ~\/\.claude\/galaxy\/bin\/galaxy-ledger (on-[\w-]+)\z/, 1]?)
     end
 
     private def self.load_settings : JSON::Any

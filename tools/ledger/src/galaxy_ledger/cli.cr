@@ -1450,7 +1450,8 @@ module GalaxyLedger
           - PostToolUse (async): Tracks file operations
           - Stop: Captures last exchange, shows context warnings
           - SessionStart: Context restoration (startup, resume, clear, compact)
-        With Claude Code 2.1.139 or later, /bin/dash starts each one (`args`).
+        With Claude Code 2.1.139 or later, which takes `args`, each starts
+        through /usr/bin/nice and /bin/dash.
         With an older one, or none found, each is a plain command.
 
         Skills (symlinked to #{CLAUDE_SKILLS_DIR}):
