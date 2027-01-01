@@ -56,55 +56,6 @@ private def read_timeline_log(
   File.read_lines(log_path).reject(&.empty?)
 end
 
-# Wait until the stub log holds at least `count` lines for
-# `agent_id`, or the deadline passes. The CLI publishes
-# through a detached process, so how long a record takes to
-# land is not bounded by how long the CLI itself ran — a
-# fixed sleep either flakes or reads the log before anything
-# has been written. Only that agent's lines count: an earlier
-# example's detached record can land in the same log late.
-private def wait_for_timeline_calls(
-  log_path : Path,
-  agent_id : String,
-  count : Int32,
-  timeout : Time::Span = 1.minute,
-) : Array(String)
-  deadline = Time.monotonic + timeout
-  loop do
-    calls = read_timeline_log(log_path)
-    return calls if calls.count(&.includes?("agent--#{agent_id}")) >= count
-    break if Time.monotonic > deadline
-    sleep 25.milliseconds
-  end
-  read_timeline_log(log_path)
-end
-
-# The first line after the first `skip` of a stub log that the block accepts,
-# waiting for it as `wait_for_timeline_calls` does; nil once the deadline
-# passes.
-private def wait_for_log_line(
-  log_path : Path,
-  skip : Int32 = 0,
-  timeout : Time::Span = 1.minute,
-  & : String -> Bool
-) : String?
-  deadline = Time.monotonic + timeout
-  loop do
-    found = read_timeline_log(log_path).skip(skip).find { |line| yield line }
-    return found if found || Time.monotonic > deadline
-    sleep 25.milliseconds
-  end
-end
-
-# Starts `marker` and waits for its record: one spawned before it has then
-# landed too, all but surely, so a record that never came is seen not to.
-private def wait_past_detached(log_path : Path, marker : String) : Nil
-  run_binary(["start", "--ledger-session-id", "1", "--agent-id", marker, "--agent-type", "Explore"])
-  wait_for_log_line(log_path) do |line|
-    line.includes?("agent:started") && line.includes?("agent--#{marker}")
-  end.should_not be_nil
-end
-
 # Count stub invocations for one agent and event type.
 # Totals rather than a before/after window: the ordering of
 # detached publishes is not guaranteed, so a positional
@@ -227,7 +178,7 @@ describe "CLI agent commands", tags: "integration" do
     it "starts an agent, and publishes its start" do
       log_path = build_timeline_logging_stub
 
-      result = run_binary([
+      result = run_binary_to_the_last_child([
         "start",
         "--ledger-session-id", "1",
         "--agent-id", "test123",
@@ -236,9 +187,7 @@ describe "CLI agent commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("Agent test123 started")
-      wait_for_log_line(log_path) do |line|
-        line.includes?("agent:started") && line.includes?("agent--test123")
-      end.should_not be_nil
+      count_calls(read_timeline_log(log_path), "test123", "agent:started").should eq(1)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -335,7 +284,7 @@ describe "CLI agent commands", tags: "integration" do
         %({"agentType":"Explore","description":"Updated desc"}),
       )
 
-      result = run_binary([
+      result = run_binary_to_the_last_child([
         "start",
         "--ledger-session-id", "1",
         "--agent-id", "dup2",
@@ -358,8 +307,6 @@ describe "CLI agent commands", tags: "integration" do
       # Verify only one agent listed
       GalaxyAgents::Database.list_agents(1_i64)
         .count(&.agent_id.== "dup2").should eq(1)
-
-      wait_past_detached(log_path, "marker-dup2")
 
       count_calls(read_timeline_log(log_path), "dup2", "agent:started").should eq(0)
 
@@ -386,19 +333,16 @@ describe "CLI agent commands", tags: "integration" do
       # and publishes nothing — leaving the agent started
       # once more than it was ever stopped, which is what
       # strands it in the running set of anything counting.
-      run_binary(start_args)
-      # Waited for before the third start, so the one counted below is the
-      # resume's.
-      wait_for_log_line(log_path) do |line|
-        line.includes?("agent:started") && line.includes?("agent--sd4")
-      end.should_not be_nil
+      run_binary_to_the_last_child(start_args)
+      # Counted before the third start, so the one counted is the resume's.
+      count_calls(read_timeline_log(log_path), "sd4", "agent:started").should eq(1)
 
-      third = run_binary(start_args)
+      third = run_binary_to_the_last_child(start_args)
       third[:output].should contain(
         "was already running",
       )
 
-      run_binary(
+      run_binary_to_the_last_child(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -408,7 +352,7 @@ describe "CLI agent commands", tags: "integration" do
         stdin: "Second run done",
       )
 
-      calls = wait_for_timeline_calls(log_path, "sd4", 2)
+      calls = read_timeline_log(log_path)
       count_calls(calls, "sd4", "agent:started").should eq(1)
       count_calls(calls, "sd4", "agent:stopped").should eq(1)
     ensure
@@ -459,7 +403,7 @@ describe "CLI agent commands", tags: "integration" do
       log_path = build_timeline_logging_stub
       seed_start("s1")
 
-      result = run_binary(
+      result = run_binary_to_the_last_child(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -471,9 +415,7 @@ describe "CLI agent commands", tags: "integration" do
 
       result[:status].should eq(0)
       result[:output].should contain("Agent s1 stopped")
-      wait_for_log_line(log_path) do |line|
-        line.includes?("agent:stopped") && line.includes?("agent--s1")
-      end.should_not be_nil
+      count_calls(read_timeline_log(log_path), "s1", "agent:stopped").should eq(1)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)
@@ -634,13 +576,11 @@ describe "CLI agent commands", tags: "integration" do
             "galaxy-agents-driven-#{Random.rand(100000)}"
       Dir.mkdir_p(tmp)
 
-      # The driven agent stops first, so the others' saves landing in the log
-      # shows its own would have by now.
       transcripts = [{"driven", "1"}, {"zero", "0"}, {"unset", ""}].map do |(agent_id, driven)|
         transcript = (tmp / "agent-#{agent_id}.jsonl").to_s
         File.write(transcript, %({"type":"assistant","message":{"role":"assistant","content":"ok"}}\n))
         seed_start(agent_id)
-        result = run_binary(
+        result = run_binary_to_the_last_child(
           [
             "stop", "--ledger-session-id", "1",
             "--agent-id", agent_id,
@@ -658,10 +598,6 @@ describe "CLI agent commands", tags: "integration" do
         read_artifacts_log(log_path).select do |line|
           line.includes?("save") && line.includes?(transcript)
         end
-      end
-      deadline = Time.monotonic + 1.minute
-      while transcripts.skip(1).any? { |path| saves_of.call(path).empty? } && Time.monotonic < deadline
-        sleep 25.milliseconds
       end
 
       transcripts.map { |path| saves_of.call(path).size }.should eq([0, 1, 1])
@@ -683,7 +619,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_start("sa1")
       seed_abandon("sa1")
 
-      result = run_binary(
+      result = run_binary_to_the_last_child(
         [
           "stop",
           "--ledger-session-id", "1",
@@ -704,7 +640,6 @@ describe "CLI agent commands", tags: "integration" do
       # final response so the detail view can show it.
       sa1.last_message.should eq("Done!")
 
-      wait_past_detached(log_path, "marker-sa1")
       calls = read_timeline_log(log_path)
 
       count_calls(calls, "sa1", "agent:stopped").should eq(0)
@@ -736,23 +671,20 @@ describe "CLI agent commands", tags: "integration" do
 
         seed_start("w1", agent_type: "fork")
         write_transcript("w1", [launch_record("ci")])
-        paused = run_binary(stop_args, stdin: "CI is still running")
+        paused = run_binary_to_the_last_child(stop_args, stdin: "CI is still running")
         paused[:output].should contain("waiting on 1 background task")
         saved_row("w1").status.should eq("waiting")
         run_binary(["running", "--ledger-session-id", "1"])[:output]
           .should contain(%("count":1))
 
         File.write(waiting_agent_path("w1"), notification_record("ci") + "\n", mode: "a")
-        run_binary(start_args)
+        run_binary_to_the_last_child(start_args)
         saved_row("w1").status.should eq("running")
 
-        done = run_binary(stop_args, stdin: "All 19 PRs green")
+        done = run_binary_to_the_last_child(stop_args, stdin: "All 19 PRs green")
         done[:output].should contain("Agent w1 stopped")
         saved_row("w1").status.should eq("stopped")
 
-        wait_for_log_line(log_path) do |line|
-          line.includes?("agent:stopped") && line.includes?("agent--w1")
-        end.should_not be_nil
         calls = read_timeline_log(log_path)
         # The wake is the same life resuming, so it published no start.
         count_calls(calls, "w1", "agent:started").should eq(0)
@@ -828,7 +760,7 @@ describe "CLI agent commands", tags: "integration" do
       seed_start("ab1")
       seed_start("ab2", agent_type: "general-purpose")
 
-      result = run_binary([
+      result = run_binary_to_the_last_child([
         "abandon",
         "--ledger-session-id", "1",
         "--agent-id", "ab1",
@@ -840,9 +772,7 @@ describe "CLI agent commands", tags: "integration" do
       # ab2 is still running
       saved_row("ab1").status.should eq("abandoned")
       saved_row("ab2").status.should eq("running")
-      wait_for_log_line(log_path) do |line|
-        line.includes?("agent:abandoned") && line.includes?("agent--ab1")
-      end.should_not be_nil
+      count_calls(read_timeline_log(log_path), "ab1", "agent:abandoned").should eq(1)
     ensure
       File.delete(log_path) if log_path &&
                                File.exists?(log_path)

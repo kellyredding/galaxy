@@ -145,6 +145,29 @@ def run_binary(
   }
 end
 
+# Runs the program and returns once everything it started has ended too, which
+# a command doesn't wait for: each inherits the write end of this pipe.
+def run_binary_to_the_last_child(
+  args : Array(String),
+  stdin : String? = nil,
+  extra_env : Hash(String, String) = (
+    {} of String => String
+  ),
+)
+  reader, writer = IO.pipe
+  reader.read_timeout = 1.minute
+  writer.close_on_exec = false
+  begin
+    result = run_binary(args, stdin: stdin, extra_env: extra_env)
+    writer.close
+    reader.gets_to_end
+    result
+  ensure
+    writer.close
+    reader.close
+  end
+end
+
 # Clear all data before each test.
 Spec.before_each do
   db_path = SPEC_DATABASE_PATH.to_s

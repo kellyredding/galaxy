@@ -80,16 +80,12 @@ private def reconcile_recording : {JSON::Any, String}
   printf '%s %s\\n' "$*" "$detail" >> "#{TIMELINE_RECORD}"
   SH
   File.delete?(TIMELINE_RECORD)
-  result = run_binary(["reconcile"], extra_env: {
+  # The publish is detached, so every record is in only once it has ended.
+  result = run_binary_to_the_last_child(["reconcile"], extra_env: {
     "GALAXY_AGENTS_CLAUDE_COMMAND"        => SPEC_LIVE_PROCESS_COMMAND,
     "GALAXY_AGENTS_WAITING_GRACE_SECONDS" => "0",
     "GALAXY_TIMELINE_BIN"                 => recorder,
   })
-  # The publish is detached, so it can land after reconcile has exited.
-  deadline = Time.monotonic + 1.minute
-  until (File.exists?(TIMELINE_RECORD) && File.read(TIMELINE_RECORD).ends_with?('\n')) || Time.monotonic > deadline
-    sleep 25.milliseconds
-  end
   {JSON.parse(result[:output]), File.read(TIMELINE_RECORD).chomp}
 end
 
@@ -478,7 +474,8 @@ describe "CLI reconcile command", tags: "integration" do
         File.write(agent_transcript("wf3"), notification_record("ci") + "\n", mode: "a")
         flush_wal
 
-        parsed = reconcile_live(grace: "30")
+        # A grace no slow start can use up.
+        parsed = reconcile_live(grace: "3600")
         parsed["finished"].as_a.should be_empty
         saved_row("wf3", 32_i64).status.should eq("waiting")
       end
@@ -833,10 +830,12 @@ describe "CLI reconcile command", tags: "integration" do
     end
 
     it "keeps one written within 5 minutes, even beside a newer copy" do
+      # Held here, as the example's transcript is well inside it.
+      GalaxyAgents::CLI::MOVED_AFTER.should eq(5.minutes)
       with_live_process do |owner|
-        written = Time.unix_ms(Time.utc.to_unix_ms) - 4.minutes
+        written = Time.unix_ms(Time.utc.to_unix_ms) - 1.minute
         start_written("mv3", 62_i64, written)
-        write_moved("mv3", [clean_record], written + 3.minutes)
+        write_moved("mv3", [clean_record], written + 30.seconds)
         build_ledger_db([{62_i64, owner}])
         flush_wal
 
