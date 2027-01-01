@@ -28,14 +28,13 @@ private def await_timeline(log_path : Path, event : String, guard = 1.minute) : 
   end
 end
 
-# Start a socket server and collect the events the block's hook sends. A
-# publish waits for this server to read its line and close, so every event
-# is here once the hook exits.
+# Start a socket server and collect every event sent by the block's hook and by
+# whatever that started.
 private def capture_socket_events(
   socket_path : Path,
   &
 ) : Array(String)
-  events = [] of String
+  received = Channel(String).new(16)
   server = UNIXServer.new(socket_path.to_s)
 
   # Accept connections in the background until we close
@@ -45,7 +44,7 @@ private def capture_socket_events(
       begin
         client = server.accept
         if line = client.gets
-          events << line
+          received.send(line)
         end
         client.close
       rescue IO::Error
@@ -54,11 +53,19 @@ private def capture_socket_events(
     end
   end
 
-  yield
+  to_the_last_child { yield }
 
-  server.close rescue nil
-  File.delete(socket_path.to_s) if File.exists?(socket_path.to_s)
+  # Connections are taken in the order they were made, so a line of our own,
+  # read back, comes after every one of theirs.
+  UNIXSocket.open(socket_path.to_s, &.puts("no more"))
+  events = [] of String
+  while (line = received.receive) != "no more"
+    events << line
+  end
   events
+ensure
+  server.try(&.close) rescue nil
+  File.delete?(socket_path.to_s)
 end
 
 describe "Event pipeline: hooks use timeline, not direct socket" do
