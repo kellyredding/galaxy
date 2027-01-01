@@ -13,7 +13,7 @@ describe "CLI stats command", tags: "integration" do
   end
 
   it "returns zero for empty session" do
-    result = run_binary(["stats", "--ledger-session-id", "1"])
+    result = run_here(["stats", "--ledger-session-id", "1"])
 
     result[:status].should eq(0)
     parsed = JSON.parse(result[:output])

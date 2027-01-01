@@ -18,14 +18,14 @@ describe "CLI help and version", tags: "integration" do
   end
 
   it "shows help with --help" do
-    result = run_binary(["--help"])
+    result = run_here(["--help"])
 
     result[:status].should eq(0)
     result[:output].should contain("galaxy-timeline")
   end
 
   it "shows help with help command" do
-    result = run_binary(["help"])
+    result = run_here(["help"])
 
     result[:status].should eq(0)
     result[:output].should contain("galaxy-timeline")
@@ -39,14 +39,14 @@ describe "CLI help and version", tags: "integration" do
   end
 
   it "shows version with --version" do
-    result = run_binary(["--version"])
+    result = run_here(["--version"])
 
     result[:status].should eq(0)
     result[:output].should contain("galaxy-timeline #{GalaxyTimeline::VERSION}")
   end
 
   it "shows version with -v" do
-    result = run_binary(["-v"])
+    result = run_here(["-v"])
 
     result[:status].should eq(0)
     result[:output].should contain("galaxy-timeline #{GalaxyTimeline::VERSION}")
@@ -55,7 +55,7 @@ describe "CLI help and version", tags: "integration" do
   it "shows subcommand help with --help flag" do
     # record, list, update, message and backup help have examples of their own.
     ["conversation", "show", "delete", "stats"].each do |cmd|
-      result = run_binary([cmd, "--help"])
+      result = run_here([cmd, "--help"])
 
       result[:status].should eq(0)
       result[:output].should contain(cmd)
@@ -70,7 +70,7 @@ describe "CLI help and version", tags: "integration" do
   end
 
   it "record help mentions the --json and --duration-identifier flags" do
-    result = run_binary(["record", "--help"])
+    result = run_here(["record", "--help"])
 
     result[:status].should eq(0)
     result[:output].should contain("record")
@@ -80,7 +80,7 @@ describe "CLI help and version", tags: "integration" do
   end
 
   it "update help mentions --detail-data-stdin flag" do
-    result = run_binary(["update", "--help"])
+    result = run_here(["update", "--help"])
 
     result[:status].should eq(0)
     result[:output].should contain("update")
@@ -88,7 +88,7 @@ describe "CLI help and version", tags: "integration" do
   end
 
   it "list help mentions --limit, --reverse and comma-separated event types" do
-    result = run_binary(["list", "--help"])
+    result = run_here(["list", "--help"])
 
     result[:status].should eq(0)
     result[:output].should contain("list")

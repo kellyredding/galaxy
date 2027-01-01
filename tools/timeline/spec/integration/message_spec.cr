@@ -30,7 +30,7 @@ describe "CLI message command", tags: "integration" do
       ledger_session_id: 4242_i64,
     )
 
-    result = run_binary(["message", id.to_s])
+    result = run_here(["message", id.to_s])
 
     result[:status].should eq(0)
     result[:output].should eq(message + "\n")
@@ -39,7 +39,7 @@ describe "CLI message command", tags: "integration" do
   it "ends with exactly one newline" do
     id = seed_review({message: "ends with newlines\n\n"}.to_json)
 
-    result = run_binary(["message", id.to_s])
+    result = run_here(["message", id.to_s])
 
     result[:status].should eq(0)
     result[:output].should eq("ends with newlines\n")
@@ -49,7 +49,7 @@ describe "CLI message command", tags: "integration" do
     message = (1..2000).map { |n| "line #{n} of a long review" }.join("\n")
     id = seed_review({message: message}.to_json)
 
-    result = run_binary(["message", id.to_s])
+    result = run_here(["message", id.to_s])
 
     result[:status].should eq(0)
     result[:output].should eq(message + "\n")
@@ -107,7 +107,7 @@ describe "CLI message command", tags: "integration" do
   end
 
   it "describes itself with --help" do
-    result = run_binary(["message", "--help"])
+    result = run_here(["message", "--help"])
 
     result[:status].should eq(0)
     result[:output].should contain("galaxy-timeline message ID")

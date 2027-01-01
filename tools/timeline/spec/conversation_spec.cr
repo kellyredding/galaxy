@@ -27,6 +27,27 @@ private def turn(
   }, key: key, at: (at + 30.seconds).to_s("%Y-%m-%d %H:%M:%S"))
 end
 
+# Turns nobody typed, numbered from 2, as `turn` saves them but all in one
+# transaction: a connection and a commit for each row took seconds.
+private def notice_turns(count : Int32)
+  sql = "INSERT INTO events (ledger_session_id, event_type, source, detail_data, " \
+        "duration_identifier, occurred_at) VALUES (?, ?, 'spec', ?, ?, ?)"
+  GalaxyTimeline::Database.open do |db|
+    GalaxyTimeline::Database.write_transaction(db) do |cnn|
+      (2...(2 + count)).each do |n|
+        at = Time.utc(2026, 1, 1, 12, 0, 0) + n.minutes
+        prompt = "<task-notification>#{n}</task-notification>"
+        {
+          {"turn:initiated", {user_message: prompt}.to_json, at},
+          {"turn:completed", {user_message: prompt, assistant_response: "Noted."}.to_json, at + 30.seconds},
+        }.each do |(type, detail, saved)|
+          cnn.exec(sql, SESSION, type, detail, "turn--#{n}", saved.to_s("%Y-%m-%d %H:%M:%S"))
+        end
+      end
+    end
+  end
+end
+
 private def read(exchanges = 5, messages = 15)
   GalaxyTimeline::Conversation.read(SESSION, exchanges, messages)
 end
@@ -198,7 +219,10 @@ describe GalaxyTimeline::Conversation do
 
     it "looks far enough back for the messages asked for" do
       turn(1, "The first ask", "Done")
-      600.times { |i| turn(2 + i, "<task-notification>#{i}</task-notification>", "Noted.") }
+      notice_turns(600)
+      # The first window read doesn't reach it.
+      GalaxyTimeline::Database.list_events(SESSION, limit: 500, reverse: true)
+        .join(&.detail_data).should_not contain("The first ask")
 
       read.flat_map(&.messages).map(&.text).should contain("The first ask")
     end
@@ -358,7 +382,7 @@ describe "CLI conversation command", tags: "integration" do
     3.times { |i| turn(i, "ask #{i}", "answer #{i}") }
     flush_wal
 
-    result = run_binary(["conversation", "--ledger-session-id", SESSION.to_s, "--exchanges", "1", "--messages", "1"])
+    result = run_here(["conversation", "--ledger-session-id", SESSION.to_s, "--exchanges", "1", "--messages", "1"])
 
     result[:output].should contain("answer 2")
     result[:output].should_not contain("ask 1")

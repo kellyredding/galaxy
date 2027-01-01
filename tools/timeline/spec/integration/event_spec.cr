@@ -109,7 +109,7 @@ describe "CLI event commands", tags: "integration" do
     # store started converting what it was handed.
     describe "occurred-at normalization" do
       it "converts RFC3339 to the stored format" do
-        run_binary([
+        run_here([
           "record",
           "--ledger-session-id", "9101",
           "--event-type", "turn:abandoned",
@@ -122,7 +122,7 @@ describe "CLI event commands", tags: "integration" do
       end
 
       it "converts a zoned RFC3339 value to UTC" do
-        run_binary([
+        run_here([
           "record",
           "--ledger-session-id", "9102",
           "--event-type", "turn:abandoned",
@@ -135,7 +135,7 @@ describe "CLI event commands", tags: "integration" do
       end
 
       it "leaves a value already in the stored format alone" do
-        run_binary([
+        run_here([
           "record",
           "--ledger-session-id", "9103",
           "--event-type", "turn:abandoned",
@@ -148,7 +148,7 @@ describe "CLI event commands", tags: "integration" do
       end
 
       it "expands a date to the start of that day" do
-        run_binary([
+        run_here([
           "record",
           "--ledger-session-id", "9104",
           "--event-type", "turn:abandoned",
@@ -222,7 +222,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "outputs only JSON with --json (no human text)" do
-      result = run_binary([
+      result = run_here([
         "record",
         "--ledger-session-id", "1",
         "--event-type", "session:started",
@@ -241,7 +241,7 @@ describe "CLI event commands", tags: "integration" do
 
     it "records an event with detail-data via stdin" do
       stdin_data = %({"annotations":[{"line":1,"text":"note"}]})
-      result = run_binary(
+      result = run_here(
         [
           "record",
           "--ledger-session-id", "1",
@@ -264,7 +264,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "prefers --detail-data-stdin over --detail-data on record" do
-      result = run_binary(
+      result = run_here(
         [
           "record",
           "--ledger-session-id", "1",
@@ -282,7 +282,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "handles empty stdin with --detail-data-stdin on record" do
-      result = run_binary(
+      result = run_here(
         [
           "record",
           "--ledger-session-id", "1",
@@ -350,7 +350,7 @@ describe "CLI event commands", tags: "integration" do
     it "shows duration_identifier in human-readable show output" do
       id = seed_event(duration_identifier: "ledger-session-id--7")
 
-      show_result = run_binary(["show", id.to_s])
+      show_result = run_here(["show", id.to_s])
       show_result[:status].should eq(0)
       show_result[:output].should contain("Duration:")
       show_result[:output].should contain("ledger-session-id--7")
@@ -359,13 +359,13 @@ describe "CLI event commands", tags: "integration" do
     it "omits Duration line when duration_identifier is nil" do
       id = seed_event
 
-      show_result = run_binary(["show", id.to_s])
+      show_result = run_here(["show", id.to_s])
       show_result[:status].should eq(0)
       show_result[:output].should_not contain("Duration:")
     end
 
     it "outputs human-readable format without --json" do
-      result = run_binary([
+      result = run_here([
         "record",
         "--ledger-session-id", "1",
         "--event-type", "session:started",
@@ -397,7 +397,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "stores the title, type and default source, printing the id as JSON" do
-      result = run_binary([
+      result = run_here([
         "marker", "Review Iteration 2",
         "--ledger-session-id", "1",
         "--json",
@@ -413,7 +413,7 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "accepts --source override" do
-      result = run_binary([
+      result = run_here([
         "marker", "Security Audit",
         "--ledger-session-id", "1",
         "--source", "my-workflow/review",
@@ -479,7 +479,7 @@ describe "CLI event commands", tags: "integration" do
       )
       seed_event(event_type: "context:cleared", occurred_at: "2026-01-15 11:00:00")
 
-      result = run_binary(["list", "--ledger-session-id", "1", "--json"])
+      result = run_here(["list", "--ledger-session-id", "1", "--json"])
 
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
@@ -495,7 +495,7 @@ describe "CLI event commands", tags: "integration" do
       seed_event(event_type: "session:started")
       seed_event(event_type: "context:cleared")
 
-      result = run_binary([
+      result = run_here([
         "list", "--ledger-session-id", "1",
         "--event-type", "session:started", "--json",
       ])
@@ -506,14 +506,14 @@ describe "CLI event commands", tags: "integration" do
     end
 
     it "shows empty message when no events" do
-      result = run_binary(["list", "--ledger-session-id", "1"])
+      result = run_here(["list", "--ledger-session-id", "1"])
 
       result[:status].should eq(0)
       result[:output].should contain("No events")
     end
 
     it "returns empty JSON array when no events with --json" do
-      result = run_binary(["list", "--ledger-session-id", "1", "--json"])
+      result = run_here(["list", "--ledger-session-id", "1", "--json"])
 
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
@@ -530,7 +530,7 @@ describe "CLI event commands", tags: "integration" do
     it "limits results with --limit" do
       3.times { seed_event }
 
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
         "--limit", "2",
@@ -545,7 +545,7 @@ describe "CLI event commands", tags: "integration" do
       seed_event(occurred_at: "2026-01-15 10:00:00")
       seed_event(occurred_at: "2026-01-15 11:00:00")
 
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
         "--reverse",
@@ -569,7 +569,7 @@ describe "CLI event commands", tags: "integration" do
       # The newest, so it would lead the two if the types didn't filter.
       seed_event(event_type: "session:started", occurred_at: "2026-01-15 10:04:00")
 
-      result = run_binary([
+      result = run_here([
         "list",
         "--ledger-session-id", "1",
         "--event-type",
@@ -606,7 +606,7 @@ describe "CLI event commands", tags: "integration" do
       seed_event(event_type: "turn:completed", duration_identifier: "turn--abc-1")
       seed_event(event_type: "turn:initiated", duration_identifier: "turn--abc-2")
 
-      result = run_binary([
+      result = run_here([
         "list", "--ledger-session-id", "1",
         "--duration-identifier", "turn--abc-1",
         "--json",
@@ -628,7 +628,7 @@ describe "CLI event commands", tags: "integration" do
           seed_event(occurred_at: at)
         end
 
-        result = run_binary([
+        result = run_here([
           "list", "--ledger-session-id", "1",
           "--after-id", ids[0].to_s, "--json",
         ])
@@ -642,7 +642,7 @@ describe "CLI event commands", tags: "integration" do
       it "returns nothing past the newest event" do
         id = seed_event
 
-        result = run_binary([
+        result = run_here([
           "list", "--ledger-session-id", "1",
           "--after-id", id.to_s, "--json",
         ])
@@ -654,7 +654,7 @@ describe "CLI event commands", tags: "integration" do
         seed_event(event_type: "turn:initiated")
         seed_event(event_type: "turn:completed")
 
-        result = run_binary([
+        result = run_here([
           "list", "--ledger-session-id", "1",
           "--after-id", cursor.to_s,
           "--event-type", "turn:completed", "--json",
@@ -679,7 +679,7 @@ describe "CLI event commands", tags: "integration" do
       seed_event(occurred_at: "2026-01-15 00:00:00")
       seed_event(occurred_at: "2026-01-15 12:00:00")
 
-      result = run_binary([
+      result = run_here([
         "list", "--ledger-session-id", "1",
         "--since", "2026-01-15",
         "--json",
@@ -698,7 +698,7 @@ describe "CLI event commands", tags: "integration" do
       seed_event(occurred_at: "2026-01-15 23:59:59")
       seed_event(occurred_at: "2026-01-16 00:00:00")
 
-      result = run_binary([
+      result = run_here([
         "list", "--ledger-session-id", "1",
         "--until", "2026-01-15",
         "--json",
@@ -800,7 +800,7 @@ describe "CLI event commands", tags: "integration" do
         duration_identifier: "scrollback--abc-123",
       ).to_s
 
-      result = run_binary(["show", event_id, "--json"])
+      result = run_here(["show", event_id, "--json"])
 
       result[:status].should eq(0)
       parsed = JSON.parse(result[:output])
@@ -832,7 +832,7 @@ describe "CLI event commands", tags: "integration" do
     it "updates detail_data on an event" do
       id = seed_event
 
-      result = run_binary([
+      result = run_here([
         "update", id.to_s,
         "--detail-data", %({"updated":"value"}),
       ])
@@ -863,7 +863,7 @@ describe "CLI event commands", tags: "integration" do
     it "prefers --detail-data-stdin over --detail-data" do
       id = seed_event
 
-      result = run_binary(
+      result = run_here(
         [
           "update", id.to_s,
           "--detail-data", %({"from":"arg"}),
@@ -883,7 +883,7 @@ describe "CLI event commands", tags: "integration" do
 
       # Empty stdin — detail_data becomes nil (not set from
       # stdin), update still succeeds
-      result = run_binary(
+      result = run_here(
         ["update", id.to_s, "--detail-data-stdin"],
         stdin: "   ",
       )
@@ -902,7 +902,7 @@ describe "CLI event commands", tags: "integration" do
         decisions_count: 5,
       }.to_json
 
-      result = run_binary(
+      result = run_here(
         ["update", id.to_s, "--detail-data-stdin"],
         stdin: payload,
       )
@@ -917,7 +917,7 @@ describe "CLI event commands", tags: "integration" do
 
     it "supports Option C two-phase enrichment workflow" do
       # Phase 1: record with --json to get event ID (synchronous)
-      record_result = run_binary([
+      record_result = run_here([
         "record", "--json",
         "--ledger-session-id", "1",
         "--event-type", "context:cleared",
@@ -944,7 +944,7 @@ describe "CLI event commands", tags: "integration" do
         handoff_content:        "## Session Context Handoff\n\n...",
       }.to_json
 
-      update_result = run_binary(
+      update_result = run_here(
         ["update", id.to_s, "--detail-data-stdin"],
         stdin: enriched,
       )
