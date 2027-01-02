@@ -25,10 +25,14 @@ module GalaxyLedger
       end
     end
 
+    # How long an opener waits for another's lock.
+    BUSY_TIMEOUT = 5.seconds
+
     # Open a database connection (creates database and schema if needed)
     def self.open(&)
       ensure_database_exists
       DB.open(connection_uri) do |db|
+        db.using_connection { |cnn| use_wal(cnn) }
         Migrations.migrate_database(db)
         yield db
       end
@@ -38,7 +42,22 @@ module GalaxyLedger
     # file included: crystal-sqlite3 sets no busy timeout, so without one the
     # first lock clash between hooks fails rather than waits.
     def self.connection_uri : String
-      "sqlite3://#{database_path}?busy_timeout=5000&journal_mode=wal&foreign_keys=on"
+      "sqlite3://#{database_path}?busy_timeout=#{BUSY_TIMEOUT.total_milliseconds.to_i}&foreign_keys=on"
+    end
+
+    # WAL can't be set in a transaction, and on a new file SQLite fails its
+    # header write at once, busy timeout or not, while another opener writes.
+    private def self.use_wal(cnn : DB::Connection)
+      deadline = Time.monotonic + BUSY_TIMEOUT
+      loop do
+        begin
+          cnn.exec("PRAGMA journal_mode=WAL")
+          return
+        rescue ex : SQLite3::Exception
+          raise ex unless ex.code == LibSQLite3::Code::BUSY.value && Time.monotonic < deadline
+          sleep 10.milliseconds
+        end
+      end
     end
 
     # Ensure the database's directory exists. The file and its schema are made
@@ -73,6 +92,7 @@ module GalaxyLedger
     def self.create_schema
       ensure_database_exists
       DB.open(connection_uri) do |db|
+        db.using_connection { |cnn| use_wal(cnn) }
         write_transaction(db) { |cnn| create_schema(cnn) }
       end
     end

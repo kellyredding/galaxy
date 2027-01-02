@@ -4,9 +4,17 @@ lib LibSQLite3
   fun busy_handler = sqlite3_busy_handler(db : SQLite3, handler : (Void*, Int32) -> Int32, arg : Void*) : Int32
 end
 
-# The specs' program run as an opener of a database: before it takes the lock to
-# make it, and at each refused lock, it says where it is and stops until told to
-# go on.
+# How far a spec has put the clock ahead.
+struct Time
+  class_property spec_ahead = Time::Span.zero
+
+  def self.monotonic : Time::Span
+    previous_def + spec_ahead
+  end
+end
+
+# The specs' program run as an opener of a database: at each place another
+# opener could make it wait, it says where it is and stops until told to go on.
 module SpecOpener
   class_property busy_timeout = 0_i64
 
@@ -25,6 +33,18 @@ module SpecOpener
       1
     end
     LibSQLite3.busy_handler(cnn.as(SQLite3::Connection), handler, Pointer(Void).null)
+  end
+end
+
+module GalaxyLedger::Database
+  # Set by an example that acts at a refused switch to WAL.
+  class_property on_wal_refused : Proc(Nil)?
+
+  # The pause before a refused switch to WAL is tried again.
+  private def self.sleep(span : Time::Span)
+    return SpecOpener.stop_at("refused the journal mode") if SPEC_OPENER_PATH
+
+    (hook = on_wal_refused) ? hook.call : ::sleep(span)
   end
 end
 
@@ -111,6 +131,111 @@ private def schema_writes(db) : NamedTuple(schema_version: Int64, version_rowid:
   }
 end
 
+# Runs the block with the ledger's database a new one in a folder of its own.
+private def with_database_in(name : String, &)
+  dir = SPEC_CLAUDE_CONFIG_DIR / name
+  Dir.mkdir_p(dir)
+  before = ENV["GALAXY_LEDGER_DATABASE_PATH"]
+  ENV["GALAXY_LEDGER_DATABASE_PATH"] = (dir / "ledger.db").to_s
+  begin
+    yield dir / "ledger.db"
+  ensure
+    ENV["GALAXY_LEDGER_DATABASE_PATH"] = before
+    GalaxyLedger::Database.on_wal_refused = nil
+    Time.spec_ahead = Time::Span.zero
+    FileUtils.rm_rf(dir.to_s)
+  end
+end
+
+describe "opening a database" do
+  it "opens a new file once another's write lets go" do
+    with_database_in("wal-refused") do |path|
+      DB.connect("sqlite3://#{path}") do |holder|
+        holder.exec("BEGIN IMMEDIATE")
+        refused = 0
+        GalaxyLedger::Database.on_wal_refused = -> do
+          refused += 1
+          holder.exec("ROLLBACK")
+        end
+
+        GalaxyLedger::Database.open do |db|
+          db.scalar("PRAGMA journal_mode").should eq("wal")
+        end
+
+        refused.should eq(1)
+      end
+    end
+  end
+
+  it "gives up on a new file once the busy timeout has passed" do
+    with_database_in("wal-held") do |path|
+      DB.connect("sqlite3://#{path}") do |holder|
+        holder.exec("BEGIN IMMEDIATE")
+        refused = 0
+        # Each pause takes a second. The lock goes late only to end a retry
+        # that has no limit.
+        GalaxyLedger::Database.on_wal_refused = -> do
+          refused += 1
+          Time.spec_ahead += 1.second
+          holder.exec("ROLLBACK") if refused == 20
+        end
+
+        expect_raises(SQLite3::Exception, "database is locked") do
+          GalaxyLedger::Database.open { }
+        end
+
+        refused.should be > 0
+        refused.should be <= 5
+      end
+    end
+  end
+
+  it "opens one already in WAL during another's write, without a refusal" do
+    with_database_in("wal-current") do |path|
+      GalaxyLedger::Database.open { }
+      refused = 0
+      GalaxyLedger::Database.on_wal_refused = -> { refused += 1 }
+
+      DB.connect("sqlite3://#{path}") do |writer|
+        writer.exec("BEGIN IMMEDIATE")
+        GalaxyLedger::Database.open do |db|
+          db.scalar("SELECT COUNT(*) FROM ledger_sessions").should eq(0)
+        end
+        writer.exec("ROLLBACK")
+      end
+
+      refused.should eq(0)
+    end
+  end
+
+  it "gives every pooled connection its busy timeout and foreign keys, in WAL" do
+    with_database_in("wal-pooled") do
+      GalaxyLedger::Database.open do |db|
+        db.using_connection do |first|
+          db.using_connection do |second|
+            second.should_not be(first)
+            [first, second].each do |cnn|
+              cnn.scalar("PRAGMA busy_timeout").should eq(5000)
+              cnn.scalar("PRAGMA foreign_keys").should eq(1)
+              cnn.scalar("PRAGMA journal_mode").should eq("wal")
+            end
+          end
+        end
+      end
+    end
+  end
+
+  it "creates a schema on a new file in WAL" do
+    with_database_in("wal-created") do |path|
+      GalaxyLedger::Database.create_schema
+
+      DB.connect("sqlite3://#{path}") do |cnn|
+        cnn.scalar("PRAGMA journal_mode").should eq("wal")
+      end
+    end
+  end
+end
+
 describe "CLI Integration: openers racing on a new database" do
   it "leave it whole and current, and the next session start works" do
     dir = SPEC_CLAUDE_CONFIG_DIR / "concurrent-open"
@@ -124,17 +249,21 @@ describe "CLI Integration: openers racing on a new database" do
         schema_writes(db)
       end
 
-      # Both have found no version before either makes anything. One starts
-      # after the other: a switch to WAL that another's write refuses is not
-      # tried again, and isn't what this is about.
       path = dir / "ledger.db"
-      2.times do
-        openers << Opener.new(path)
-        openers.last.point.should eq("due")
-      end
-
-      # The lock goes only once each has been refused it.
       DB.connect("sqlite3://#{path}") do |holder|
+        # Held before either starts, so each is refused the switch to WAL.
+        holder.exec("BEGIN IMMEDIATE")
+        2.times { openers << Opener.new(path) }
+        openers.each { |opener| opener.point.should eq("refused the journal mode") }
+        holder.exec("ROLLBACK")
+
+        # Both have found no version before either makes anything.
+        openers.each do |opener|
+          opener.go
+          opener.point.should eq("due")
+        end
+
+        # The lock goes only once each has been refused it.
         holder.exec("BEGIN IMMEDIATE")
         openers.each do |opener|
           opener.go
