@@ -115,6 +115,9 @@ env -i PATH="$tmp/bin" HOME="$HOME" TMPDIR="$tmp/t" TSG_OTHER="$TSG_OTHER" RK_SI
   . "$1/bin/lib/app.sh"
   printf "%s\n" "$RK_SIGNING_NAME" "$RK_SIGNING_LABEL" "$RK_SIGNING_PROGRESS_LABEL" \
     "$RK_SIGNING_OP_ACCOUNT_VAR" "$RK_SIGNING_OP_ITEM_VAR" >"$2/names"
+  # Set, as bin/package has it. Unset, signing looks for the app folder again at
+  # each use, and starts a dirname each time.
+  RK_ROOT="$1"
   . "$1/vendor/ReleaseKit/scripts/sign.sh"
   export TSG_DIR TSG_IDENTITY
   set +e
