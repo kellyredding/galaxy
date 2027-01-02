@@ -19,22 +19,6 @@ import Foundation
 // width all live in `SidebarPreferences` and `ContentView`, and are only
 // verifiable by using the app.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 // MARK: - Fixtures
 
 /// A panel at rest, showing or not. Named so a check states only the fact it is
@@ -204,10 +188,4 @@ check("every condition carries words") {
 
 // MARK: - Result
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()

@@ -9,17 +9,6 @@ import WebKit
 // Exits non-zero if any check fails. Enabled twice on purpose: an exchange, as
 // it once was, undoes itself the second time.
 
-var failures = 0
-
-func check(_ name: String, _ body: () -> Bool) {
-    if body() {
-        print("PASS  \(name)")
-    } else {
-        print("FAIL  \(name)")
-        failures += 1
-    }
-}
-
 MainActor.assumeIsolated {
     NSView.enableClickThrough()
     NSView.enableClickThrough()
@@ -55,10 +44,4 @@ check("the scrollback's web view takes it") {
     fx_takesFirstClick(ScrollbackDropWebView.self)
 }
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()

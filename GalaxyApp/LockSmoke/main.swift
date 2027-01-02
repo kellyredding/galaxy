@@ -11,22 +11,6 @@ import Galactic
 // tests cover the terminal gate) or that Claude Code honours the arguments,
 // which only a real launch can show.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 let fixedTime = Date(timeIntervalSince1970: 1_800_000_000)
 func clock(_ date: Date) -> String { "T\(Int(date.timeIntervalSince(fixedTime)))" }
 
@@ -2974,10 +2958,4 @@ check("a timeline program that can't be started still runs onExit") {
     return launchTimeline(input: largeDetail)
 }
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()

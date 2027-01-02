@@ -36,22 +36,6 @@ import Galactic
 // rather than spelled out, and that their availability is each other's
 // inverse.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 /// A context snapshot with everything quiet unless overridden.
 ///
 /// Defaults are the resting app: Terminal tab on Identifiers, no sessions,
@@ -121,9 +105,9 @@ private func rows(
 ) -> KeystrokeAvailability {
     let found = KeystrokeCatalog.all.filter(matches)
     guard found.count == 1 else {
-        print("FAIL  catalog: expected one row for \(named), "
-            + "found \(found.count)")
-        failures += 1
+        check("catalog: expected one row for \(named), found \(found.count)") {
+            false
+        }
         return .dialog("a row that is not in the catalog")
     }
     return found[0].availability
@@ -1107,7 +1091,4 @@ check("settings file: over no JSON object, a save writes the settings alone") {
     }
 }
 
-print(failures == 0
-    ? "\n✅ all smoke checks passed"
-    : "\n❌ \(failures) smoke check(s) failed")
-exit(failures == 0 ? 0 : 1)
+finishSmoke()

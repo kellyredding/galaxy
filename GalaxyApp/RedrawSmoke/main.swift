@@ -5,17 +5,6 @@ import SwiftUI
 // the waiting line's clock. Views are hosted in a window that is never ordered
 // in, so nothing shows. Run via `make smoke`. Exits non-zero if any check fails.
 
-var failures = 0
-
-func check(_ name: String, _ body: @MainActor () -> Bool) {
-    if MainActor.assumeIsolated(body) {
-        print("PASS  \(name)")
-    } else {
-        print("FAIL  \(name)")
-        failures += 1
-    }
-}
-
 MainActor.assumeIsolated {
     _ = NSApplication.shared.setActivationPolicy(.prohibited)
 }
@@ -111,12 +100,12 @@ func fx_running(_ dot: PulsingDotView) -> Bool {
 
 // MARK: The status dot
 
-check("an idle session's dot has no animation") {
+checkOnMain("an idle session's dot has no animation") {
     let row = fx_row(Session())
     return fx_still(row.dot)
 }
 
-check("a turn starting pulses it: 1.0 to 0.3, 0.6s each way, for good") {
+checkOnMain("a turn starting pulses it: 1.0 to 0.3, 0.6s each way, for good") {
     let session = Session()
     let row = fx_row(session)
     session.isInTurn = true
@@ -124,14 +113,14 @@ check("a turn starting pulses it: 1.0 to 0.3, 0.6s each way, for good") {
     return fx_isThePulse(fx_pulse(row.dot))
 }
 
-check("a dot made during a turn pulses too") {
+checkOnMain("a dot made during a turn pulses too") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
     return fx_isThePulse(fx_pulse(row.dot))
 }
 
-check("another change to the session doesn't restart the pulse") {
+checkOnMain("another change to the session doesn't restart the pulse") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
@@ -147,7 +136,7 @@ check("another change to the session doesn't restart the pulse") {
     return before != nil && fx_pulse(row.dot) === before
 }
 
-check("a turn ending settles from what is on screen to 1.0 over 0.3s") {
+checkOnMain("a turn ending settles from what is on screen to 1.0 over 0.3s") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
@@ -221,7 +210,7 @@ final class Held {
     }
 }
 
-check("turns restarting during the settle never jump, then pulse as usual") {
+checkOnMain("turns restarting during the settle never jump, then pulse as usual") {
     let held = Held()
     // Twice over, each inside the settle before it.
     for _ in 0..<2 {
@@ -246,7 +235,7 @@ check("turns restarting during the settle never jump, then pulse as usual") {
         && held.isSmooth
 }
 
-check("nor before the settle is committed, or after it has finished") {
+checkOnMain("nor before the settle is committed, or after it has finished") {
     let held = Held()
     // Both in one pass, so the settle has no beginTime yet.
     held.dot.setPulsing(false)
@@ -263,7 +252,7 @@ check("nor before the settle is committed, or after it has finished") {
         && held.isSmooth
 }
 
-check("after the settle no animation is left") {
+checkOnMain("after the settle no animation is left") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
@@ -272,7 +261,7 @@ check("after the settle no animation is left") {
     return fx_wait { !row.dot.isPulsing && fx_still(row.dot) }
 }
 
-check("a dot that leaves its window and returns in a turn pulses again") {
+checkOnMain("a dot that leaves its window and returns in a turn pulses again") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
@@ -284,7 +273,7 @@ check("a dot that leaves its window and returns in a turn pulses again") {
     return gone && fx_isThePulse(fx_pulse(row.dot))
 }
 
-check("a turn that ended while it was away leaves it still on return") {
+checkOnMain("a turn that ended while it was away leaves it still on return") {
     let session = Session()
     session.isInTurn = true
     let row = fx_row(session)
@@ -296,14 +285,14 @@ check("a turn that ended while it was away leaves it still on return") {
     return fx_wait { !row.dot.isPulsing && fx_still(row.dot) }
 }
 
-check("the dot takes no click: the row under it does") {
+checkOnMain("the dot takes no click: the row under it does") {
     let row = fx_row(Session())
     let middle = NSPoint(x: 20, y: 20)
     let own = row.dot.hitTest(row.dot.superview!.convert(middle, from: nil))
     return own == nil && row.host.hitTest(middle) === row.host
 }
 
-check("layout sees 8x8, and the dot is drawn that size and unclipped") {
+checkOnMain("layout sees 8x8, and the dot is drawn that size and unclipped") {
     let row = fx_row(Session())
     let alone = NSHostingView(rootView: SessionStatusDot(session: Session()))
     return alone.fittingSize == NSSize(width: 8, height: 8)
@@ -313,7 +302,7 @@ check("layout sees 8x8, and the dot is drawn that size and unclipped") {
         && row.dot.strokeLayer.contentsScale == row.window.backingScaleFactor
 }
 
-check("colours follow the SwiftUI environment, a forced dark row included") {
+checkOnMain("colours follow the SwiftUI environment, a forced dark row included") {
     func fx_white(_ color: CGColor?) -> Bool {
         (color?.components?.first ?? 0) > 0.5
     }
@@ -414,13 +403,13 @@ func fx_laterClockAsks() -> Bool {
     return fx_wait { clock.sleeps.pending == 1 }
 }
 
-check("off screen, nothing is scheduled and the time stands") {
+checkOnMain("off screen, nothing is scheduled and the time stands") {
     let clock = fx_clock()
     guard fx_laterClockAsks() else { return false }
     return clock.sleeps.count == 0 && Set(clock.seen.dates).count == 1
 }
 
-check("coming on screen refreshes at once and waits for the next minute") {
+checkOnMain("coming on screen refreshes at once and waits for the next minute") {
     let clock = fx_clock()
     let shown = Date()
     clock.screen.isOn = true
@@ -431,7 +420,7 @@ check("coming on screen refreshes at once and waits for the next minute") {
         && clock.sleeps.last == secondsToNextMinute(after: now)
 }
 
-check("each minute refreshes it and schedules the next") {
+checkOnMain("each minute refreshes it and schedules the next") {
     let clock = fx_clock()
     clock.screen.isOn = true
     fx_wait { clock.sleeps.pending == 1 }
@@ -444,7 +433,7 @@ check("each minute refreshes it and schedules the next") {
         && clock.sleeps.count == 2 && clock.sleeps.pending == 1
 }
 
-check("going off screen cancels the wait") {
+checkOnMain("going off screen cancels the wait") {
     let clock = fx_clock()
     clock.screen.isOn = true
     fx_wait { clock.sleeps.pending == 1 }
@@ -454,17 +443,11 @@ check("going off screen cancels the wait") {
     return clock.sleeps.count == 1 && clock.sleeps.pending == 0
 }
 
-check("the next minute is never more than 60s off, nor now") {
+checkOnMain("the next minute is never more than 60s off, nor now") {
     let onTheMinute = Date(timeIntervalSinceReferenceDate: 600)
     return secondsToNextMinute(after: onTheMinute) == 60
         && secondsToNextMinute(after: onTheMinute.addingTimeInterval(45)) == 15
         && secondsToNextMinute(after: onTheMinute.addingTimeInterval(-0.5)) == 0.5
 }
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()

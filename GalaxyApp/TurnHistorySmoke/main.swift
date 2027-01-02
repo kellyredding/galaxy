@@ -18,22 +18,6 @@ import Foundation
 // What this does NOT check, stated plainly: anything with a pixel in
 // it. Panel height, glyph choice and truncation width stay per-view.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 // MARK: - Fixtures
 
 /// A Gregorian UTC calendar, built rather than borrowed from the
@@ -447,8 +431,4 @@ check("running: EventCoordinator passes a turn's start and end their id") {
         .components(separatedBy: "turnID: envelope.durationIdentifier\n").count == 3
 }
 
-print(
-    failures == 0
-        ? "\n✅ all turn history checks passed"
-        : "\n❌ \(failures) turn history check(s) failed")
-exit(failures == 0 ? 0 : 1)
+finishSmoke()

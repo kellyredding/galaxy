@@ -20,22 +20,6 @@ import Foundation
 // Column widths, row construction and header placement stay per-view and are
 // only verifiable by looking at five tabs at several window widths.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 // MARK: - Fixtures
 
 /// A Gregorian UTC calendar, built rather than borrowed from the environment
@@ -326,8 +310,4 @@ check("model: a column title comes from the one place it is declared") {
     rowModel().title(for: "count") == "Count"
 }
 
-print(
-    failures == 0
-        ? "\n✅ all list checks passed"
-        : "\n❌ \(failures) list check(s) failed")
-exit(failures == 0 ? 0 : 1)
+finishSmoke()

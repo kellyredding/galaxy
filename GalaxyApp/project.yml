@@ -81,6 +81,7 @@ targets:
       - GalaxyApp/Models/LedgerSubTab.swift
       # The settings file's shape, which the smoke decodes a fixture of.
       - GalaxyApp/Models/AppSettings.swift
+      - SmokeSupport/SmokeChecks.swift
       - KeystrokeSmoke
     dependencies:
       # CheatSheetSearch, CheatSheetGlyphs and FuzzyMatch live in Galactic,
@@ -113,6 +114,7 @@ targets:
       - GalaxyApp/Models/Lists/ListSorting.swift
       - GalaxyApp/Models/Lists/ListSortModel.swift
       - GalaxyApp/Models/Lists/ListTimestamp.swift
+      - SmokeSupport/SmokeChecks.swift
       - ListSmoke
     settings:
       base:
@@ -138,6 +140,7 @@ targets:
       # Which ends close a running turn, and the socket message they arrive in.
       - GalaxyApp/Models/TurnHistory/RunningTurn.swift
       - GalaxyApp/Models/EventEnvelope.swift
+      - SmokeSupport/SmokeChecks.swift
       - TurnHistorySmoke
     settings:
       base:
@@ -159,6 +162,7 @@ targets:
     sources:
       - GalaxyApp/Models/SessionsPanel/SessionsPanelCollapseCondition.swift
       - GalaxyApp/Models/SessionsPanel/SessionsPanelModel.swift
+      - SmokeSupport/SmokeChecks.swift
       - SessionsPanelSmoke
     settings:
       base:
@@ -220,6 +224,7 @@ targets:
       # How an event's details are written to galaxy-timeline, run here against
       # a stand-in program.
       - GalaxyApp/Models/TimelineService.swift
+      - SmokeSupport/SmokeChecks.swift
       - LockSmoke
     dependencies:
       # ClaudeConversation finds a conversation by id with Galactic's search,
@@ -253,6 +258,7 @@ targets:
       - GalaxyApp/Models/Driven/SessionsSnapshot.swift
       - GalaxyApp/Models/Driven/DrivenSessionReport.swift
       - GalaxyApp/Models/Driven/WaitingAgents.swift
+      - SmokeSupport/SmokeChecks.swift
       - SidebarSmoke
     settings:
       base:
@@ -267,6 +273,7 @@ targets:
     platform: macOS
     sources:
       - GalaxyApp/ClickThrough.swift
+      - SmokeSupport/SmokeChecks.swift
       - MouseSmoke
     dependencies:
       - package: Galactic
@@ -290,6 +297,7 @@ targets:
       - GalaxyApp/Models/Stall/BusySessions.swift
       # Which of a session's agents are working, which the busy count reads.
       - GalaxyApp/Models/Driven/WaitingAgents.swift
+      - SmokeSupport/SmokeChecks.swift
       - StallSmoke
     settings:
       base:
@@ -326,6 +334,7 @@ targets:
       - GalaxyApp/Models/Sidebar/SidebarRequest.swift
       - GalaxyApp/Models/Sidebar/SidebarDragGate.swift
       - GalaxyApp/Models/Sidebar/PersistedSessionMarker.swift
+      - SmokeSupport/SmokeChecks.swift
       - RequestSmoke
     settings:
       base:
@@ -344,6 +353,7 @@ targets:
       - GalaxyApp/Models/Publishing/AgentRefreshTrigger.swift
       # The agent sweep's guard, too small for a target of its own.
       - GalaxyApp/Models/OneAtATime.swift
+      - SmokeSupport/SmokeChecks.swift
       - PublishSmoke
     settings:
       base:
@@ -359,6 +369,7 @@ targets:
       - GalaxyApp/Views/SessionStatusDot.swift
       - GalaxyApp/Views/PulsingDot.swift
       - GalaxyApp/Views/MinuteRefreshing.swift
+      - SmokeSupport/SmokeChecks.swift
       - RedrawSmoke
     settings:
       base:
@@ -368,7 +379,7 @@ schemes:
   # Every smoke target in one xcodebuild run, built side by side: each run costs
   # seconds of start-up even with nothing to compile. No app, so nothing to
   # unregister from Launch Services. A new smoke target joins this list and the
-  # Makefile's SMOKE_TARGETS.
+  # Makefile's SMOKE_TARGETS, and takes SmokeSupport/SmokeChecks.swift.
   Smoke:
     build:
       targets:

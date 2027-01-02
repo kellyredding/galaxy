@@ -9,22 +9,6 @@ import Foundation
 // What this does NOT check: that SessionManager applies a change to the views
 // or that a recorded event reaches a subscriber, which need the app.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 func id(_ n: Int) -> UUID {
     UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", n))!
 }
@@ -675,8 +659,4 @@ clockNow = start.addingTimeInterval(SidebarDragGate.abandonedAfter + 1)
 let abandoned = await gate.waitUntilIdle(timeout: 0.05)
 check("a drag whose end never came stops holding requests back") { abandoned && !gate.isDragging }
 
-if failures > 0 {
-    print("\n\(failures) check(s) failed")
-    exit(1)
-}
-print("\nAll checks passed")
+finishSmoke()

@@ -10,22 +10,6 @@ import Foundation
 // this process's real main queue, and a stand-in for the socket listener's, and
 // read real threads' CPU. One watch keeps the app's own clock and sleep.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 // MARK: - Fixtures
 
 let plenty: Int64 = 50_000_000_000
@@ -1542,10 +1526,4 @@ check("busy: GalaxyApp's source watches turns, exits and agents, and counts each
 
 // MARK: - Result
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()

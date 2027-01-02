@@ -13,22 +13,6 @@ import Foundation
 // reads every field it should, which the compiler checks against the struct
 // but nothing here reads back from a Session.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 // MARK: - Status coalescer
 
 /// A coalescer whose timer waits for `fire()`, and whose publishes are counted.
@@ -317,10 +301,4 @@ check("work runs again once the last has ended, or thrown") {
 
 // MARK: - Result
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()

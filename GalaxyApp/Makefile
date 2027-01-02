@@ -197,12 +197,14 @@ lint-log:
 
 # What the log lint and the sweep's ast-grep check refuse and let through,
 # which build folders a checkout keeps, that every build line starts behind
-# RK_CLEAN_ENV, and what the canary calls affected, fixed or broken.
+# RK_CLEAN_ENV, what the canary calls affected, fixed or broken, and that every
+# smoke counts and ends through the one shared file.
 test-scripts:
 	scripts/test-own-build.sh
 	scripts/test-lint-log.sh
 	scripts/test-sweep.sh
 	scripts/test-canary.sh
+	scripts/test-smokes.sh
 
 # The pre-commit gate: everything that can fail without launching the app.
 #

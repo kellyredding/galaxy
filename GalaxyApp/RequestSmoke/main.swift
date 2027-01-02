@@ -6,22 +6,6 @@ import Foundation
 // here, never galaxy.log. Run via `make smoke`. Exits non-zero if any check
 // fails.
 
-var failures = 0
-
-func check(_ name: String, _ body: () throws -> Bool) {
-    do {
-        if try body() {
-            print("PASS  \(name)")
-        } else {
-            print("FAIL  \(name)")
-            failures += 1
-        }
-    } catch {
-        print("FAIL  \(name) — threw: \(error)")
-        failures += 1
-    }
-}
-
 // MARK: - Fixtures
 
 final class Lines: @unchecked Sendable {
@@ -783,10 +767,4 @@ snapshots.onLayoutChange = nil
 watch.stop()
 listener.stop()
 
-if failures == 0 {
-    print("\nAll checks passed.")
-    exit(0)
-} else {
-    print("\n\(failures) check(s) failed.")
-    exit(1)
-}
+finishSmoke()
