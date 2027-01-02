@@ -981,9 +981,9 @@ describe "OnStop turn state consumption" do
     end
   end
 
-  # The gap above closes too fast to notice a drop made just after the file
-  # goes, so this compares when each folder last lost a file.
-  it "drops the taken message before the state file goes" do
+  # The display hook above can run after Stop has ended, where a marker written
+  # or a message dropped after the file went would pass. This compares times.
+  it "marks the close and drops the taken message before the state file goes" do
     with_queue_transcript([{"enqueue", "taken mid-turn"}, {"remove", "taken mid-turn"}]) do |t|
       GalaxyLedger::Hooks::TurnState.write(test_session_id, "ending-uuid", "the ending prompt")
       GalaxyLedger::Hooks::TurnState.write_pending(test_session_id, "taken mid-turn")
@@ -996,6 +996,8 @@ describe "OnStop turn state consumption" do
       dropped = File.info(GalaxyLedger::Hooks::TurnState.pending_dir).modification_time
       ended = File.info(GalaxyLedger::Hooks::TurnState.dir).modification_time
       dropped.should be < ended
+      marked = File.info(GalaxyLedger::Hooks::TurnState.closed_path(test_session_id)).modification_time
+      marked.should be < ended
     end
   end
 
@@ -1482,24 +1484,20 @@ describe "OnStop with the real timeline" do
         "GALAXY_LEDGER_BIN"             => BINARY_PATH.to_s,
         "HOME"                          => dir.to_s,
       }
-      run_binary(["on-user-prompt-submit"], stdin: {"session_id" => sid, "prompt" => prompt}.to_json, extra_env: env)
-      run_binary(["on-stop"], stdin: {"session_id" => sid, "last_assistant_message" => reply}.to_json, extra_env: env)
+      # One writer at a time: one held past the timeline's 5 s wait for the
+      # database makes another drop its event.
+      to_the_last_child do
+        run_binary(["on-user-prompt-submit"], stdin: {"session_id" => sid, "prompt" => prompt}.to_json, extra_env: env)
+      end
+      to_the_last_child do
+        run_binary(["on-stop"], stdin: {"session_id" => sid, "last_assistant_message" => reply}.to_json, extra_env: env)
+      end
 
       stored = {} of String => String
-      deadline = Time.monotonic + 1.minute
-      while stored.size < 2
-        raise "only #{stored.keys} came to the timeline" if Time.monotonic > deadline
-        sleep 50.milliseconds
-        next unless File.exists?(database)
-        begin
-          DB.open("sqlite3://#{database}?busy_timeout=5000") do |db|
-            db.query_each("SELECT event_type, detail_data FROM events WHERE ledger_session_id = ?", lid) do |row|
-              event_type = row.read(String)
-              stored[event_type] = row.read(String?) || ""
-            end
-          end
-        rescue SQLite3::Exception
-          # The timeline is still making its tables.
+      DB.open("sqlite3://#{database}") do |db|
+        db.query_each("SELECT event_type, detail_data FROM events WHERE ledger_session_id = ?", lid) do |row|
+          event_type = row.read(String)
+          stored[event_type] = row.read(String?) || ""
         end
       end
 
