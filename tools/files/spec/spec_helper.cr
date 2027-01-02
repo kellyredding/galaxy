@@ -19,11 +19,22 @@ ENV["GALAXY_FILES_SKIP_CLI"] = "1"
 
 Dir.mkdir_p(SPEC_LEDGER_BIN.parent)
 
+# Every stand-in is a link to this one script, which runs the file beside the
+# link. macOS checks a newly written program at its first start, for over a
+# second on a busy Mac; a new link to one it has run isn't checked.
+SPEC_STAND_IN = Path[__DIR__] / "fixtures" / "stand-in"
+
+# Writing to `path` itself would follow the link into the checked-in script,
+# which runs under dash: on a busy Mac /bin/sh can take seconds to start.
+def write_stand_in(path : Path, script : String)
+  File.write("#{path}.body", script)
+  File.delete?(path)
+  File.symlink(SPEC_STAND_IN.to_s, path.to_s)
+end
+
 # Stands in for galaxy-ledger: one known agent process, and the ledger's own
-# refusal for any other. It runs under dash, because on a busy machine /bin/sh
-# can take seconds to start.
-File.write(SPEC_LEDGER_BIN, <<-SH)
-  #!/bin/dash
+# refusal for any other.
+write_stand_in(SPEC_LEDGER_BIN, <<-SH)
   case "$1" in
     resolve-session)
       if [ "$3" = "#{SPEC_PID}" ]; then echo #{SPEC_LEDGER_SESSION_ID}; exit 0; fi
@@ -35,7 +46,6 @@ File.write(SPEC_LEDGER_BIN, <<-SH)
       exit 1 ;;
   esac
   SH
-File.chmod(SPEC_LEDGER_BIN, 0o755)
 
 require "../src/galaxy_files"
 

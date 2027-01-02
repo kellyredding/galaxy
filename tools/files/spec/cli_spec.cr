@@ -17,6 +17,12 @@ describe "galaxy-files" do
     end
   end
 
+  it "asks a stand-in ledger that is a link to the one checked-in script" do
+    File.realpath(SPEC_LEDGER_BIN).should eq(File.realpath(SPEC_STAND_IN))
+    # Still its own words, so the stand-in's weren't written through the link.
+    File.read(SPEC_STAND_IN).should contain(%(. "$0.body"))
+  end
+
   it "needs --pid before asking anything" do
     result = run_binary(["list"])
     result[:status].should eq(1)
