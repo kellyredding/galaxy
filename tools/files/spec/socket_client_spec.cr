@@ -26,6 +26,35 @@ describe GalaxyFiles::SocketClient do
       GalaxyFiles::SOCKET_PATH.to_s.should eq(SPEC_SOCKET)
     end
 
+    it "waits exactly as long as it always has when no limit is set, as in ordinary use" do
+      ENV["GALAXY_SOCKET_LIMIT_SECONDS"]?.should be_nil
+      GalaxyFiles::SocketClient.read_limit.should eq(5.seconds)
+    end
+
+    it "waits for the reply as long as the limit the environment gives" do
+      path = File.join(Dir.tempdir, "gf-late-#{Random.rand(1_000_000)}.sock")
+      server = UNIXServer.new(path)
+      spawn do
+        conn = server.accept
+        conn.gets
+        sleep 50.milliseconds
+        conn.puts(%({"ok":true}))
+        conn.close
+      rescue IO::Error
+        # The asker has given up and closed.
+      end
+      ENV["GALAXY_SOCKET_LIMIT_SECONDS"] = "60"
+      GalaxyFiles::SocketClient.read_limit.should eq(60.seconds)
+      # No time at all: the read gives up before the late reply, on any machine.
+      ENV["GALAXY_SOCKET_LIMIT_SECONDS"] = "0"
+
+      GalaxyFiles::SocketClient.request(%({"v":1}), socket_path: path).should be_nil
+    ensure
+      ENV.delete("GALAXY_SOCKET_LIMIT_SECONDS")
+      server.try(&.close)
+      File.delete?(path) if path
+    end
+
     it "returns the reply line" do
       with_reply_server(%({"ok":true})) do |sock, channel|
         reply = GalaxyFiles::SocketClient.request(%({"v":1}), socket_path: sock)

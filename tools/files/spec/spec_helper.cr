@@ -40,6 +40,7 @@ ENV["GALAXY_DIR"] = SPEC_GALAXY_DIR.to_s
 ENV["GALAXY_LEDGER_BIN"] = SPEC_LEDGER_BIN.to_s
 ENV["GALAXY_SOCKET_PATH"] = SPEC_SOCKET
 ENV["GALAXY_FILES_SKIP_CLI"] = "1"
+ENV.delete("GALAXY_SOCKET_LIMIT_SECONDS")
 
 Dir.mkdir_p(SPEC_LEDGER_BIN.parent)
 
@@ -160,9 +161,14 @@ def with_reply_server(
   rescue ex
     channel.send("ERROR: #{ex.message}")
   end
+  # The answer comes from this process, which a busy machine can hold for longer
+  # than a command waits. A program started in the block is given this too.
+  before = ENV["GALAXY_SOCKET_LIMIT_SECONDS"]?
+  ENV["GALAXY_SOCKET_LIMIT_SECONDS"] = "60"
   begin
     yield path, channel
   ensure
+    ENV["GALAXY_SOCKET_LIMIT_SECONDS"] = before
     server.close
     File.delete(path) if File.exists?(path)
   end

@@ -6,6 +6,12 @@ module GalaxyFiles
     WRITE_TIMEOUT    = 100.milliseconds
     READ_TIMEOUT     = 5.seconds
 
+    # READ_TIMEOUT, unless the environment gives a limit in seconds: for specs,
+    # whose stand-in Galaxy a busy machine can hold past it.
+    def self.read_limit : Time::Span
+      ENV["GALAXY_SOCKET_LIMIT_SECONDS"]?.try(&.to_i?).try(&.seconds) || READ_TIMEOUT
+    end
+
     def self.build_envelope(
       event : String,
       ledger_session_id : Int64,
@@ -35,7 +41,7 @@ module GalaxyFiles
         socket.sync = true
         socket.write_timeout = WRITE_TIMEOUT
         socket.puts(envelope)
-        socket.read_timeout = READ_TIMEOUT
+        socket.read_timeout = read_limit
         socket.gets(chomp: true)
       ensure
         socket.close
