@@ -45,7 +45,6 @@ end
 # no answers there, it is the real `ps`.
 module PsStandIn
   SCRIPT = <<-'DASH'
-    #!/bin/dash
     echo "$PPID ${SHLVL-direct} $*" >> "$PS_LOG"
     [ -n "${PS_ANCESTOR-}" ] || exec /bin/ps "$@"
     echo 'ps: a warning' >&2
@@ -59,8 +58,7 @@ module PsStandIn
   class_getter dir : String do
     dir = File.join(SPEC_GALAXY_DIR, "ps-stand-in")
     Dir.mkdir_p(dir)
-    File.write(File.join(dir, "ps"), SCRIPT)
-    File.chmod(File.join(dir, "ps"), 0o755)
+    write_stand_in(Path[dir] / "ps", SCRIPT)
     dir
   end
 
@@ -404,6 +402,13 @@ describe GalaxyStatusline::Renderer do
   end
 
   describe "terminal width lookups through ps" do
+    it "asks a stand-in ps that is a link to the one checked-in script" do
+      File.realpath(File.join(PsStandIn.dir, "ps"))
+        .should eq(File.realpath(SPEC_STAND_IN))
+      # Still its own words, so the stand-in's weren't written through the link.
+      File.read(SPEC_STAND_IN).should contain(%(. "$0.body"))
+    end
+
     it "starts ps itself with no shell, and takes an ancestor's width" do
       with_terminal(200_u16) do |tty|
         result = render_through_stand_in(answers("??", "#{tty} 1"))

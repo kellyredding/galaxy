@@ -45,6 +45,18 @@ def read_fixture(relative_path : String) : String
   File.read(fixture_path(relative_path))
 end
 
+# Every stand-in is a link to this one script, which runs the file beside the
+# link. macOS checks a newly written program at its first start, for over a
+# second on a busy Mac; a new link to one it has run isn't checked.
+SPEC_STAND_IN = SPEC_FIXTURES / "stand-in"
+
+# Writing to `path` itself would follow the link into the checked-in script.
+def write_stand_in(path : Path, script : String)
+  File.write("#{path}.body", script)
+  File.delete?(path)
+  File.symlink(SPEC_STAND_IN.to_s, path.to_s)
+end
+
 # What `config set` does, for a spec that only needs the file written.
 def set_config(key : String, value : String)
   config = GalaxyStatusline::Config.load

@@ -1,0 +1,3 @@
+#!/bin/dash
+# Started through a link to this file; the file beside the link says what to do.
+. "$0.body"
