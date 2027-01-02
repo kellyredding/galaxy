@@ -4,7 +4,10 @@ require "file_utils"
 # Use a temporary directory for config during tests
 # SPEC_CLAUDE_CONFIG_DIR simulates ~/.claude for testing.
 # Path must contain ".claude/galaxy" for consistency with other Galaxy tools.
-SPEC_CLAUDE_CONFIG_DIR = Path.new(Dir.tempdir) / "galaxy-timeline-test-#{Random.rand(100000)}" / ".claude"
+# events_spec.cr runs the specs' own program again to open a database beside
+# another, which uses the first's scratch folder and makes none of its own.
+SPEC_OPENER_PATH       = ENV["GALAXY_TIMELINE_SPEC_OPENER"]?
+SPEC_CLAUDE_CONFIG_DIR = SPEC_OPENER_PATH ? Path.new(ENV["GALAXY_CLAUDE_CONFIG_DIR"]) : Path.new(Dir.tempdir) / "galaxy-timeline-test-#{Random.rand(100000)}" / ".claude"
 SPEC_GALAXY_DIR        = SPEC_CLAUDE_CONFIG_DIR / "galaxy"
 SPEC_CONFIG_DIR        = SPEC_GALAXY_DIR / "timeline"
 SPEC_DATA_DIR          = SPEC_GALAXY_DIR / "data"

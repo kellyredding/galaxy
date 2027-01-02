@@ -1,9 +1,62 @@
 require "../spec_helper"
 
-private RACE_ROUNDS = 20
+lib LibSQLite3
+  fun busy_handler = sqlite3_busy_handler(db : SQLite3, handler : (Void*, Int32) -> Int32, arg : Void*) : Int32
+end
 
-# Far more than a pipe holds.
-private RACE_DETAIL = "x" * 262_144
+# The specs' program run as an opener of a database: at each place another
+# opener could make it wait, it says where it is and stops until told to go on.
+module SpecOpener
+  class_property busy_timeout = 0_i64
+
+  def self.stop_at(point : String)
+    STDOUT.puts point
+    STDOUT.flush
+    STDIN.gets || LibC._exit(1)
+  end
+
+  # Stops on each refused lock in place of SQLite's own wait, whose length it
+  # keeps for what it says.
+  def self.stop_when_refused(cnn : DB::Connection)
+    self.busy_timeout = cnn.scalar("PRAGMA busy_timeout").as(Int64)
+    handler = ->(_arg : Void*, _tries : Int32) do
+      SpecOpener.stop_at("refused the write lock, willing to wait #{SpecOpener.busy_timeout} ms")
+      1
+    end
+    LibSQLite3.busy_handler(cnn.as(SQLite3::Connection), handler, Pointer(Void).null)
+  end
+end
+
+module GalaxyTimeline::Database
+  private def self.use_wal(cnn : DB::Connection)
+    SpecOpener.stop_when_refused(cnn) if SPEC_OPENER_PATH
+    previous_def
+  end
+
+  # use_wal's pause before it tries a refused switch again.
+  private def self.sleep(span : Time::Span)
+    return ::sleep(span) unless SPEC_OPENER_PATH
+
+    SpecOpener.stop_at("refused the journal mode")
+  end
+
+  def self.write_transaction(db : DB::Database, &)
+    SpecOpener.stop_at("due") if SPEC_OPENER_PATH
+    previous_def(db) { |cnn| yield cnn }
+  end
+end
+
+# In a block, so that no example below shares a variable with it.
+SPEC_OPENER_PATH.try do |database|
+  ENV["GALAXY_TIMELINE_DATABASE_PATH"] = database
+  recorded = GalaxyTimeline::Database.record_event(1_i64, event_type: "database:opened", source: "spec")
+  STDOUT.puts(recorded > 0 ? "recorded" : "not recorded")
+  STDOUT.flush
+  LibC._exit(0)
+end
+
+private REFUSED_LOCK = "refused the write lock, willing to wait " \
+                       "#{GalaxyTimeline::Database::BUSY_TIMEOUT.total_milliseconds.to_i} ms"
 
 private CURRENT_EVENT_COLUMNS = %w(
   id created_at updated_at ledger_session_id event_type
@@ -65,50 +118,81 @@ private def database_at_0_1_0(path : Path)
   end
 end
 
-# A `galaxy-timeline record` that opens the database once its stdin closes.
-private def record_process(path : Path, ledger_session_id : Int32) : Process
-  Process.new(
-    BINARY_PATH.to_s,
-    args: [
-      "record",
-      "--ledger-session-id", ledger_session_id.to_s,
-      "--event-type", "database:opened",
-      "--source", "spec",
-      "--detail-data-stdin",
-    ],
-    input: Process::Redirect::Pipe,
-    output: Process::Redirect::Pipe,
-    error: Process::Redirect::Pipe,
-    env: {
-      "GALAXY_TIMELINE_DATABASE_PATH" => path.to_s,
-      "GALAXY_TIMELINE_SKIP_CLI"      => nil,
-    },
-  )
+# One opener, driven from here: a process of its own, so the locks it meets are
+# those two programs meet.
+private class Opener
+  @ended = false
+
+  def initialize(path : Path)
+    @process = Process.new(
+      Process.executable_path.not_nil!,
+      input: :pipe, output: :pipe, error: :pipe,
+      env: {"GALAXY_TIMELINE_SPEC_OPENER" => path.to_s},
+    )
+    # Only so that an opener that hangs fails the example.
+    @process.output.read_timeout = 2.minutes
+  end
+
+  # Where it has stopped, or what it said as it ended instead.
+  def point : String
+    @process.output.gets || "ended: #{@process.error.gets_to_end.strip}"
+  end
+
+  def go : Nil
+    @process.input.puts
+    @process.input.flush
+  end
+
+  # Lets it end, and returns what it complained of.
+  def finish : String
+    @process.input.close
+    error = @process.error.gets_to_end
+    status = @process.wait
+    @ended = true
+    status.success? ? error : "exit #{status.exit_code?}: #{error}"
+  end
+
+  def close : Nil
+    finish unless @ended
+  end
 end
 
-# Starts two `galaxy-timeline record` processes, writes each its detail, which
-# returns only once it is reading, then closes both stdins at once, so they open
-# the database together. Returns what went wrong for either: its exit status and
-# stderr.
-private def race_two_records(path : Path) : Array(String)
-  recorders = [1, 2].map { |n| record_process(path, n) }
-  recorders.each do |recorder|
-    recorder.input << RACE_DETAIL
-    recorder.input.flush
-  end
-  recorders.each(&.input.close)
-  recorders.compact_map do |recorder|
-    recorder.output.gets_to_end
-    error = recorder.error.gets_to_end
-    status = recorder.wait
-    "exit #{status.exit_code?}: #{error.strip}" unless status.success? && error.empty?
+private def with_two_openers(path : Path, &)
+  openers = [Opener.new(path), Opener.new(path)]
+  begin
+    yield openers
+  ensure
+    openers.each(&.close)
   end
 end
 
-# Races two records on the database and returns everything wrong after: a
-# failed recorder, a lost event, or a schema or version not current.
-private def race_problems(path : Path, migrated_once = nil) : Array(String)
-  problems = race_two_records(path)
+# Lets the lock go only once both openers have been refused it, then has one at
+# a time take it and record.
+private def release_once_both_wait(holder : DB::Connection, openers : Array(Opener))
+  openers.each do |opener|
+    opener.go
+    opener.point.should eq(REFUSED_LOCK)
+  end
+  holder.exec("ROLLBACK")
+  openers.each do |opener|
+    opener.go
+    opener.point.should eq("recorded")
+    opener.finish.should eq("")
+  end
+end
+
+# The schema writes one opener alone leaves behind.
+private def migrated_alone(path : Path)
+  DB.open("sqlite3://#{path}") do |db|
+    GalaxyTimeline::Migrations.migrate_database(db)
+    schema_writes(db)
+  end
+end
+
+# Everything wrong with a database two openers recorded in: a lost event, a
+# schema or version not current, or more than one migration.
+private def race_problems(path : Path, migrated_once) : Array(String)
+  problems = [] of String
   begin
     DB.open("sqlite3://#{path}") do |db|
       count = db.scalar("SELECT COUNT(*) FROM events")
@@ -119,9 +203,8 @@ private def race_problems(path : Path, migrated_once = nil) : Array(String)
       problems << "version #{version}" unless version == GalaxyTimeline::VERSION
       journal_mode = db.scalar("PRAGMA journal_mode")
       problems << "journal mode #{journal_mode}" unless journal_mode == "wal"
-      if migrated_once && (writes = schema_writes(db)) != migrated_once
-        problems << "schema writes #{writes}, not #{migrated_once}"
-      end
+      writes = schema_writes(db)
+      problems << "schema writes #{writes}, not #{migrated_once}" unless writes == migrated_once
     end
   rescue ex
     problems << "unreadable: #{ex.message}"
@@ -133,20 +216,32 @@ describe GalaxyTimeline::Database do
   describe ".open" do
     context "when two processes open a new file at once" do
       it "records both events in a whole, current database" do
-        failures = [] of String
-
-        RACE_ROUNDS.times do |round|
-          dir = SPEC_DATA_DIR / "open-race-new-#{round}"
-          Dir.mkdir_p(dir)
+        dir = SPEC_DATA_DIR / "open-race-new"
+        Dir.mkdir_p(dir)
+        begin
+          migrated_once = migrated_alone(dir / "solo.db")
           path = dir / "timeline.db"
-          begin
-            race_problems(path).each { |problem| failures << "round #{round}: #{problem}" }
-          ensure
-            FileUtils.rm_rf(dir.to_s)
-          end
-        end
+          DB.connect("sqlite3://#{path}") do |holder|
+            # Held before either starts, so each is refused the switch to WAL.
+            holder.exec("BEGIN IMMEDIATE")
+            with_two_openers(path) do |openers|
+              openers.each { |opener| opener.point.should eq("refused the journal mode") }
+              holder.exec("ROLLBACK")
 
-        failures.should be_empty
+              # Each tries again, finds no version and stops short of the lock.
+              openers.each do |opener|
+                opener.go
+                opener.point.should eq("due")
+              end
+              holder.exec("BEGIN IMMEDIATE")
+              release_once_both_wait(holder, openers)
+            end
+          end
+
+          race_problems(path, migrated_once).should be_empty
+        ensure
+          FileUtils.rm_rf(dir.to_s)
+        end
       end
     end
 
@@ -157,19 +252,19 @@ describe GalaxyTimeline::Database do
         begin
           solo_path = dir / "solo.db"
           database_at_0_1_0(solo_path)
-          solo = record_process(solo_path, 1)
-          solo.input.close
-          solo.wait.success?.should be_true
-          migrated_once = DB.open("sqlite3://#{solo_path}") { |db| schema_writes(db) }
-
-          failures = [] of String
-          RACE_ROUNDS.times do |round|
-            path = dir / "race-#{round}.db"
-            database_at_0_1_0(path)
-            race_problems(path, migrated_once).each { |problem| failures << "round #{round}: #{problem}" }
+          migrated_once = migrated_alone(solo_path)
+          path = dir / "timeline.db"
+          database_at_0_1_0(path)
+          DB.connect("sqlite3://#{path}") do |holder|
+            holder.exec("BEGIN IMMEDIATE")
+            with_two_openers(path) do |openers|
+              # Both have read the old version before either can migrate it.
+              openers.each { |opener| opener.point.should eq("due") }
+              release_once_both_wait(holder, openers)
+            end
           end
 
-          failures.should be_empty
+          race_problems(path, migrated_once).should be_empty
         ensure
           FileUtils.rm_rf(dir.to_s)
         end
