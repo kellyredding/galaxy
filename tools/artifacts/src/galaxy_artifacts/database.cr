@@ -24,133 +24,145 @@ module GalaxyArtifacts
       )
     end
 
-    # Open a database connection (creates database and schema if needed)
+    # How long an opener waits for another's lock.
+    BUSY_TIMEOUT = 5.seconds
+
+    # Open a database connection, its schema created or upgraded first unless the
+    # version is current (Migrations.migrate_database).
     def self.open(&)
-      ensure_database_exists
+      Dir.mkdir_p(database_path.parent)
       DB.open("sqlite3://#{database_path}") do |db|
         # Set busy timeout FIRST — before any write operations that could
         # encounter a lock from concurrent processes.
-        db.exec("PRAGMA busy_timeout=5000")
-        db.exec("PRAGMA journal_mode=WAL")
+        db.exec("PRAGMA busy_timeout=#{BUSY_TIMEOUT.total_milliseconds.to_i}")
+        db.using_connection { |cnn| use_wal(cnn) }
         db.exec("PRAGMA foreign_keys=ON")
-        # Run migrations if needed (checks version, runs migrations, updates version)
         Migrations.migrate_database(db)
         yield db
       end
     end
 
-    # Ensure database file and schema exist
-    def self.ensure_database_exists
-      db_path = database_path
-      data_dir = db_path.parent
-
-      # Create data directory if needed
-      Dir.mkdir_p(data_dir) unless Dir.exists?(data_dir)
-
-      # Create database and schema if file doesn't exist
-      unless File.exists?(db_path)
-        create_schema
+    # WAL can't be set in a transaction, and on a new file SQLite fails its
+    # header write at once, busy timeout or not, while another opener writes.
+    private def self.use_wal(cnn : DB::Connection)
+      deadline = Time.monotonic + BUSY_TIMEOUT
+      loop do
+        begin
+          cnn.exec("PRAGMA journal_mode=WAL")
+          return
+        rescue ex : SQLite3::Exception
+          raise ex unless ex.code == LibSQLite3::Code::BUSY.value && Time.monotonic < deadline
+          sleep 10.milliseconds
+        end
       end
     end
 
-    # Create database schema
-    # This creates a fresh database with the latest schema and stamps it with the current version.
-    # For migrations from older versions, see the Migrations module.
-    def self.create_schema
-      db_path = database_path
-      data_dir = db_path.parent
-      Dir.mkdir_p(data_dir) unless Dir.exists?(data_dir)
-
-      DB.open("sqlite3://#{db_path}") do |db|
-        # Schema version tracking table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS schema_info (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-          )
-        SQL
-
-        # Artifacts table (no FK on ledger_session_id — it's stored as a plain integer reference)
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS artifacts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            number INTEGER NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            title TEXT NOT NULL,
-            artifact_type TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            original_filename TEXT NOT NULL,
-            stored_path TEXT NOT NULL,
-            source_path TEXT,
-            file_size INTEGER NOT NULL DEFAULT 0,
-            content_hash TEXT NOT NULL,
-            description TEXT,
-            metadata TEXT,
-            UNIQUE(ledger_session_id, number)
-          )
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE INDEX IF NOT EXISTS idx_artifacts_session
-          ON artifacts(ledger_session_id)
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_source_path
-          ON artifacts(ledger_session_id, source_path)
-          WHERE source_path IS NOT NULL
-        SQL
-
-        # Artifact annotations table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS artifact_annotations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            artifact_id INTEGER NOT NULL,
-            number INTEGER NOT NULL,
-            content TEXT NOT NULL,
-            anchor_data TEXT NOT NULL,
-            content_hash TEXT NOT NULL,
-            stale INTEGER NOT NULL DEFAULT 0,
-            artifact_review_id INTEGER
-              REFERENCES artifact_reviews(id) ON DELETE SET NULL,
-            UNIQUE(artifact_id, number),
-            FOREIGN KEY (artifact_id)
-              REFERENCES artifacts(id) ON DELETE CASCADE
-          )
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE INDEX IF NOT EXISTS idx_artifact_annotations_artifact
-          ON artifact_annotations(artifact_id)
-        SQL
-
-        # Artifact reviews table
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS artifact_reviews (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            artifact_id INTEGER NOT NULL,
-            number INTEGER NOT NULL,
-            reviewed_at TEXT,
-            UNIQUE(artifact_id, number),
-            FOREIGN KEY (artifact_id)
-              REFERENCES artifacts(id) ON DELETE CASCADE
-          )
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE INDEX IF NOT EXISTS idx_artifact_reviews_artifact
-          ON artifact_reviews(artifact_id)
-        SQL
-
-        # Stamp with current version
-        Migrations.set_database_version(db, GalaxyArtifacts::VERSION)
+    # Run the block in a transaction that takes the write lock at its start.
+    def self.write_transaction(db : DB::Database, &)
+      db.using_connection do |cnn|
+        cnn.exec("BEGIN IMMEDIATE")
+        committed = false
+        begin
+          result = yield cnn
+          cnn.exec("COMMIT")
+          committed = true
+          result
+        ensure
+          # SQLite ends the transaction itself on some errors; raise the
+          # original rather than ROLLBACK's complaint.
+          (cnn.exec("ROLLBACK") rescue nil) unless committed
+        end
       end
+    end
+
+    # The latest schema, every statement IF NOT EXISTS. Run by Migrations under
+    # the write lock.
+    def self.create_schema(db : DB::Connection)
+      # Schema version tracking table
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS schema_info (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      SQL
+
+      # Artifacts table (no FK on ledger_session_id — it's stored as a plain integer reference)
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS artifacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          number INTEGER NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          title TEXT NOT NULL,
+          artifact_type TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          original_filename TEXT NOT NULL,
+          stored_path TEXT NOT NULL,
+          source_path TEXT,
+          file_size INTEGER NOT NULL DEFAULT 0,
+          content_hash TEXT NOT NULL,
+          description TEXT,
+          metadata TEXT,
+          UNIQUE(ledger_session_id, number)
+        )
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE INDEX IF NOT EXISTS idx_artifacts_session
+        ON artifacts(ledger_session_id)
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_source_path
+        ON artifacts(ledger_session_id, source_path)
+        WHERE source_path IS NOT NULL
+      SQL
+
+      # Artifact annotations table
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS artifact_annotations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          artifact_id INTEGER NOT NULL,
+          number INTEGER NOT NULL,
+          content TEXT NOT NULL,
+          anchor_data TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          stale INTEGER NOT NULL DEFAULT 0,
+          artifact_review_id INTEGER
+            REFERENCES artifact_reviews(id) ON DELETE SET NULL,
+          UNIQUE(artifact_id, number),
+          FOREIGN KEY (artifact_id)
+            REFERENCES artifacts(id) ON DELETE CASCADE
+        )
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE INDEX IF NOT EXISTS idx_artifact_annotations_artifact
+        ON artifact_annotations(artifact_id)
+      SQL
+
+      # Artifact reviews table
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS artifact_reviews (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          artifact_id INTEGER NOT NULL,
+          number INTEGER NOT NULL,
+          reviewed_at TEXT,
+          UNIQUE(artifact_id, number),
+          FOREIGN KEY (artifact_id)
+            REFERENCES artifacts(id) ON DELETE CASCADE
+        )
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE INDEX IF NOT EXISTS idx_artifact_reviews_artifact
+        ON artifact_reviews(artifact_id)
+      SQL
     end
 
     # Get the database file size in bytes.
