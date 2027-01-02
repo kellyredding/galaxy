@@ -9,8 +9,10 @@ private class FakeWatchServer
   getter path : String
   getter subscriptions = [] of String
 
-  def initialize(scripts : Array(Proc(UNIXSocket, Nil)))
-    @path = "/tmp/gxw-#{Random.rand(1_000_000)}.sock"
+  def initialize(
+    scripts : Array(Proc(UNIXSocket, Nil)),
+    @path : String = "/tmp/gxw-#{Random.rand(1_000_000)}.sock",
+  )
     @server = UNIXServer.new(@path)
     server = @server
     subscriptions = @subscriptions
@@ -367,6 +369,34 @@ describe Galaxy::WatchClient do
   end
 
   it "keeps retrying while Galaxy is unreachable, saying so once" do
+    path = "/tmp/gxw-missing-#{Random.rand(1_000_000)}.sock"
+    log = IO::Memory.new
+    server = nil.as(FakeWatchServer?)
+    pauses = 0
+    # Galaxy is there for the fourth try, and refuses it, which ends the run.
+    sleeper = ->(_s : Time::Span) do
+      pauses += 1
+      server = FakeWatchServer.new([] of Proc(UNIXSocket, Nil), path) if pauses == 3
+      nil
+    end
+    client = Galaxy::WatchClient.new(
+      "abc", IO::Memory.new, Galaxy::EventFilter.new,
+      ->(_c : Int64) { nil.as(WatchLines) }, -> { nil.as(Int64?) },
+      socket_path: path,
+      # Only so that a client that never pauses fails the example.
+      deadline: Time.monotonic + 1.minute,
+      sleeper: sleeper,
+      log: log,
+    )
+
+    client.run.should eq(Galaxy::WatchClient::Outcome::Failed)
+    pauses.should eq(3)
+    log.to_s.lines.count(&.includes?("not reachable")).should eq(1)
+  ensure
+    server.try(&.close)
+  end
+
+  it "gives up at its deadline while Galaxy is unreachable" do
     log = IO::Memory.new
     client = Galaxy::WatchClient.new(
       "abc", IO::Memory.new, Galaxy::EventFilter.new,
