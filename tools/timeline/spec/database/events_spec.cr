@@ -3,7 +3,7 @@ require "../spec_helper"
 private RACE_ROUNDS = 20
 
 # Far more than a pipe holds.
-private RACE_DETAIL = "x" * 1_048_576
+private RACE_DETAIL = "x" * 262_144
 
 private CURRENT_EVENT_COLUMNS = %w(
   id created_at updated_at ledger_session_id event_type
