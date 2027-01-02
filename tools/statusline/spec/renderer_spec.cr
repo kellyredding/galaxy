@@ -132,6 +132,14 @@ def session_leader_pid : Int32
   GalaxyStatusline::Renderer::TerminalLib.getsid(Process.pid.to_i32)
 end
 
+# What `render` prints, without its color, rendered in this process. The forced
+# width keeps it from looking for a terminal.
+def render_here(json : String) : String
+  input = GalaxyStatusline::ClaudeInput.parse(json)
+  config = GalaxyStatusline::Config.load
+  strip_ansi(GalaxyStatusline::Renderer.new(input, config).render)
+end
+
 describe GalaxyStatusline::Renderer do
   describe "git branch styles all have brackets" do
     # Note: In spec context (no git repo), git info won't appear
@@ -140,8 +148,7 @@ describe GalaxyStatusline::Renderer do
     describe "symbolic style" do
       it "renders successfully" do
         json = read_fixture("claude_input/valid_complete.json")
-        result = run_binary(["render"], stdin: json)
-        result[:status].should eq(0)
+        render_here(json).should contain("45%")
       end
     end
 
@@ -149,8 +156,7 @@ describe GalaxyStatusline::Renderer do
       it "renders successfully" do
         set_config("branch_style", "arrows")
         json = read_fixture("claude_input/valid_complete.json")
-        result = run_binary(["render"], stdin: json)
-        result[:status].should eq(0)
+        render_here(json).should contain("45%")
         GalaxyStatusline::Config.default.save
       end
     end
@@ -159,8 +165,7 @@ describe GalaxyStatusline::Renderer do
       it "renders successfully" do
         set_config("branch_style", "minimal")
         json = read_fixture("claude_input/valid_complete.json")
-        result = run_binary(["render"], stdin: json)
-        result[:status].should eq(0)
+        render_here(json).should contain("45%")
         GalaxyStatusline::Config.default.save
       end
     end
@@ -170,8 +175,7 @@ describe GalaxyStatusline::Renderer do
     it "always includes context bar with percentage" do
       # Context bar is never dropped - it's the last thing to remain
       json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       output.should contain("%")
       output.should contain("█")
@@ -179,8 +183,7 @@ describe GalaxyStatusline::Renderer do
 
     it "includes context percentage from input" do
       json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       # Fixture has 45.2% which rounds to 45%
       output.should contain("45%")
@@ -190,26 +193,17 @@ describe GalaxyStatusline::Renderer do
   describe "context bar" do
     it "rounds percentage to integer" do
       json = %({"cwd": "/test", "context_window": {"used_percentage": 75.5}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
-
-      output.should contain("76%")
+      render_here(json).should contain("76%")
     end
 
     it "handles 0% context" do
       json = %({"cwd": "/test", "context_window": {"used_percentage": 0}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
-
-      output.should contain("0%")
+      render_here(json).should contain("0%")
     end
 
     it "handles 100% context" do
       json = %({"cwd": "/test", "context_window": {"used_percentage": 100}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
-
-      output.should contain("100%")
+      render_here(json).should contain("100%")
     end
   end
 
@@ -219,8 +213,7 @@ describe GalaxyStatusline::Renderer do
 
     it "always shows context bar even when narrow" do
       json = %({"cwd": "/very/long/path/that/would/need/shrinking", "model": {"display_name": "VeryLongModelName"}, "cost": {"total_cost_usd": 999.99}, "context_window": {"used_percentage": 50}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       # Context bar should always be present
       output.should contain("%")
@@ -230,22 +223,17 @@ describe GalaxyStatusline::Renderer do
     it "shrinks directory to basename when needed" do
       # With narrow terminal, long paths get shortened
       json = %({"cwd": "/some/very/long/directory/path/here", "context_window": {"used_percentage": 50}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
 
       # Should show at least the basename or abbreviated form
       # (the exact form depends on available width)
-      result[:status].should eq(0)
+      render_here(json).should contain("50%")
     end
   end
 
   describe "directory display" do
     it "shows directory when space available" do
       json = %({"cwd": "/test", "context_window": {"used_percentage": 50}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
-
-      output.should contain("test")
+      render_here(json).should contain("test")
     end
   end
 
@@ -262,8 +250,7 @@ describe GalaxyStatusline::Renderer do
     it "renders current time in 12-hour format with AM/PM" do
       narrow_session.call
       json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       # 12-hour, no leading zero, single space before AM/PM
       # e.g. "6:41 AM" or "12:41 PM"
@@ -274,8 +261,7 @@ describe GalaxyStatusline::Renderer do
     it "places time after cost on the session line" do
       narrow_session.call
       json = %({"cwd": "/x", "context_window": {"used_percentage": 50}, "cost": {"total_cost_usd": 1.23}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       cost_idx = output.index("$1.23")
       time_match = output.match(/\d{1,2}:\d{2} (AM|PM)/)
@@ -295,8 +281,7 @@ describe GalaxyStatusline::Renderer do
       narrow_session.call
       set_config("layout.show_time", "false")
       json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       output.should_not match(/\b\d{1,2}:\d{2} (AM|PM)\b/)
       GalaxyStatusline::Config.default.save
@@ -309,8 +294,7 @@ describe GalaxyStatusline::Renderer do
       set_config("layout.context_bar_max_width", "20")
       set_config("layout.context_bar_min_width", "20")
       json = %({"cwd": "/x", "context_window": {"used_percentage": 50}, "cost": {"total_cost_usd": 1.23}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       # bar(20) + " 50%"(4) + " | "(3) + "$1.23"(5) = 32 ≤ 40
       # adding " | X:XX AM"(10) = 42 > 40, so time must drop, cost stays
@@ -354,12 +338,12 @@ describe GalaxyStatusline::Renderer do
       wide_output = ""
 
       with_force_width.call("80", -> {
-        narrow_output = strip_ansi(run_binary(["render"], stdin: json)[:output])
+        narrow_output = render_here(json)
         nil
       })
 
       with_force_width.call("200", -> {
-        wide_output = strip_ansi(run_binary(["render"], stdin: json)[:output])
+        wide_output = render_here(json)
         nil
       })
 
@@ -499,10 +483,7 @@ describe GalaxyStatusline::Renderer do
     it "uses | separator between session line components" do
       # Session line uses separator when cost is present alongside context bar
       json = %({"cwd": "/test", "context_window": {"used_percentage": 50}, "cost": {"total_cost_usd": 1.23}})
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
-
-      output.should contain(" | ")
+      render_here(json).should contain(" | ")
     end
 
     it "directory and git are adjacent without separator" do
@@ -510,12 +491,11 @@ describe GalaxyStatusline::Renderer do
       # they appear as "dir[branch]" not "dir | [branch]"
       # In test env without git, we just verify the render succeeds
       json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
-      output = strip_ansi(result[:output])
+      output = render_here(json)
 
       # If there were a directory followed by git, it should NOT have " | ["
       # Since we're not in a git repo in test, we just verify format is valid
-      result[:status].should eq(0)
+      output.should contain("45%")
 
       # The output should not have the pattern " | [" which would indicate
       # a separator between directory and git brackets

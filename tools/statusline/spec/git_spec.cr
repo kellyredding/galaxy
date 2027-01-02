@@ -31,17 +31,36 @@ private def cleanup_temp_dir(dir : String)
 end
 
 describe GalaxyStatusline::Git do
-  describe "#in_git_repo?" do
-    it "returns true for a git repository" do
+  # One example for all a clean repository shows: each read of one starts five
+  # gits, and the parallel runner may give each example a process of its own.
+  describe "a clean repository" do
+    # The statusline renders on every turn in the repo an agent is committing
+    # in, so a read that takes index.lock fails the agent's write.
+    it "is read on its branch with nothing dirty or staged, and its index is never rewritten" do
       dir = create_temp_git_repo
       begin
+        # An ignored file, whose .gitignore ignores itself to spare a commit,
+        # and a tracked file whose stat changed.
+        File.write(Path[dir] / ".gitignore", "ignored.txt\n.gitignore\n")
+        File.write(Path[dir] / "ignored.txt", "should be ignored")
+        File.touch(Path[dir] / "README.md", Time.utc + 5.seconds)
+        index = Path[dir] / ".git" / "index"
+        before = File.read(index)
+
         git = GalaxyStatusline::Git.new(dir)
         git.in_git_repo?.should eq(true)
+        # Default branch could be main or master depending on git config
+        ["main", "master"].should contain(git.branch)
+        {"dirty", git.dirty}.should eq({"dirty", false})
+        {"staged", git.staged}.should eq({"staged", false})
+        File.read(index).should eq(before)
       ensure
         cleanup_temp_dir(dir)
       end
     end
+  end
 
+  describe "#in_git_repo?" do
     it "returns false for a non-git directory" do
       temp_dir = File.tempname("non-git", nil)
       Dir.mkdir(temp_dir)
@@ -60,58 +79,7 @@ describe GalaxyStatusline::Git do
     end
   end
 
-  describe "#branch" do
-    it "returns the current branch name" do
-      dir = create_temp_git_repo
-      begin
-        git = GalaxyStatusline::Git.new(dir)
-        # Default branch could be main or master depending on git config
-        branch = git.branch
-        branch.should_not be_nil
-        ["main", "master"].should contain(branch)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-  end
-
   describe "#dirty" do
-    it "returns false for clean repo" do
-      dir = create_temp_git_repo
-      begin
-        git = GalaxyStatusline::Git.new(dir)
-        git.dirty.should eq(false)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-
-    it "returns true for modified tracked files" do
-      dir = create_temp_git_repo
-      begin
-        # Modify a tracked file
-        File.write(Path[dir] / "README.md", "# Modified")
-
-        git = GalaxyStatusline::Git.new(dir)
-        git.dirty.should eq(true)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-
-    it "returns true for untracked files" do
-      dir = create_temp_git_repo
-      begin
-        # Create an untracked file
-        File.write(Path[dir] / "untracked.txt", "new file")
-
-        git = GalaxyStatusline::Git.new(dir)
-        git.dirty.should eq(true)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-
     it "returns true for untracked directories" do
       dir = create_temp_git_repo
       begin
@@ -126,38 +94,10 @@ describe GalaxyStatusline::Git do
         cleanup_temp_dir(dir)
       end
     end
-
-    it "ignores files in .gitignore" do
-      dir = create_temp_git_repo
-      begin
-        # Create .gitignore
-        File.write(Path[dir] / ".gitignore", "ignored.txt\n")
-        Process.run("git", ["add", ".gitignore"], chdir: dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-        Process.run("git", ["commit", "-m", "Add gitignore"], chdir: dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-
-        # Create an ignored file
-        File.write(Path[dir] / "ignored.txt", "should be ignored")
-
-        git = GalaxyStatusline::Git.new(dir)
-        git.dirty.should eq(false)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
   end
 
   describe "#staged" do
-    it "returns false when nothing is staged" do
-      dir = create_temp_git_repo
-      begin
-        git = GalaxyStatusline::Git.new(dir)
-        git.staged.should eq(false)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-
-    it "returns true when files are staged" do
+    it "reads a newly staged file, with nothing else changed, as staged only" do
       dir = create_temp_git_repo
       begin
         # Create and stage a new file
@@ -166,6 +106,7 @@ describe GalaxyStatusline::Git do
 
         git = GalaxyStatusline::Git.new(dir)
         git.staged.should eq(true)
+        git.dirty.should eq(false)
       ensure
         cleanup_temp_dir(dir)
       end
@@ -181,39 +122,6 @@ describe GalaxyStatusline::Git do
         git = GalaxyStatusline::Git.new(dir)
         git.staged.should eq(true)
         git.dirty.should eq(true)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-
-    it "reads a staged file with a clean worktree as staged only" do
-      dir = create_temp_git_repo
-      begin
-        File.write(Path[dir] / "README.md", "# Staged")
-        Process.run("git", ["add", "README.md"], chdir: dir, output: Process::Redirect::Close, error: Process::Redirect::Close)
-
-        git = GalaxyStatusline::Git.new(dir)
-        git.staged.should eq(true)
-        git.dirty.should eq(false)
-      ensure
-        cleanup_temp_dir(dir)
-      end
-    end
-  end
-
-  describe "reading without writing" do
-    # The statusline renders on every turn in the repo an agent is committing
-    # in, so a read that takes index.lock fails the agent's write.
-    it "never rewrites the index, even for a file whose stat changed" do
-      dir = create_temp_git_repo
-      begin
-        File.touch(Path[dir] / "README.md", Time.utc + 5.seconds)
-        index = Path[dir] / ".git" / "index"
-        before = File.read(index)
-
-        git = GalaxyStatusline::Git.new(dir)
-        git.dirty.should eq(false)
-        File.read(index).should eq(before)
       ensure
         cleanup_temp_dir(dir)
       end

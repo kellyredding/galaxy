@@ -11,7 +11,7 @@ describe "CLI Integration" do
 
   describe "--version flag" do
     it "outputs version" do
-      result = run_binary(["--version"])
+      result = run_here(["--version"])
       result[:output].strip.should eq(GalaxyStatusline::VERSION)
       result[:status].should eq(0)
     end
@@ -23,12 +23,18 @@ describe "CLI Integration" do
       result[:output].should contain("galaxy-statusline")
       result[:output].should contain("Commands:")
       result[:status].should eq(0)
+
+      # The examples that run a command here rely on it saying what the program
+      # says.
+      run_here(["help"]).should eq(
+        {output: result[:output], error: result[:error], status: result[:status]},
+      )
     end
   end
 
   describe "--help flag" do
     it "outputs usage information" do
-      result = run_binary(["--help"])
+      result = run_here(["--help"])
       result[:output].should contain("galaxy-statusline")
       result[:status].should eq(0)
     end
@@ -56,7 +62,7 @@ describe "CLI Integration" do
   describe "config subcommand" do
     describe "config (no args)" do
       it "outputs current config as JSON" do
-        result = run_binary(["config"])
+        result = run_here(["config"])
         result[:output].should contain("version")
         result[:output].should contain("branch_style")
         result[:status].should eq(0)
@@ -65,7 +71,7 @@ describe "CLI Integration" do
 
     describe "config path" do
       it "outputs config file path" do
-        result = run_binary(["config", "path"])
+        result = run_here(["config", "path"])
         result[:output].should contain("config.json")
         result[:status].should eq(0)
       end
@@ -73,7 +79,7 @@ describe "CLI Integration" do
 
     describe "config help" do
       it "outputs configuration documentation" do
-        result = run_binary(["config", "help"])
+        result = run_here(["config", "help"])
         result[:output].should contain("AVAILABLE SETTINGS")
         result[:output].should contain("branch_style")
         result[:output].should contain("colors")
@@ -88,17 +94,18 @@ describe "CLI Integration" do
         result[:status].should eq(0)
 
         # Verify it was set
-        result = run_binary(["config", "get", "branch_style"])
+        GalaxyStatusline::Config.load.branch_style.should eq("arrows")
+        result = run_here(["config", "get", "branch_style"])
         result[:output].strip.should eq("arrows")
       ensure
         GalaxyStatusline::Config.default.save
       end
 
       it "handles nested keys" do
-        result = run_binary(["config", "set", "colors.branch", "cyan"])
+        result = run_here(["config", "set", "colors.branch", "cyan"])
         result[:status].should eq(0)
 
-        result = run_binary(["config", "get", "colors.branch"])
+        result = run_here(["config", "get", "colors.branch"])
         result[:output].strip.should eq("cyan")
       ensure
         GalaxyStatusline::Config.default.save
@@ -113,7 +120,7 @@ describe "CLI Integration" do
 
     describe "config get KEY" do
       it "outputs value for valid key" do
-        result = run_binary(["config", "get", "branch_style"])
+        result = run_here(["config", "get", "branch_style"])
         result[:status].should eq(0)
         # Output should be symbolic or arrows (depending on prior tests)
         result[:output].should_not be_empty
@@ -132,30 +139,30 @@ describe "CLI Integration" do
         set_config("branch_style", "arrows")
 
         # Reset
-        result = run_binary(["config", "reset"])
+        result = run_here(["config", "reset"])
         result[:output].should contain("reset to defaults")
         result[:status].should eq(0)
 
         # Verify it's back to default
-        result = run_binary(["config", "get", "branch_style"])
+        result = run_here(["config", "get", "branch_style"])
         result[:output].strip.should eq("symbolic")
       end
     end
   end
 
   describe "render subcommand" do
-    it "outputs status line given valid JSON via stdin" do
+    it "outputs the status line for JSON on stdin, writing no bridge file" do
       json = read_fixture("claude_input/valid_complete.json")
       result = run_binary(["render"], stdin: json)
       result[:status].should eq(0)
       result[:output].should_not be_empty
-    end
-
-    it "includes context percentage in output" do
-      json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
       # Should contain percentage (45% from fixture)
       result[:output].should contain("45%")
+
+      # Bridge file should NOT be created (metrics now sent directly to ledger)
+      session_dir = GalaxyStatusline::GALAXY_DIR / "sessions" / "abc123"
+      bridge_file = session_dir / "context-status.json"
+      File.exists?(bridge_file).should eq(false)
     end
 
     it "outputs error given empty stdin" do
@@ -170,17 +177,6 @@ describe "CLI Integration" do
       result[:error].should contain("Invalid JSON")
       result[:status].should_not eq(0)
     end
-
-    it "does not write context-status.json bridge file (removed in Phase 6.5)" do
-      json = read_fixture("claude_input/valid_complete.json")
-      result = run_binary(["render"], stdin: json)
-      result[:status].should eq(0)
-
-      # Bridge file should NOT be created (metrics now sent directly to ledger)
-      session_dir = GalaxyStatusline::GALAXY_DIR / "sessions" / "abc123"
-      bridge_file = session_dir / "context-status.json"
-      File.exists?(bridge_file).should eq(false)
-    end
   end
 
   describe "preview subcommand" do
@@ -192,18 +188,18 @@ describe "CLI Integration" do
     end
 
     it "includes the fabricated branch name in the location line" do
-      result = run_binary(["preview"])
+      result = run_here(["preview"])
       result[:output].should contain("main")
     end
 
     it "includes the fabricated context percentage in the session line" do
-      result = run_binary(["preview"])
+      result = run_here(["preview"])
       result[:output].should contain("35%")
     end
 
     it "drops the cost segment when layout.show_cost is false" do
       set_config("layout.show_cost", "false")
-      result = run_binary(["preview"])
+      result = run_here(["preview"])
       result[:output].should_not contain("$0.42")
     ensure
       GalaxyStatusline::Config.default.save
@@ -211,7 +207,7 @@ describe "CLI Integration" do
 
     it "drops the model segment when layout.show_model is false" do
       set_config("layout.show_model", "false")
-      result = run_binary(["preview"])
+      result = run_here(["preview"])
       result[:output].should_not contain("Sonnet")
     ensure
       GalaxyStatusline::Config.default.save

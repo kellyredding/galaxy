@@ -217,7 +217,7 @@ describe "CLI hook commands" do
     end
 
     it "emits JSON with --json" do
-      result = run_binary(["hook", "install", "--json"])
+      result = run_here(["hook", "install", "--json"])
       result[:status].should eq(0)
       json = JSON.parse(result[:output])
       json["installed"].as_bool.should be_true
@@ -227,7 +227,7 @@ describe "CLI hook commands" do
   describe "hook uninstall" do
     it "removes the hook" do
       GalaxyStatusline::HookManager.install
-      result = run_binary(["hook", "uninstall"])
+      result = run_here(["hook", "uninstall"])
       result[:status].should eq(0)
       result[:output].should contain("removed")
     end
@@ -252,7 +252,7 @@ describe "CLI hook commands" do
     it "reports not installed initially" do
       File.write(GalaxyStatusline::SETTINGS_FILE, "{}")
 
-      result = run_binary(["hook", "status"])
+      result = run_here(["hook", "status"])
       result[:status].should eq(0)
       result[:output].should contain("Not installed")
     end
@@ -260,7 +260,7 @@ describe "CLI hook commands" do
     it "reports installed after install" do
       GalaxyStatusline::HookManager.install
 
-      result = run_binary(["hook", "status"])
+      result = run_here(["hook", "status"])
       result[:status].should eq(0)
       result[:output].should contain("Installed")
     end
@@ -268,7 +268,7 @@ describe "CLI hook commands" do
     it "emits JSON with --json" do
       GalaxyStatusline::HookManager.install
 
-      result = run_binary(["hook", "status", "--json"])
+      result = run_here(["hook", "status", "--json"])
       result[:status].should eq(0)
       json = JSON.parse(result[:output])
       json["installed"].as_bool.should be_true
@@ -278,20 +278,20 @@ describe "CLI hook commands" do
 
   describe "hook help" do
     it "lists the subcommands in the main banner" do
-      result = run_binary(["--help"])
+      result = run_here(["--help"])
       result[:output].should contain("hook install")
       result[:output].should contain("hook uninstall")
       result[:output].should contain("hook status")
     end
 
     it "shows hook-specific help with the help subcommand" do
-      result = run_binary(["hook", "help"])
+      result = run_here(["hook", "help"])
       result[:status].should eq(0)
       result[:output].should contain("Manage the Claude Code statusline hook")
     end
 
     it "shows hook-specific help when no subcommand given" do
-      result = run_binary(["hook"])
+      result = run_here(["hook"])
       result[:status].should eq(0)
       result[:output].should contain("Manage the Claude Code statusline hook")
     end
