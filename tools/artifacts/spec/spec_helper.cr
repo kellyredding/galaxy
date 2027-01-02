@@ -30,15 +30,17 @@ Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
 
-# A stand-in script's path, written the first time a spec process asks: a new
-# script's first start is the slow one. They run under dash, because on a busy
-# machine /bin/sh can take seconds to start.
-def stand_in(name : String, script : String) : String
-  path = SPEC_GALAXY_DIR / "bin" / name
-  unless File.exists?(path)
-    File.write(path, script)
-    File.chmod(path, 0o755)
-  end
+# Every stand-in is a link to this one script, which runs the file beside the
+# link. macOS checks a newly written program at its first start, for over a
+# second on a busy Mac; a new link to one it has run isn't checked.
+SPEC_STAND_IN = Path[__DIR__] / "fixtures" / "stand-in"
+
+# Writing to `path` itself would follow the link into the checked-in script,
+# which runs under dash: on a busy Mac /bin/sh can take seconds to start.
+def write_stand_in(path : Path, script : String) : String
+  File.write("#{path}.body", script)
+  File.delete?(path)
+  File.symlink(SPEC_STAND_IN.to_s, path.to_s)
   path.to_s
 end
 
@@ -256,12 +258,11 @@ end
 # wait for the record holding the given text: publishing is detached.
 def with_recording_timeline(& : Proc(String, String) ->)
   log = (SPEC_GALAXY_DIR / "recorded_timeline.log").to_s
-  recorder = stand_in(
-    "detail-recorder",
-    "#!/bin/dash\nIFS= read -r detail\nprintf '%s %s\\n' \"$*\" \"$detail\" >> '#{log}'\n",
-  )
   File.delete?(log)
-  File.symlink(recorder, SPEC_TIMELINE_BIN.to_s)
+  write_stand_in(
+    SPEC_TIMELINE_BIN,
+    "IFS= read -r detail\nprintf '%s %s\\n' \"$*\" \"$detail\" >> '#{log}'\n",
+  )
   wait_for = ->(text : String) do
     deadline = Time.monotonic + 1.minute
     loop do

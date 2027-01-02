@@ -53,15 +53,9 @@ private def prune_json(args : Array(String), program = false) : JSON::Any
   JSON.parse(result[:output])
 end
 
-# Puts a stand-in where the tool looks for `galaxy`, by a link, so each script
-# is written once.
-private def prune_install_galaxy(name : String, script : String)
-  File.symlink(stand_in(name, script), PRUNE_FAKE_GALAXY.to_s)
-end
-
 private def prune_fake_galaxy(list : String)
   File.write(PRUNE_FAKE_LIST, list)
-  prune_install_galaxy("galaxy-lists-sessions", "#!/bin/dash\ncat '#{PRUNE_FAKE_LIST}'\n")
+  write_stand_in(PRUNE_FAKE_GALAXY, "cat '#{PRUNE_FAKE_LIST}'\n")
 end
 
 describe "CLI prune command", tags: "integration" do
@@ -231,7 +225,7 @@ describe "CLI prune command", tags: "integration" do
 
   it "deletes nothing when the driven list cannot be had" do
     path = prune_seed(11_i64, "driven.txt")
-    prune_install_galaxy("galaxy-not-running", "#!/bin/dash\necho 'Galaxy is not running' >&2\nexit 1\n")
+    write_stand_in(PRUNE_FAKE_GALAXY, "echo 'Galaxy is not running' >&2\nexit 1\n")
     flush_wal
 
     result = run_binary([

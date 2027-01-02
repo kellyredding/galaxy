@@ -2,7 +2,7 @@ require "../spec_helper"
 
 # A galaxy-ledger that knows no identifiers for any session.
 private def ledger_stand_in : String
-  stand_in("ledger-no-identifiers", "#!/bin/dash\necho '{\"session_identifiers\":[]}'\n")
+  write_stand_in(SPEC_GALAXY_DIR / "bin" / "ledger-no-identifiers", "echo '{\"session_identifiers\":[]}'\n")
 end
 
 # The one row a session holds, every column, with what differs from one save to
@@ -52,6 +52,20 @@ private def first_line_sent(&) : String?
 end
 
 describe "CLI artifact commands", tags: "integration" do
+  describe "a stand-in" do
+    it "is a link to the one checked-in script, never a program written anew" do
+      script = File.read(SPEC_STAND_IN)
+      checked_in = File.realpath(SPEC_STAND_IN)
+
+      # Twice, so that the second is written over a link already there.
+      2.times { ledger_stand_in }
+
+      File.realpath(ledger_stand_in).should eq(checked_in)
+      with_recording_timeline { |_| File.realpath(SPEC_TIMELINE_BIN).should eq(checked_in) }
+      File.read(SPEC_STAND_IN).should eq(script)
+    end
+  end
+
   describe "save" do
     it "saves an artifact from a file" do
       source = create_test_file("int-test.csv", "name,value\nfoo,42")
@@ -941,8 +955,7 @@ describe "CLI artifact commands", tags: "integration" do
         "timeline-create.csv", "data",
       )
       log = SPEC_GALAXY_DIR / "timeline.log"
-      recorder = stand_in("timeline-recorder", "#!/bin/dash\nprintf '%s\\n' \"$*\" >> '#{log}'\n")
-      File.symlink(recorder, SPEC_TIMELINE_BIN.to_s)
+      write_stand_in(SPEC_TIMELINE_BIN, "printf '%s\\n' \"$*\" >> '#{log}'\n")
 
       begin
         result = run_binary([
