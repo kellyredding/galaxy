@@ -63,20 +63,19 @@ describe GalaxyLedger::Database do
       result1 = GalaxyLedger::Database.backup(backup_dir, session_id)
       result1.should_not be_nil
       path = result1.not_nil!
-      mtime1 = File.info(path).modification_time
 
-      # Small sleep to ensure mtime would differ if file were recreated
-      sleep 50.milliseconds
+      # Only a backup written again can hold a session made after the first.
+      later_id = GalaxyLedger::Database.create_session("backup-test-overwrite-later")
 
       # Second backup should overwrite (not skip)
       result2 = GalaxyLedger::Database.backup(backup_dir, session_id)
       result2.should_not be_nil
-      path2 = result2.not_nil!
-      path2.should eq(path)
-      mtime2 = File.info(path2).modification_time
+      result2.not_nil!.should eq(path)
 
-      # Modification time should be updated (file was recreated)
-      mtime2.should be >= mtime1
+      DB.open("sqlite3://#{path}") do |db|
+        db.scalar("SELECT COUNT(*) FROM ledger_sessions WHERE id = ?", later_id)
+          .should eq(1)
+      end
     end
 
     it "returns nil on invalid backup_dir without crashing" do

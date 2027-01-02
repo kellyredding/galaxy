@@ -94,23 +94,19 @@ describe "OnPermissionRequest event publishing" do
     )
     flush_wal
 
-    # Set up a listening socket to capture the event
-    socket_path = "/tmp/galaxy-test-perm-" \
-                  "#{Random.rand(100000)}.sock"
-    received = Channel(String).new(1)
+    # Where the program looks for Galaxy
+    socket_path = (SPEC_GALAXY_DIR / "galaxy.sock").to_s
+    received = Channel(String).new(16)
 
     server = UNIXServer.new(socket_path)
     spawn do
-      client = server.accept
-      line = client.gets
-      received.send(line || "")
-      client.close
-      server.close
+      while client = server.accept?
+        received.send(client.gets || "")
+        client.close
+      end
     end
 
     begin
-      sleep 10.milliseconds
-
       hook_input = {
         "session_id" => test_session_id,
       }.to_json
@@ -118,19 +114,25 @@ describe "OnPermissionRequest event publishing" do
       result = run_binary(
         ["on-permission-request"],
         stdin: hook_input,
-        extra_env: {
-          "GALAXY_DIR" => File.dirname(socket_path),
-        },
       )
       result[:status].should eq(0)
 
-      # The event may or may not reach the socket
-      # depending on socket path resolution in the
-      # subprocess. This test verifies the binary
-      # doesn't crash during the publish attempt.
+      # Connections are taken in the order they were made, so a line of our
+      # own, read back, comes after the program's.
+      UNIXSocket.open(socket_path, &.puts("no more"))
+      events = [] of JSON::Any
+      while (line = received.receive) != "no more"
+        events << JSON.parse(line)
+      end
+
+      events.size.should eq(1)
+      events.first["event"].as_s.should eq("permission_request")
+      events.first["ledger_session_id"].as_i64.should eq(ledger_id)
+      events.first["session_identifiers"].as_a.map(&.as_s)
+        .should contain(test_session_id)
     ensure
       server.close rescue nil
-      File.delete(socket_path) if File.exists?(socket_path)
+      File.delete?(socket_path)
     end
   end
 

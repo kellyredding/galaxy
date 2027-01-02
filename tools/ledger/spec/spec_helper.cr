@@ -24,7 +24,9 @@ SPEC_FIXTURES = Path[__DIR__] / "fixtures"
 
 # Use a temporary directory for config during tests
 # SPEC_CLAUDE_CONFIG_DIR simulates ~/.claude for testing hooks install/uninstall
-SPEC_CLAUDE_CONFIG_DIR = Path.new(Dir.tempdir) / "galaxy-ledger-test-#{Random.rand(100000)}"
+# An opener from concurrent_open_spec.cr uses its parent's folder instead.
+SPEC_OPENER_PATH       = ENV["GALAXY_LEDGER_SPEC_OPENER"]?
+SPEC_CLAUDE_CONFIG_DIR = SPEC_OPENER_PATH ? Path.new(ENV["GALAXY_CLAUDE_CONFIG_DIR"]) : Path.new(Dir.tempdir) / "galaxy-ledger-test-#{Random.rand(100000)}"
 SPEC_GALAXY_DIR        = SPEC_CLAUDE_CONFIG_DIR / "galaxy"
 SPEC_CONFIG_DIR        = SPEC_GALAXY_DIR / "ledger"
 SPEC_DATA_DIR          = SPEC_GALAXY_DIR / "data"
