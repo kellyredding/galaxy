@@ -4,19 +4,6 @@ require "./spec_helper"
 # it sends, the paths it makes absolute, and printing a read's JSON untouched
 # and a change's message. The rules and the sentences belong to the app.
 describe "galaxy-files" do
-  it "sends the asking session's ledger identity with every request" do
-    with_reply_server(%({"ok":true,"sets":[]})) do |sock, channel|
-      result = run_binary(["list", "--pid", SPEC_PID], env: {"GALAXY_SOCKET_PATH" => sock})
-      result[:status].should eq(0)
-
-      envelope = JSON.parse(channel.receive)
-      envelope["v"].as_i.should eq(1)
-      envelope["event"].as_s.should eq("file_set.list")
-      envelope["ledger_session_id"].as_i64.should eq(SPEC_LEDGER_SESSION_ID)
-      envelope["session_identifiers"].as_a.map(&.as_s).should eq(["claude-one", "claude-two"])
-    end
-  end
-
   it "asks a stand-in ledger that is a link to the one checked-in script" do
     File.realpath(SPEC_LEDGER_BIN).should eq(File.realpath(SPEC_STAND_IN))
     # Still its own words, so the stand-in's weren't written through the link.
@@ -51,11 +38,18 @@ describe "galaxy-files" do
   end
 
   describe "list" do
-    it "prints the reply untouched" do
+    it "sends the asking session's ledger identity, and prints the reply untouched" do
       reply = %({"ok":true,"sets":[{"default":true,"files":2,"name":"Default","notes":0,"origin":"user","selected":true}]})
-      with_reply_server(reply) do |sock, _|
+      with_reply_server(reply) do |sock, channel|
         result = run_binary(["list", "--pid", SPEC_PID], env: {"GALAXY_SOCKET_PATH" => sock})
+        result[:status].should eq(0)
         result[:output].should eq("#{reply}\n")
+
+        envelope = JSON.parse(channel.receive)
+        envelope["v"].as_i.should eq(1)
+        envelope["event"].as_s.should eq("file_set.list")
+        envelope["ledger_session_id"].as_i64.should eq(SPEC_LEDGER_SESSION_ID)
+        envelope["session_identifiers"].as_a.map(&.as_s).should eq(["claude-one", "claude-two"])
       end
     end
 
@@ -69,8 +63,8 @@ describe "galaxy-files" do
   describe "view" do
     it "sends the set name and prints the reply untouched" do
       reply = %({"files":[],"ok":true,"root":"/tmp","set":{"name":"auth flow"}})
-      with_reply_server(reply) do |sock, channel|
-        result = run_binary(["view", "--pid", SPEC_PID, "auth flow"], env: {"GALAXY_SOCKET_PATH" => sock})
+      with_reply_server(reply, SPEC_SOCKET) do |_, channel|
+        result = run_here(["view", "--pid", SPEC_PID, "auth flow"])
         result[:output].should eq("#{reply}\n")
 
         envelope = JSON.parse(channel.receive)
@@ -87,38 +81,32 @@ describe "galaxy-files" do
   end
 
   describe "open" do
-    it "sends absolute paths as given and prints the app's message" do
+    it "sends every path made absolute, and prints the app's message" do
       message = "Made “auth” and opened 2 files in it. It is on screen."
-      with_reply_server({ok: true, message: message}.to_json) do |sock, channel|
-        result = run_binary(
-          ["open", "--pid", SPEC_PID, "auth", "/tmp/a.rb", "/tmp/b.rb"],
-          env: {"GALAXY_SOCKET_PATH" => sock},
-        )
-        result[:status].should eq(0)
-        result[:output].should eq("#{message}\n")
-
-        envelope = JSON.parse(channel.receive)
-        envelope["event"].as_s.should eq("file_set.open")
-        envelope["detail_data"]["name"].as_s.should eq("auth")
-        envelope["detail_data"]["paths"].as_a.map(&.as_s).should eq(["/tmp/a.rb", "/tmp/b.rb"])
-      end
-    end
-
-    it "makes a relative path absolute against the working directory" do
       dir = File.join(Dir.tempdir, "gf-cwd-#{Random.rand(1_000_000)}")
       Dir.mkdir_p(dir)
       begin
-        with_reply_server(%({"message":"Opened.","ok":true})) do |sock, channel|
-          run_binary(
-            ["open", "--pid", SPEC_PID, "auth", "src/a.rb", "./b.rb", "src/../c.rb"],
-            env: {"GALAXY_SOCKET_PATH" => sock},
+        with_reply_server({ok: true, message: message}.to_json, SPEC_SOCKET) do |_, channel|
+          result = run_here(
+            ["open", "--pid", SPEC_PID, "auth", "/tmp/a.rb", "src/a.rb", "./b.rb",
+             "src/../c.rb", "~/notes.md", "--", "-odd.rb"],
+            env: {"HOME" => "/tmp/gf-home"},
             chdir: dir,
           )
+          result[:status].should eq(0)
+          result[:output].should eq("#{message}\n")
+
+          envelope = JSON.parse(channel.receive)
+          envelope["event"].as_s.should eq("file_set.open")
+          envelope["detail_data"]["name"].as_s.should eq("auth")
           real = File.realpath(dir)
-          JSON.parse(channel.receive)["detail_data"]["paths"].as_a.map(&.as_s).should eq([
-            File.join(real, "src/a.rb"),
+          envelope["detail_data"]["paths"].as_a.map(&.as_s).should eq([
+            "/tmp/a.rb",                 # absolute, as given
+            File.join(real, "src/a.rb"), # relative to the working directory
             File.join(real, "b.rb"),
             File.join(real, "c.rb"),
+            "/tmp/gf-home/notes.md",    # a `~` the shell left
+            File.join(real, "-odd.rb"), # a leading dash, after `--`
           ])
         end
       ensure
@@ -132,10 +120,10 @@ describe "galaxy-files" do
       Dir.mkdir_p(real)
       File.symlink(real, link)
       begin
-        with_reply_server(%({"message":"Opened.","ok":true})) do |sock, channel|
-          run_binary(
+        with_reply_server(%({"message":"Opened.","ok":true}), SPEC_SOCKET) do |_, channel|
+          run_here(
             ["open", "--pid", SPEC_PID, "auth", "a.rb"],
-            env: {"GALAXY_SOCKET_PATH" => sock, "PWD" => link},
+            env: {"PWD" => link},
             chdir: link,
           )
           JSON.parse(channel.receive)["detail_data"]["paths"].as_a.map(&.as_s).should eq([
@@ -145,31 +133,6 @@ describe "galaxy-files" do
       ensure
         File.delete(link) if File.symlink?(link)
         FileUtils.rm_rf(real)
-      end
-    end
-
-    it "expands ~ in a path the shell did not" do
-      with_reply_server(%({"message":"Opened.","ok":true})) do |sock, channel|
-        run_binary(
-          ["open", "--pid", SPEC_PID, "auth", "~/notes.md"],
-          env: {"GALAXY_SOCKET_PATH" => sock, "HOME" => "/tmp/gf-home"},
-        )
-        JSON.parse(channel.receive)["detail_data"]["paths"].as_a.map(&.as_s).should eq([
-          "/tmp/gf-home/notes.md",
-        ])
-      end
-    end
-
-    it "takes a path that begins with a dash after --" do
-      with_reply_server(%({"message":"Opened.","ok":true})) do |sock, channel|
-        result = run_binary(
-          ["open", "--pid", SPEC_PID, "auth", "--", "-odd.rb"],
-          env: {"GALAXY_SOCKET_PATH" => sock},
-        )
-        result[:status].should eq(0)
-        paths = JSON.parse(channel.receive)["detail_data"]["paths"].as_a.map(&.as_s)
-        paths.size.should eq(1)
-        paths[0].should end_with("/-odd.rb")
       end
     end
 
@@ -192,8 +155,8 @@ describe "galaxy-files" do
 
   describe "show" do
     it "sends the set name and prints the app's message" do
-      with_reply_server(%({"message":"“Default” is on screen.","ok":true})) do |sock, channel|
-        result = run_binary(["show", "--pid", SPEC_PID, "Default"], env: {"GALAXY_SOCKET_PATH" => sock})
+      with_reply_server(%({"message":"“Default” is on screen.","ok":true}), SPEC_SOCKET) do |_, channel|
+        result = run_here(["show", "--pid", SPEC_PID, "Default"])
         result[:output].should eq("“Default” is on screen.\n")
 
         envelope = JSON.parse(channel.receive)
@@ -205,8 +168,8 @@ describe "galaxy-files" do
 
   describe "rename" do
     it "sends the name and the new name" do
-      with_reply_server(%({"message":"Renamed “auth” to “auth flow”.","ok":true})) do |sock, channel|
-        result = run_binary(["rename", "--pid", SPEC_PID, "auth", "auth flow"], env: {"GALAXY_SOCKET_PATH" => sock})
+      with_reply_server(%({"message":"Renamed “auth” to “auth flow”.","ok":true}), SPEC_SOCKET) do |_, channel|
+        result = run_here(["rename", "--pid", SPEC_PID, "auth", "auth flow"])
         result[:output].should eq("Renamed “auth” to “auth flow”.\n")
 
         detail = JSON.parse(channel.receive)["detail_data"]
@@ -235,8 +198,8 @@ describe "galaxy-files" do
     end
 
     it "answers to remove as well" do
-      with_reply_server(%({"message":"Removed.","ok":true})) do |sock, channel|
-        result = run_binary(["remove", "--pid", SPEC_PID, "auth"], env: {"GALAXY_SOCKET_PATH" => sock})
+      with_reply_server(%({"message":"Removed.","ok":true}), SPEC_SOCKET) do |_, channel|
+        result = run_here(["remove", "--pid", SPEC_PID, "auth"])
         result[:status].should eq(0)
         JSON.parse(channel.receive)["event"].as_s.should eq("file_set.remove")
       end
@@ -244,12 +207,22 @@ describe "galaxy-files" do
   end
 
   it "prints help for itself and each command without a pid" do
-    run_binary([] of String)[:output].should contain("COMMANDS:")
+    ENV["GALAXY_FILES_SPEC_KEPT"] = "left-as-it-was"
+    program = run_binary([] of String)
+    program[:status].should eq(0)
+    program[:output].should contain("COMMANDS:")
+    # The examples that run a command here rely on it saying what the program
+    # says, and leaving the environment as it was.
+    run_here([] of String, env: {"GALAXY_FILES_SPEC_KEPT" => "changed"}).should eq(program)
+    ENV["GALAXY_FILES_SPEC_KEPT"].should eq("left-as-it-was")
+
     %w(list view open show rename delete).each do |command|
-      result = run_binary([command, "--help"])
+      result = run_here([command, "--help"])
       result[:status].should eq(0)
       result[:output].should contain("galaxy-files #{command}")
     end
+  ensure
+    ENV.delete("GALAXY_FILES_SPEC_KEPT")
   end
 
   it "rejects an unknown command" do

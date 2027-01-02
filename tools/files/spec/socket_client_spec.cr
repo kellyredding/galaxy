@@ -21,6 +21,11 @@ describe GalaxyFiles::SocketClient do
   end
 
   describe ".request" do
+    # A command run inside the spec process asks whatever this names.
+    it "defaults to the specs' own socket, never the app's" do
+      GalaxyFiles::SOCKET_PATH.to_s.should eq(SPEC_SOCKET)
+    end
+
     it "returns the reply line" do
       with_reply_server(%({"ok":true})) do |sock, channel|
         reply = GalaxyFiles::SocketClient.request(%({"v":1}), socket_path: sock)

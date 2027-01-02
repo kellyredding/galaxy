@@ -1,6 +1,27 @@
-require "spec"
 require "file_utils"
 require "socket"
+
+lib LibC
+  fun dup(fd : Int) : Int
+end
+
+module SpecHere
+  # While a command runs here: the specs' own stderr, and the file it writes to.
+  class_property running : {IO::FileDescriptor, String}?
+end
+
+# An `exit` in a command run here would end the specs, as a pass if its status
+# were 0. Registered ahead of the specs' own hook, so that `exit` runs it.
+at_exit do |status|
+  if here = SpecHere.running
+    STDERR.flush
+    here[0].puts "A command run inside the spec process exited #{status}: #{File.read(here[1])}"
+    here[0].flush
+    LibC._exit(70)
+  end
+end
+
+require "spec"
 
 # A sandboxed ~/.claude, so installing the skill never touches the real one. The
 # path must contain ".claude/galaxy" for SkillsManager to recognise its own
@@ -11,10 +32,13 @@ SPEC_GALAXY_DIR        = SPEC_CLAUDE_CONFIG_DIR / "galaxy"
 SPEC_LEDGER_BIN        = SPEC_GALAXY_DIR / "bin" / "galaxy-ledger"
 SPEC_PID               = "4242"
 SPEC_LEDGER_SESSION_ID = 42_i64
+# The one socket a command run here can reach: the code reads it once.
+SPEC_SOCKET = (SPEC_ROOT / "here.sock").to_s
 
 ENV["GALAXY_CLAUDE_CONFIG_DIR"] = SPEC_CLAUDE_CONFIG_DIR.to_s
 ENV["GALAXY_DIR"] = SPEC_GALAXY_DIR.to_s
 ENV["GALAXY_LEDGER_BIN"] = SPEC_LEDGER_BIN.to_s
+ENV["GALAXY_SOCKET_PATH"] = SPEC_SOCKET
 ENV["GALAXY_FILES_SKIP_CLI"] = "1"
 
 Dir.mkdir_p(SPEC_LEDGER_BIN.parent)
@@ -82,10 +106,49 @@ def run_binary(
   {output: output, error: error, status: status.exit_code}
 end
 
+# Runs a command inside the spec process and returns what it wrote. Only for one
+# that returns, so the status says no more: one that exits fails the run.
+def run_here(
+  args : Array(String),
+  env : Hash(String, String) = {} of String => String,
+  chdir : String? = nil,
+) : NamedTuple(output: String, error: String, status: Int32)
+  before = env.keys.map { |name| {name, ENV[name]?} }
+  cwd = Dir.current
+  output = File.tempfile("galaxy-files-spec-output")
+  error = File.tempfile("galaxy-files-spec-error")
+  STDOUT.flush
+  STDERR.flush
+  own_stdout = IO::FileDescriptor.new(LibC.dup(STDOUT.fd))
+  own_stderr = IO::FileDescriptor.new(LibC.dup(STDERR.fd))
+  begin
+    env.each { |name, value| ENV[name] = value }
+    Dir.cd(chdir) if chdir
+    STDOUT.reopen(output)
+    STDERR.reopen(error)
+    SpecHere.running = {own_stderr, error.path}
+    GalaxyFiles::CLI.run(args.dup)
+    STDOUT.flush
+    STDERR.flush
+    {output: File.read(output.path), error: File.read(error.path), status: 0}
+  ensure
+    SpecHere.running = nil
+    STDOUT.reopen(own_stdout)
+    STDERR.reopen(own_stderr)
+    {own_stdout, own_stderr, output, error}.each(&.close)
+    {output, error}.each { |file| File.delete?(file.path) }
+    Dir.cd(cwd)
+    before.each { |name, value| ENV[name] = value }
+  end
+end
+
 # A one-shot replying socket: accept one connection, hand its request line to
 # the channel, write `reply` back, close.
-def with_reply_server(reply : String, &)
-  path = File.join(Dir.tempdir, "gf-#{Random.rand(1_000_000)}.sock")
+def with_reply_server(
+  reply : String,
+  path : String = File.join(Dir.tempdir, "gf-#{Random.rand(1_000_000)}.sock"),
+  &
+)
   File.delete(path) if File.exists?(path)
   server = UNIXServer.new(path)
   channel = Channel(String).new(1)
