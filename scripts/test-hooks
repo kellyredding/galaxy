@@ -23,7 +23,10 @@ trap th_cleanup EXIT
 # stays out of it, and the audit reads the list in a HOME of the test's own.
 word=zebrafish
 export HOME="$tmp/home"
-mkdir -p "$HOME/.claude/galaxy" "$tmp/nobody"
+r="$tmp/r"
+# Both repositories are laid out by hand, as each git init is a start.
+mkdir -p "$HOME/.claude/galaxy" "$tmp/nobody" \
+  "$r/.git/objects" "$r/.git/refs" "$tmp/origin.git/objects" "$tmp/origin.git/refs"
 echo "$word" >"$HOME/.claude/galaxy/denylist.txt"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=hooks-test GIT_AUTHOR_EMAIL=hooks-test@example.com \
@@ -62,15 +65,16 @@ th_silent() {
   return "$held"
 }
 
-r="$tmp/r"
-git init --quiet -b main "$r"
 cp -R "$root/.githooks" "$root/scripts" "$r/"
-git init --quiet --bare "$tmp/origin.git"
-# Written here, as each git config or git remote is a start. The hooks and the
-# audit are ignored rather than committed: git runs them from the folder.
+echo "ref: refs/heads/main" >"$r/.git/HEAD"
+echo "ref: refs/heads/main" >"$tmp/origin.git/HEAD"
+# The hooks and the audit are ignored rather than committed: git runs them from
+# the folder. Upkeep is off, as git starts it after each commit and push.
 printf '%s\n' .githooks/ scripts/ >"$tmp/ignored"
 printf '%s\n' '[core]' 'hooksPath = .githooks' "excludesFile = $tmp/ignored" \
-  '[remote "origin"]' "url = $tmp/origin.git" >>"$r/.git/config"
+  '[maintenance]' 'auto = false' \
+  '[remote "origin"]' "url = $tmp/origin.git" >"$r/.git/config"
+printf '%s\n' '[core]' 'bare = true' '[receive]' 'autogc = false' >"$tmp/origin.git/config"
 
 # An rg that finds nothing, whatever it is asked.
 mkdir -p "$tmp/broken"
@@ -130,8 +134,8 @@ th_check "refuses a commit on main" test "$status" != 0
 th_check "refuses a commit on main: says why" th_says "never commit on main"
 th_check "refuses a commit on main: names development" th_says "feature branch off development"
 
-git -C "$r" symbolic-ref HEAD refs/heads/kr/hooks01-test
-# The commit later cases go back to, made past the hooks.
+echo "ref: refs/heads/kr/hooks01-test" >"$r/.git/HEAD"
+# So the cases run on a branch with history, made past the hooks.
 git -C "$r" commit --quiet --no-verify --allow-empty -m "test(hooks): start"
 
 echo "host = $quad" >"$r/stray.txt"
@@ -151,15 +155,18 @@ th_check "...and to allow another kind's false positive in Galaxy's own part" \
   eval 'th_says "any other kind, allow the value itself in" &&
     th_says "scripts/check-disclosure.app.sh, run vendor/ReleaseKit/bin/assemble" &&
     th_says "the commit why it is safe."'
+# stray.txt has done its part: no later add -A may take it.
+echo stray.txt >>"$tmp/ignored"
 
 # Put together here too. The name starts as a placeholder does, so only a whole
 # one passes.
 home="$(printf '/%s/%s' Users meg.okafor)"
-printf '%s\n' "for the $word" "cd $home/projects" "cd $(printf '/%s/%s' Users k)/projects" >>"$r/notes.txt"
-echo "for the $word" >"$r/plan.txt"
-git -C "$r" add notes.txt plan.txt
-# plan.txt is gone from the disk before the commit; stray.txt is done with.
-mv "${r:?}/plan.txt" "${r:?}/stray.txt" "$tmp/"
+# Staged from a folder that isn't the checkout, so plan.txt is not on the disk
+# the hook runs on.
+printf '%s\n' "$(<"$r/notes.txt")" "for the $word" "cd $home/projects" \
+  "cd $(printf '/%s/%s' Users k)/projects" >"$tmp/notes.txt"
+echo "for the $word" >"$tmp/plan.txt"
+git -C "$tmp" --git-dir=r/.git --work-tree=. add notes.txt plan.txt
 th_commit || true
 th_check "refuses a staged word on the list, by its place alone" th_refused_at "denylisted term" notes.txt:3
 th_check "...saying to take it out, and never to add it to a file" \
@@ -172,7 +179,24 @@ th_check "refuses a staged word that is gone from the disk" th_refused_at "denyl
 th_check "refuses a staged home folder, by its place and kind" \
   eval 'th_refused_at "home folder" notes.txt:4 && th_silent "$home"'
 th_check "refuses a home folder of one letter, an initial" th_refused_at "home folder" notes.txt:5
-git -C "$r" reset --quiet --hard
+
+echo quokka >"$tmp/other"
+# One staged line serves three commits: two are refused, and the third takes it.
+# The add also takes out what the refused commit left staged.
+echo "for the quokka" >"$r/notes.txt"
+: >"$r/host.txt"
+git -C "$r" add -A
+GALAXY_DENYLIST="$tmp/other" th_commit || true
+th_check "reads the list GALAXY_DENYLIST names instead" \
+  eval 'th_refused "notes.txt:" && th_says "on \$GALAXY_DENYLIST"'
+
+HOME="$tmp/nobody" th_commit || true
+th_check "refuses a commit with no list, saying what to do" th_refused "RK_NO_PRIVATE_LIST=1"
+HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_commit || true
+th_check "...which commits, saying the words weren't looked for" \
+  eval 'test "$status" = 0 && th_says "NOT LOOKED FOR"'
+HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_git push --quiet origin kr/hooks01-test
+th_check "...but pushes nothing" th_refused "there's no list of private words"
 
 th_git commit --quiet --allow-empty -m "test(hooks): a plain line" -m "Asked for by the $word team."
 th_check "refuses a message with a word on the list, by its place alone" th_refused "the message:3"
@@ -205,22 +229,6 @@ PATH="$tmp/broken:$PATH" th_git -c core.hooksPath="$tmp/message-only" commit --q
 th_check "refuses a message it can't search" th_refused "nothing is proved clean"
 PATH="$tmp/broken:$PATH" th_git push --quiet origin kr/hooks01-test
 th_check "refuses a push it can't search" th_refused "nothing is proved clean"
-
-echo quokka >"$tmp/other"
-# One staged line serves three commits: two are refused, and the third takes it.
-echo "for the quokka" >>"$r/notes.txt"
-git -C "$r" add -A
-GALAXY_DENYLIST="$tmp/other" th_commit || true
-th_check "reads the list GALAXY_DENYLIST names instead" \
-  eval 'th_refused "notes.txt:" && th_says "on \$GALAXY_DENYLIST"'
-
-HOME="$tmp/nobody" th_commit || true
-th_check "refuses a commit with no list, saying what to do" th_refused "RK_NO_PRIVATE_LIST=1"
-HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_commit || true
-th_check "...which commits, saying the words weren't looked for" \
-  eval 'test "$status" = 0 && th_says "NOT LOOKED FOR"'
-HOME="$tmp/nobody" RK_NO_PRIVATE_LIST=1 th_git push --quiet origin kr/hooks01-test
-th_check "...but pushes nothing" th_refused "there's no list of private words"
 
 # Someone else's own list, with the line CONTRIBUTING.md gives for its author.
 export GIT_AUTHOR_NAME=somebody GIT_COMMITTER_NAME=somebody
