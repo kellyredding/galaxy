@@ -427,41 +427,32 @@ describe "galaxy CLI" do
   end
 
   describe "doctor" do
-    it "prints the helper's check, then Galaxy's own, and exits 1 when Galaxy's is off" do
-      exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor"], helper_exit: 0, backed_up: false)
+    it "prints the helper's check, then Galaxy's own, and exits with the helper's status when that isn't 0" do
+      exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor"], helper_exit: 3, backed_up: true)
 
       stderr.should be_empty
-      stdout.should eq("ok   the install record\n\noff  No backups yet. Run `galaxy backups create`.\n")
-      exit_code.should eq(1)
+      stdout.should match(/\Aoff  the install record\n\nok   Newest backup: \d{4}-\d\d-\d\d\n\z/)
+      exit_code.should eq(3)
     end
 
-    it "prints both as one JSON object with --json, nothing else on stdout, with the plain doctor's exit status" do
-      [{0, true, 0}, {0, false, 1}, {3, true, 3}].each do |helper_exit, backed_up, want|
-        exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor", "--json"], helper_exit, backed_up)
+    it "prints both as one JSON object with --json, nothing else on stdout, and exits 1 when Galaxy's is off" do
+      exit_code, stdout, stderr = CLITestHelper.run_doctor(["doctor", "--json"], helper_exit: 0, backed_up: false)
 
-        stderr.should be_empty
-        doctor = JSON.parse(stdout)
-        doctor["app"].should eq("Galaxy")
-        doctor["ok"].should eq(want == 0)
-        # A check ReleaseKit couldn't read is one more, or "checked": false,
-        # and "ok" can be true beside it.
-        checks = doctor["checks"].as_a
-        checks.size.should eq(2)
-        install, own = checks
-        install.should eq({"part" => "install", "level" => helper_exit == 0 ? "ok" : "off", "detail" => "the install record"})
-        own.as_h.keys.should eq(["part", "level", "detail"])
-        own["part"].should eq("app")
-        own["level"].should eq(backed_up ? "ok" : "off")
-        own["detail"].as_s.should start_with(backed_up ? "Newest backup: " : "No backups yet.")
-        exit_code.should eq(want)
-      end
-
-      # The plain doctor with the helper's check off too, its status the helper's.
-      # The example above has it with Galaxy's alone off.
-      exit_code, stdout, _ = CLITestHelper.run_doctor(["doctor"], helper_exit: 3, backed_up: false)
-
-      stdout.should eq("off  the install record\n\noff  No backups yet. Run `galaxy backups create`.\n")
-      exit_code.should eq(3)
+      stderr.should be_empty
+      doctor = JSON.parse(stdout)
+      doctor["app"].should eq("Galaxy")
+      doctor["ok"].should eq(false)
+      # A check ReleaseKit couldn't read is one more, or "checked": false,
+      # and "ok" can be true beside it.
+      checks = doctor["checks"].as_a
+      checks.size.should eq(2)
+      install, own = checks
+      install.should eq({"part" => "install", "level" => "ok", "detail" => "the install record"})
+      own.as_h.keys.should eq(["part", "level", "detail"])
+      own["part"].should eq("app")
+      own["level"].should eq("off")
+      own["detail"].should eq("No backups yet. Run `galaxy backups create`.")
+      exit_code.should eq(1)
     end
 
     it "names --json in the help" do

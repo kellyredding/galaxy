@@ -53,6 +53,28 @@ end
 require "spec"
 require "../src/galaxy"
 
+# `galaxy session` and `galaxy marker` end a refusal or a finished watch in
+# `exit`, which in the specs raises its status instead.
+class SpecExit < Exception
+  getter status : Int32
+
+  def initialize(@status : Int32)
+    super("exit #{status}")
+  end
+end
+
+module Galaxy::SessionCLI
+  def self.exit(status : Int32 = 0) : NoReturn
+    raise SpecExit.new(status)
+  end
+end
+
+module Galaxy::SidebarCLI
+  def self.exit(status : Int32 = 0) : NoReturn
+    raise SpecExit.new(status)
+  end
+end
+
 # For a command that asks a fake Galaxy in the spec process: held for the usual
 # few seconds on a busy machine, it would give up on the fake and send again.
 SPEC_SOCKET_LIMIT = {"GALAXY_SOCKET_LIMIT_SECONDS" => "60"}
@@ -92,6 +114,18 @@ end
 # `galaxy` with these words, inside the spec process.
 def galaxy_here(args : Array(String), env = {} of String => String) : {String, String}
   run_here(env) { Galaxy::CLI.run(args.dup) }
+end
+
+# galaxy_here, with the status the program would exit with. For `session` and
+# `marker` alone: any other command's `exit` still ends the specs.
+def galaxy_status_here(args : Array(String), env = {} of String => String) : {Int32, String, String}
+  status = 0
+  stdout, stderr = run_here(env) do
+    Galaxy::CLI.run(args.dup)
+  rescue exited : SpecExit
+    status = exited.status
+  end
+  {status, stdout, stderr}
 end
 
 def galaxy_binary(path : String = File.expand_path("../build/galaxy", __DIR__)) : String

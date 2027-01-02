@@ -65,6 +65,8 @@ private def spec_env(env : Hash(String, String)) : Hash(String, String)
    "CLAUDE_PERSONA_DIR" => SPEC_FIXTURES.to_s}.merge(SPEC_SOCKET_LIMIT).merge(env)
 end
 
+# The built program, for one run of each command and one refused `marker`
+# command; the rest ask galaxy_status_here, in this process.
 private def galaxy(args : Array(String), env = {} of String => String) : {Int32, String, String}
   out_io = IO::Memory.new
   err_io = IO::Memory.new
@@ -379,7 +381,7 @@ describe "galaxy session's sidebar commands" do
     it "exits 4 when Galaxy says it isn't yours, with Galaxy's words" do
       refusal = %(session "notes" (12300000, the user's) isn't yours: ask the user first, then run it again with --force)
       fake = FakeSidebar.new({"ok" => false, "error" => refusal, "error_type" => "not_yours"}.to_json)
-      code, stdout, err = galaxy(["session", "move", OTHER, "--first"], {"GALAXY_SOCKET_PATH" => fake.path})
+      code, stdout, err = galaxy_status_here(["session", "move", OTHER, "--first"], {"GALAXY_SOCKET_PATH" => fake.path})
       code.should eq(4)
       stdout.should eq("")
       err.should eq("Error: #{refusal}\n")
@@ -462,9 +464,9 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "new needs a maker and a name or an emoji, and takes no --under" do
-      galaxy(["marker", "new", "--name", "x"])[2].should contain("marker new needs --as OWNER")
-      galaxy(["marker", "new", "--as", "lead", "--name", "  "])[2].should contain("marker new needs --name or --emoji")
-      galaxy(["marker", "new", "--as", "lead", "--name", "x", "--under", MARKER])[2].should contain("unknown flag '--under' for marker new")
+      galaxy_status_here(["marker", "new", "--name", "x"])[2].should contain("marker new needs --as OWNER")
+      galaxy_status_here(["marker", "new", "--as", "lead", "--name", "  "])[2].should contain("marker new needs --name or --emoji")
+      galaxy_status_here(["marker", "new", "--as", "lead", "--name", "x", "--under", MARKER])[2].should contain("unknown flag '--under' for marker new")
     end
 
     it "rename sends what changes, with the marker's token from the environment" do
@@ -482,7 +484,7 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "rename needs something to change" do
-      galaxy(["marker", "rename", MARKER, "--token", "t"])[2].should contain("marker rename needs --name or --emoji")
+      galaxy_status_here(["marker", "rename", MARKER, "--token", "t"])[2].should contain("marker rename needs --name or --emoji")
     end
 
     it "move sends the place; it needs one, and takes no --under" do
@@ -492,8 +494,8 @@ describe "galaxy session's sidebar commands" do
       detail = fake.detail("sidebar.marker.move")
       detail["placement"].should eq(JSON.parse(%({"at":"first"})))
       detail["force"].as_bool.should be_true
-      galaxy(["marker", "move", MARKER])[2].should contain("marker move needs a place")
-      galaxy(["marker", "move", MARKER, "--under", MARKER])[2].should contain("unknown flag '--under' for marker move")
+      galaxy_status_here(["marker", "move", MARKER])[2].should contain("marker move needs a place")
+      galaxy_status_here(["marker", "move", MARKER, "--under", MARKER])[2].should contain("unknown flag '--under' for marker move")
     ensure
       fake.try(&.close)
     end
@@ -504,7 +506,7 @@ describe "galaxy session's sidebar commands" do
       code.should eq(0)
       fake.detail("sidebar.marker.remove")["id"].as_s.should eq(MARKER)
       JSON.parse(stdout)["sessions"].as_a.map(&.as_s).should eq([SESSION])
-      galaxy(["marker", "remove", "ABC000"], {"GALAXY_SOCKET_PATH" => fake.path})[2]
+      galaxy_status_here(["marker", "remove", "ABC000"], {"GALAXY_SOCKET_PATH" => fake.path})[2]
         .should contain("no marker's id starts or ends with 'ABC000'")
     ensure
       fake.try(&.close)
@@ -520,7 +522,7 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "refuses an unknown command" do
-      code, _, err = galaxy(["marker", "explode"])
+      code, _, err = galaxy_status_here(["marker", "explode"])
       code.should eq(1)
       err.should contain("unknown marker command 'explode'")
     end
@@ -541,7 +543,7 @@ describe "galaxy session's sidebar commands" do
         end
       end
 
-      code, stdout, _ = galaxy(["session", "wait", "sidebar", "--events", "sidebar:*", "--timeout", "60"],
+      code, stdout, _ = galaxy_status_here(["session", "wait", "sidebar", "--events", "sidebar:*", "--timeout", "60"],
         {"GALAXY_WATCH_SOCKET_PATH" => watch, "GALAXY_SOCKET_PATH" => "/tmp/gxr-none-#{Random.rand(100000)}.sock"})
       code.should eq(0)
       JSON.parse(subscribed.receive)["subscribe"].as_s.should eq("sidebar")
@@ -553,7 +555,7 @@ describe "galaxy session's sidebar commands" do
     end
 
     it "refuses --after, since the sidebar has no timeline" do
-      code, _, err = galaxy(["session", "watch", "sidebar", "--after", "3"])
+      code, _, err = galaxy_status_here(["session", "watch", "sidebar", "--after", "3"])
       code.should eq(1)
       err.should contain("--after doesn't apply to the sidebar")
     end
@@ -659,7 +661,7 @@ describe "galaxy session's sidebar commands" do
 
     it "refuses --after, since the layout has no timeline" do
       ["watch", "wait"].each do |command|
-        code, stdout, err = galaxy(["session", command, "layout", "--after", "3"])
+        code, stdout, err = galaxy_status_here(["session", command, "layout", "--after", "3"])
         code.should eq(1)
         stdout.should eq("")
         err.should eq("Error: --after doesn't apply to the layout, which has no timeline\n")
@@ -682,26 +684,28 @@ describe "galaxy session's sidebar commands" do
   describe "wait layout" do
     it "ends on the first layout:changed, never printing or ending on a connection line" do
       watch = MadeUpWatch.new.listen
-      run = PipedGalaxy.new(
-        ["session", "wait", "layout", "--events", "layout:connected,layout:disconnected,layout:changed"], watch)
-      watch.subscribed.close
-      watch.subscribed.puts CHANGED
-      run.finish.should eq({0, "#{CHANGED}\n", ""})
+      spawn do
+        watch.subscribed.close
+        watch.subscribed.puts CHANGED
+      end
+      galaxy_status_here(
+        ["session", "wait", "layout", "--events", "layout:connected,layout:disconnected,layout:changed", "--timeout", "60"],
+        {"GALAXY_WATCH_SOCKET_PATH" => watch.path},
+      ).should eq({0, "#{CHANGED}\n", ""})
     ensure
-      run.try(&.stop)
       watch.try(&.close)
     end
 
     it "exits 2 on --timeout, having printed nothing" do
       watch = MadeUpWatch.new.listen
-      run = PipedGalaxy.new(["session", "wait", "layout", "--timeout", "2"], watch)
-      client, _ = watch.accept
-      # A spec stalled past the timeout finds the command gone: no one to tell.
-      client.puts %({"v":1,"subscribed":"layout"}) rescue nil
-      run.finish.should eq({2, "", ""})
+      spawn do
+        client, _ = watch.accept
+        # A spec stalled past the timeout finds the command gone: no one to tell.
+        client.puts %({"v":1,"subscribed":"layout"}) rescue nil
+      end
+      galaxy_status_here(["session", "wait", "layout", "--timeout", "2"],
+        {"GALAXY_WATCH_SOCKET_PATH" => watch.path}).should eq({2, "", ""})
     ensure
-      client.try(&.close)
-      run.try(&.stop)
       watch.try(&.close)
     end
   end
