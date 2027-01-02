@@ -2,11 +2,12 @@
 #
 # test-release: runs bin/release --dry-run, Galaxy's hooks over ReleaseKit's
 # vendored release-core.sh, in a scratch repository whose make check, make
-# app-check, make install-test and bin/package are stand-ins, with stand-ins
-# for gh and op first on PATH. ReleaseKit's own specs cover releasing itself;
-# this holds only Galaxy's wiring: that the release runs make check and make
-# app-check, that galaxy --version's source apart from VERSION is refused, and
-# that the disclosure audit, with a made-up word in its list, stops a release.
+# app-check, make install-test and bin/package are stand-ins, as are gh and op:
+# functions for bash, and files first on PATH for anything else. ReleaseKit's
+# own specs cover releasing itself; this holds only Galaxy's wiring: that the
+# release runs make check and make app-check, that galaxy --version's source
+# apart from VERSION is refused, and that the disclosure audit, with a made-up
+# word in its list, stops a release.
 # The Makefile's wiring-check holds that it names no approval source.
 #
 # The cases' order matters: each leaves the repository and the list ready for
@@ -19,7 +20,9 @@
 
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="${0%/*}"
+[[ "$0" == */* ]] || root=.
+root="$(cd "$root/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../vendor/ReleaseKit/scripts/sandbox-home.sh
 . "$root/vendor/ReleaseKit/scripts/sandbox-home.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-test-release.XXXXXX")"
@@ -33,17 +36,36 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GALAXY_SIGNING_OP_ACCOUNT=release-test.example.com \
   GALAXY_SIGNING_OP_ITEM=op://VAULT/ITEM
 
+# bin/release inherits these. gh is signed in with nothing released; any other
+# call to it, and any to op, is recorded and fails.
+gh() {
+  [ "${1-} ${2-}" = "auth status" ] && return 0
+  [ "${1-} ${2-}" = "release view" ] && { echo "release not found" >&2; return 1; }
+  echo "gh $*" >>"$TR_DIR/calls"
+  return 1
+}
+op() {
+  echo "op $*" >>"$TR_DIR/calls"
+  return 1
+}
+export -f gh op
+
 # --- The scratch repository, on main and its own origin ------------------------
 
 word=zebrafish
 list="$HOME/.claude/galaxy/denylist.txt"
 r="$tmp/r"
 # d and t are each release's record and its TMPDIR.
-mkdir -p "${list%/*}" "$tmp/bin" "$tmp/broken" "$tmp/d" "$tmp/t" "$r/bin" "$r/release-notes" "$r/tools/galaxy"
+mkdir -p "${list%/*}" "$tmp/bin" "$tmp/d" "$tmp/t" "$r/.git/objects" "$r/.git/refs" "$r/release-notes" "$r/tools/galaxy"
+# Only bash sees the functions: these catch a gh or op anything else starts.
+printf '#!/bin/dash\necho "gh $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/gh"
+printf '#!/bin/dash\necho "op $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/op"
+chmod +x "$tmp/bin/gh" "$tmp/bin/op"
 echo "$word" >"$list"
 echo quokka >"$tmp/other"
-cp -R "$root/bin/lib" "$root/bin/release" "$r/bin/"
-cp -R "$root/certificates" "$root/install.app.sh" "$root/install.sh" "$root/releasekit.conf" \
+# The real bin/package comes along for its executable bit, and is written over
+# below, before any release.
+cp -R "$root/bin" "$root/certificates" "$root/install.app.sh" "$root/install.sh" "$root/releasekit.conf" \
   "$root/scripts" "$root/vendor" "$r/"
 # Only these are git's here, so the audit has no more than these to read. The
 # rest is on the disk for bin/release to run, and make audit reads the real ones.
@@ -51,33 +73,23 @@ printf '%s\n' '/*' '!/VERSION' '!/release-notes/' '!/tools/' >"$r/.gitignore"
 echo 1.2.3 >"$r/VERSION"
 printf 'name: galaxy\nversion: "1.2.3"\n' >"$r/tools/galaxy/shard.yml"
 printf '%s\n' "- a change" "- for the $word" >"$r/release-notes/v1.2.3.md"
-# install-test is there for the release's check that the Makefile has one; the
-# stand-in bin/package stops the release before it would run.
-# Single quotes: make 3.81 starts a shell for double ones, not for these.
-printf '%s\n' '.PHONY: check app-check install-test' \
-  'check:' $'\t'"@'\$(TR_STUB)' check" \
-  'app-check:' $'\t'"@'\$(TR_STUB)' app-check" \
-  'install-test:' $'\t'"@'\$(TR_STUB)' install-test" >"$r/Makefile"
+# Each check records its target's name. install-test is there for the release's
+# check that the Makefile has one; the stand-in bin/package stops the release
+# before it would run. Single quotes: make 3.81 starts a shell for double ones.
+printf '.PHONY: check app-check install-test\ncheck app-check install-test:\n\t@/bin/dash -c '\''echo $@ >>"$$TR_DIR/calls"'\''\n' >"$r/Makefile"
 # bin/package: its preflight passes; it names a toolchain, for the gates'
 # records, recording nothing; packaging records itself and exits 3, which the
 # release passes on.
 # shellcheck disable=SC2016 # the stand-in's own $1 and $TR_DIR
 printf '#!/bin/dash\nif [ "$1" = --preflight ]; then echo preflight >>"$TR_DIR/calls"; exit 0; fi\nif [ "$1" = --toolchain ]; then echo "toolchain: the stand-in"; exit 0; fi\necho package >>"$TR_DIR/calls"\nexit 3\n' >"$r/bin/package"
-# One stand-in check, run from the repository's root as make runs it: records
-# itself in $TR_DIR/calls and passes.
-printf '#!/bin/dash\necho "$1" >>"$TR_DIR/calls"\n' >"$tmp/stub"
-# shellcheck disable=SC2016 # the stand-in's own $1 and $2
-printf '#!/bin/dash\n[ "$1 $2" = "auth status" ] && exit 0\n[ "$1 $2" = "release view" ] && { echo "release not found" >&2; exit 1; }\necho "gh $*" >>"$TR_DIR/calls"; exit 1\n' >"$tmp/bin/gh"
-# shellcheck disable=SC2016 # the stand-in's own $*
-printf '#!/bin/dash\necho "op $*" >>"$TR_DIR/calls"\nexit 1\n' >"$tmp/bin/op"
-# An rg that finds nothing, whatever it is asked; on PATH for one release only.
-printf '#!/bin/dash\nexit 1\n' >"$tmp/broken/rg"
-chmod +x "$r/bin/package" "$tmp/stub" "$tmp/bin/gh" "$tmp/bin/op" "$tmp/broken/rg"
-git init --quiet -b main "$r"
+# git init and git remote add would each start git for no more than this. Its
+# own origin: bin/release's fetch finds main there as it is here. Upkeep is off,
+# as git starts it after a commit and a fetch.
+echo "ref: refs/heads/main" >"$r/.git/HEAD"
+printf '%s\n' '[remote "origin"]' "url = $r" 'fetch = +refs/heads/*:refs/remotes/origin/*' \
+  '[maintenance]' 'auto = false' >"$r/.git/config"
 git -C "$r" add -A
 git -C "$r" commit --quiet -m "chore(release): 1.2.3"
-# Its own origin: bin/release's fetch finds main there as it is here.
-git -C "$r" remote add origin "$r"
 
 # --- Running it --------------------------------------------------------------
 
@@ -101,7 +113,7 @@ status=0
 tr_release() {
   : >"$tmp/d/calls"
   status=0
-  PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" TR_STUB="$tmp/stub" \
+  PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" TR_DIR="$tmp/d" \
     "$r/bin/release" --dry-run >"$tmp/out" 2>&1 || status=$?
 }
 
@@ -144,7 +156,12 @@ printf 'name: galaxy\nversion: "1.2.3"\n' >"$r/tools/galaxy/shard.yml"
 GALAXY_DENYLIST="$tmp/other" RK_NO_PRIVATE_LIST=1 tr_release
 tr_check "refuses a word on the list, whatever other list is named" tr_stopped "release-notes/v1.2.3.md:2"
 
-PATH="$tmp/broken:$PATH" tr_release
+# An rg that finds nothing, whatever it is asked, for this release alone.
+# shellcheck disable=SC2329 # run by the release
+rg() { return 1; }
+export -f rg
+tr_release
+unset -f rg
 tr_check "refuses when the search can't run" tr_stopped "nothing is proved clean"
 
 # The same notes, and a list without their word: the release goes on.
