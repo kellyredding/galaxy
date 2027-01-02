@@ -929,7 +929,7 @@ describe "CLI reconcile command", tags: "integration" do
       file = "#{SPEC_DATABASE_PATH}#{suffix}"
       File.delete(file) if File.exists?(file)
     end
-    GalaxyAgents::Database.create_schema
+    GalaxyAgents::Database.open { }
     DB.open("sqlite3://#{SPEC_DATABASE_PATH}") do |db|
       db.exec("UPDATE schema_info SET value = '0.1.0' WHERE key = 'version'")
       ["old1", "old2"].each do |agent_id|

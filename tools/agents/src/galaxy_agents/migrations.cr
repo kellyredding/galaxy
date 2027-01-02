@@ -7,14 +7,14 @@ module GalaxyAgents
     # ========================================================
     #
     # Add database schema migrations here, keyed by the
-    # version they upgrade TO. Each migration receives a
-    # DB::Database connection.
+    # version they upgrade TO. Each migration receives the
+    # connection holding the write lock, and tolerates
+    # finding its change already made.
     #
-    # The initial schema is created in
-    # Database.create_schema (called for fresh installs).
-    # Migrations run for upgrades from older versions.
+    # Database.create_schema makes a new database whole, and
+    # one whose creation never finished.
     #
-    DATABASE_MIGRATIONS = {} of String => Proc(DB::Database, Nil)
+    DATABASE_MIGRATIONS = {} of String => Proc(DB::Connection, Nil)
 
     # ========================================================
     # VERSION UTILITIES
@@ -69,61 +69,63 @@ module GalaxyAgents
     # DATABASE MIGRATION
     # ========================================================
 
+    # Create or migrate the database, called from Database.open. Decided again
+    # once the write lock is held, as another opener may have done it. A current
+    # database takes no lock, so reads never wait behind a writer.
     def self.migrate_database(db : DB::Database)
-      ensure_schema_info_table(db)
+      return unless migration_due?(stored_version(db))
 
-      stored_version = get_database_version(db)
-      current_version = GalaxyAgents::VERSION
-
-      if stored_version.nil?
-        set_database_version(db, "0.0.1")
-        stored_version = "0.0.1"
-      end
-
-      if version_greater_than?(
-           stored_version, current_version,
-         )
-        STDERR.puts(
-          "[galaxy-agents] Warning: Database " \
-          "schema version (#{stored_version}) is " \
-          "newer than CLI version " \
-          "(#{current_version})",
-        )
-        return
-      end
-
-      if version_less_than?(
-           stored_version, current_version,
-         )
-        versions_to_run = migrations_between(
-          DATABASE_MIGRATIONS,
-          stored_version,
-          current_version,
-        )
-
-        versions_to_run.each do |version|
-          if migration = DATABASE_MIGRATIONS[version]?
-            migration.call(db)
-          end
-        end
-
-        set_database_version(db, current_version)
+      Database.write_transaction(db) do |cnn|
+        stored = stored_version(cnn)
+        migrate_under_lock(cnn, stored) if migration_due?(stored)
       end
     end
 
-    private def self.ensure_schema_info_table(
-      db : DB::Database,
-    )
-      db.exec(<<-SQL)
-        CREATE TABLE IF NOT EXISTS schema_info (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL
-        )
-      SQL
+    # No version (a new database) is due; one newer than this binary is left
+    # to the binary that wrote it.
+    private def self.migration_due?(stored : String?) : Bool
+      return true if stored.nil?
+
+      if version_greater_than?(stored, GalaxyAgents::VERSION)
+        STDERR.puts "[galaxy-agents] Warning: Database schema version (#{stored}) is newer than CLI version (#{GalaxyAgents::VERSION})"
+        return false
+      end
+
+      version_less_than?(stored, GalaxyAgents::VERSION)
+    end
+
+    private def self.migrate_under_lock(cnn : DB::Connection, stored : String?)
+      # No release was 0.0.1: older openers stamped it on a file they found with
+      # no version, which a creation that never finished had left.
+      unfinished = stored.nil? || stored == "0.0.1"
+      made = table?(cnn, "agents")
+
+      if made
+        migrations_between(DATABASE_MIGRATIONS, stored || "0.0.1", GalaxyAgents::VERSION).each do |version|
+          DATABASE_MIGRATIONS[version].call(cnn)
+        end
+      end
+
+      Database.create_schema(cnn) if unfinished || !made
+      set_database_version(cnn, GalaxyAgents::VERSION)
+    end
+
+    # The stored version, or nil for a database with none yet.
+    def self.stored_version(db : DB::Database | DB::Connection) : String?
+      return nil unless table?(db, "schema_info")
+
+      get_database_version(db)
+    end
+
+    private def self.table?(db : DB::Database | DB::Connection, name : String) : Bool
+      db.scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        name,
+      ).as(Int64) > 0
     end
 
     def self.get_database_version(
-      db : DB::Database,
+      db : DB::Database | DB::Connection,
     ) : String?
       db.query_one?(
         "SELECT value FROM schema_info " \
@@ -133,7 +135,8 @@ module GalaxyAgents
     end
 
     def self.set_database_version(
-      db : DB::Database, version : String,
+      db : DB::Database | DB::Connection,
+      version : String,
     )
       db.exec(
         "INSERT OR REPLACE INTO schema_info " \

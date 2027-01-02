@@ -2,13 +2,14 @@ require "spec"
 require "file_utils"
 
 # Use a temporary directory for config during tests.
-SPEC_CLAUDE_CONFIG_DIR = Path.new(Dir.tempdir) /
-                         "galaxy-agents-test-#{Random.rand(100000)}" /
-                         ".claude"
-SPEC_GALAXY_DIR    = SPEC_CLAUDE_CONFIG_DIR / "galaxy"
-SPEC_CONFIG_DIR    = SPEC_GALAXY_DIR / "agents"
-SPEC_DATA_DIR      = SPEC_GALAXY_DIR / "data"
-SPEC_DATABASE_PATH = SPEC_DATA_DIR / "agents.db"
+# open_spec.cr runs the specs' own program again to open a database beside
+# another, which uses the first's scratch folder and makes none of its own.
+SPEC_OPENER_PATH       = ENV["GALAXY_AGENTS_SPEC_OPENER"]?
+SPEC_CLAUDE_CONFIG_DIR = SPEC_OPENER_PATH ? Path.new(ENV["GALAXY_CLAUDE_CONFIG_DIR"]) : Path.new(Dir.tempdir) / "galaxy-agents-test-#{Random.rand(100000)}" / ".claude"
+SPEC_GALAXY_DIR        = SPEC_CLAUDE_CONFIG_DIR / "galaxy"
+SPEC_CONFIG_DIR        = SPEC_GALAXY_DIR / "agents"
+SPEC_DATA_DIR          = SPEC_GALAXY_DIR / "data"
+SPEC_DATABASE_PATH     = SPEC_DATA_DIR / "agents.db"
 
 # Set all environment variables BEFORE requiring module
 ENV["GALAXY_CLAUDE_CONFIG_DIR"] =

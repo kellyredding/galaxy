@@ -22,84 +22,103 @@ module GalaxyAgents
       )
     end
 
+    # How long an opener waits for another's lock.
+    BUSY_TIMEOUT = 5.seconds
+
     def self.open(&)
-      ensure_database_exists
+      Dir.mkdir_p(database_path.parent)
       DB.open("sqlite3://#{database_path}") do |db|
-        db.exec("PRAGMA busy_timeout=5000")
-        db.exec("PRAGMA journal_mode=WAL")
+        db.exec("PRAGMA busy_timeout=#{BUSY_TIMEOUT.total_milliseconds.to_i}")
+        db.using_connection { |cnn| use_wal(cnn) }
         db.exec("PRAGMA foreign_keys=ON")
         Migrations.migrate_database(db)
         yield db
       end
     end
 
-    def self.ensure_database_exists
-      db_path = database_path
-      data_dir = db_path.parent
-      Dir.mkdir_p(data_dir) unless Dir.exists?(data_dir)
-      unless File.exists?(db_path)
-        create_schema
+    # WAL can't be set in a transaction, and on a new file SQLite fails its
+    # header write at once, busy timeout or not, while another opener writes.
+    private def self.use_wal(cnn : DB::Connection)
+      deadline = Time.monotonic + BUSY_TIMEOUT
+      loop do
+        begin
+          cnn.exec("PRAGMA journal_mode=WAL")
+          return
+        rescue ex : SQLite3::Exception
+          raise ex unless ex.code == LibSQLite3::Code::BUSY.value && Time.monotonic < deadline
+          sleep 10.milliseconds
+        end
       end
     end
 
-    def self.create_schema
-      db_path = database_path
-      data_dir = db_path.parent
-      Dir.mkdir_p(data_dir) unless Dir.exists?(data_dir)
-
-      DB.open("sqlite3://#{db_path}") do |db|
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS schema_info (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-          )
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE TABLE IF NOT EXISTS agents (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ledger_session_id INTEGER NOT NULL,
-            agent_id TEXT NOT NULL,
-            agent_type TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'running',
-            description TEXT,
-            started_at TEXT NOT NULL
-              DEFAULT (datetime('now')),
-            completed_at TEXT,
-            duration_ms INTEGER,
-            prompt TEXT,
-            last_message TEXT,
-            transcript_path TEXT,
-            created_at TEXT NOT NULL
-              DEFAULT (datetime('now')),
-            updated_at TEXT NOT NULL
-              DEFAULT (datetime('now')),
-            UNIQUE(ledger_session_id, agent_id)
-          )
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE INDEX IF NOT EXISTS
-            idx_agents_session
-          ON agents(ledger_session_id)
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE INDEX IF NOT EXISTS
-            idx_agents_status
-          ON agents(status)
-        SQL
-
-        db.exec(<<-SQL)
-          CREATE INDEX IF NOT EXISTS
-            idx_agents_agent_id
-          ON agents(agent_id)
-        SQL
-
-        Migrations.set_database_version(
-          db, GalaxyAgents::VERSION,
-        )
+    # Run the block in a transaction that takes the write lock at its start.
+    def self.write_transaction(db : DB::Database, &)
+      db.using_connection do |cnn|
+        cnn.exec("BEGIN IMMEDIATE")
+        committed = false
+        begin
+          result = yield cnn
+          cnn.exec("COMMIT")
+          committed = true
+          result
+        ensure
+          # SQLite ends the transaction itself on some errors; raise the
+          # original rather than ROLLBACK's complaint.
+          (cnn.exec("ROLLBACK") rescue nil) unless committed
+        end
       end
+    end
+
+    # The latest schema, every statement IF NOT EXISTS. Run by Migrations under
+    # the write lock.
+    def self.create_schema(db : DB::Connection)
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS schema_info (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE TABLE IF NOT EXISTS agents (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_session_id INTEGER NOT NULL,
+          agent_id TEXT NOT NULL,
+          agent_type TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'running',
+          description TEXT,
+          started_at TEXT NOT NULL
+            DEFAULT (datetime('now')),
+          completed_at TEXT,
+          duration_ms INTEGER,
+          prompt TEXT,
+          last_message TEXT,
+          transcript_path TEXT,
+          created_at TEXT NOT NULL
+            DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL
+            DEFAULT (datetime('now')),
+          UNIQUE(ledger_session_id, agent_id)
+        )
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE INDEX IF NOT EXISTS
+          idx_agents_session
+        ON agents(ledger_session_id)
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE INDEX IF NOT EXISTS
+          idx_agents_status
+        ON agents(status)
+      SQL
+
+      db.exec(<<-SQL)
+        CREATE INDEX IF NOT EXISTS
+          idx_agents_agent_id
+        ON agents(agent_id)
+      SQL
     end
 
     def self.database_file_size : Int64
