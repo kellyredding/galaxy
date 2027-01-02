@@ -12,7 +12,9 @@ set -euo pipefail
 # a PATH that could put another rg ahead of the stand-in.
 unset BASH_ENV
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="${0%/*}"
+[[ "$0" == */* ]] || root=.
+root="$(cd "$root/.." && pwd)"
 tmp="$(mktemp -d)"
 th_cleanup() { rm -rf "${tmp:?}"; }
 trap th_cleanup EXIT
@@ -61,16 +63,14 @@ th_silent() {
 }
 
 r="$tmp/r"
-git init --quiet -b development "$r"
-mkdir -p "$r/.githooks" "$r/scripts"
-cp "$root/.githooks/"* "$r/.githooks/"
-cp "$root/scripts/check-disclosure.sh" "$r/scripts/"
-git -C "$r" add -A
-git -C "$r" commit --quiet -m "test(hooks): start"
+git init --quiet -b main "$r"
+cp -R "$root/.githooks" "$root/scripts" "$r/"
 git init --quiet --bare "$tmp/origin.git"
-git -C "$r" remote add origin "$tmp/origin.git"
-git -C "$r" push --quiet origin development
-git -C "$r" config core.hooksPath .githooks
+# Written here, as each git config or git remote is a start. The hooks and the
+# audit are ignored rather than committed: git runs them from the folder.
+printf '%s\n' .githooks/ scripts/ >"$tmp/ignored"
+printf '%s\n' '[core]' 'hooksPath = .githooks' "excludesFile = $tmp/ignored" \
+  '[remote "origin"]' "url = $tmp/origin.git" >>"$r/.git/config"
 
 # An rg that finds nothing, whatever it is asked.
 mkdir -p "$tmp/broken"
@@ -125,27 +125,26 @@ quad="$(printf '%s.%s' 192.0.2 7)"
 
 echo "hooks"
 
-git -C "$r" switch --quiet -c main
-th_commit_line notes.txt "a version bump" || true
+th_commit || true
 th_check "refuses a commit on main" test "$status" != 0
 th_check "refuses a commit on main: says why" th_says "never commit on main"
 th_check "refuses a commit on main: names development" th_says "feature branch off development"
-git -C "$r" switch --quiet development
-git -C "$r" branch --quiet -D main
 
-git -C "$r" switch --quiet -c kr/hooks01-test
+git -C "$r" symbolic-ref HEAD refs/heads/kr/hooks01-test
+# The commit later cases go back to, made past the hooks.
+git -C "$r" commit --quiet --no-verify --allow-empty -m "test(hooks): start"
+
 echo "host = $quad" >"$r/stray.txt"
 printf '%s\n' "a plain line" "$(printf '/Users/%s/projects ' foo me someone user you)" >>"$r/notes.txt"
-git -C "$r" add notes.txt
-th_check "passes a clean commit on a branch: placeholder home folders, beside an untracked file" \
-  th_commit
-
-# One find alone, and it stays staged for the next commit.
 echo "host = $quad" >"$r/host.txt"
-git -C "$r" add host.txt
+git -C "$r" add notes.txt host.txt
+# One find alone, so this is refused for it or not at all. It stays staged.
 th_commit || true
 th_check "refuses a staged address, by its place and kind" \
   th_refused_at "network address literal" host.txt:1
+th_check "...passing the placeholder home folders staged beside it" \
+  eval 'th_says "as staged" && th_silent "notes.txt:"'
+th_check "...and leaving out an untracked file" th_says "looked at 2 files, as staged"
 th_check "...saying to use placeholders" \
   eval 'th_says "use placeholders, not" && th_says "~/projects/acme/acme-products"'
 th_check "...and to allow another kind's false positive in Galaxy's own part" \
@@ -228,9 +227,8 @@ export GIT_AUTHOR_NAME=somebody GIT_COMMITTER_NAME=somebody
 GIT_AUTHOR_EMAIL="somebody@$(printf '%s.%s' made-up test)"
 export GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 echo "a plain line" >>"$r/notes.txt"
-git -C "$r" add -A
-th_git commit --quiet -m "test(hooks): somebody's line"
-th_check "commits as somebody else" test "$status" = 0
+th_git commit --quiet -a -m "test(hooks): somebody's line"
+th_check "commits a clean change on a branch, as somebody else" test "$status" = 0
 th_git push --quiet origin kr/hooks01-test
 th_check "refuses a push by an author the list doesn't allow" th_refused "the author:1"
 git -C "$r" log -1 --format='allowed: %an <%ae>' >>"$HOME/.claude/galaxy/denylist.txt"
