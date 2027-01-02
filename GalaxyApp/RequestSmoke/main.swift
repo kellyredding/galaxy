@@ -632,13 +632,18 @@ final class Watcher {
     init?(_ path: String, following name: String?) {
         guard let fd = connectUnix(path) else { return nil }
         self.fd = fd
+        // Only so that a listener that stops reading fails a check.
+        var limit = timeval(tv_sec: 30, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         if let name { _ = subscribe(name) }
     }
 
     deinit { close(fd) }
 
-    func subscribe(_ name: String) -> Bool {
-        writeAll(fd, Array((#"{"v":1,"subscribe":"\#(name)"}"# + "\n").utf8))
+    /// Writes the subscribe line, then `padding` spaces.
+    func subscribe(_ name: String, padding: Int = 0) -> Bool {
+        let line = #"{"v":1,"subscribe":"\#(name)"}"# + "\n"
+        return writeAll(fd, Array((line + String(repeating: " ", count: padding)).utf8))
     }
 
     /// The next line, or nil once Galaxy hangs up or a generous limit passes.
@@ -730,10 +735,10 @@ check("a copy that answers the same sends nothing: the next line is the next cha
     return isChange(layoutWatcher?.next(), 2) && changes == 2
 }
 
-// A subscriber follows the one stream it first named.
-_ = layoutWatcher?.subscribe("sidebar")
-
 check("a layout subscriber gets no sidebar or session lines, and a sidebar one no layout lines") {
+    // A subscriber follows the one stream it first named. A Unix socket holds
+    // about 8 KB, so this write ends only once the listener has read that line.
+    guard layoutWatcher?.subscribe("sidebar", padding: 64 * 1024) == true else { return false }
     watch.publishSidebar(event: "sidebar:marker-created", ts: 0, detail: ["marker_id": "m"])
     watch.publish(event: "session.idle", ref: nil, ts: 0, sessionID: sessionID)
     snapshots.publish(named("Third"))
