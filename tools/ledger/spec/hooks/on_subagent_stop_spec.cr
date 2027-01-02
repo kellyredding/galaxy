@@ -2,22 +2,23 @@ require "../spec_helper"
 
 describe "OnSubagentStop GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
+    GalaxyLedger::Database.create_session(
+      "skip-stop-#{Random.rand(10000)}", claude_pid: Process.pid.to_i64)
+    new_id = "skip-stop-new-#{Random.rand(10000)}"
 
     hook_input = {
-      "session_id"             => "skip-stop-#{Random.rand(10000)}",
+      "session_id"             => new_id,
       "agent_id"               => "a1234567890abcdef",
       "agent_type"             => "Explore",
       "agent_transcript_path"  => "/tmp/agent.jsonl",
       "last_assistant_message" => "Done",
     }.to_json
 
-    result = run_binary(
-      ["on-subagent-stop"], stdin: hook_input)
+    result = run_here(["on-subagent-stop"], stdin: hook_input, extra_env: {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
     result[:output].strip.should eq("")
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
+    # Resolving the session, which comes first, would file the new id on it.
+    GalaxyLedger::Database.resolve_session_identifier(new_id).should be_nil
   end
 end
 

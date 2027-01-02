@@ -58,25 +58,24 @@ ensure
   File.delete?(socket_path.to_s)
 end
 
-# What one run of a hook, as a program, sent each way.
+# What one run of a hook sent each way.
 private record HookRun,
-  status : Int32,
   recorded : Array(String),
   published : Array(JSON::Any)
 
+# In the spec process, through the CLI: each hook's own spec runs the program.
 private def run_watched(
   hook : String,
   input : Hash(String, String),
   extra_env : Hash(String, String) = {} of String => String,
 ) : HookRun
   with_recorded_timeline do |log|
-    status = -1
     sent = capture_socket_events(SOCKET_PATH) do
-      status = run_binary([hook], stdin: input.to_json, extra_env: extra_env)[:status]
+      run_here([hook], stdin: input.to_json, extra_env: extra_env, through_cli: true)
     end
     # All the hook started has ended, so its record is there or never will be.
     published = sent.compact_map { |line| JSON.parse(line) rescue nil }
-    HookRun.new(status, File.read_lines(log), published)
+    HookRun.new(File.read_lines(log), published)
   end
 end
 
@@ -92,12 +91,11 @@ private def events_named(run : HookRun, name : String) : Array(JSON::Any)
 end
 
 # One example for each run of a hook: the parallel runner may give each example
-# a process of its own, so facts in examples apart would each start the hook.
+# a process of its own, so facts in examples apart would each run the hook.
 describe "Event pipeline: hooks use timeline, not direct socket" do
   describe "on-startup" do
     it "records session:started, and publishes session:ready with ref=startup but no session.startup" do
       run = run_watched("on-startup", {"session_id" => "evpipe-startup-#{Random.rand(100000)}"})
-      run.status.should eq(0)
 
       matching = run.recorded.select(&.includes?("session:started"))
       matching.size.should be >= 1
@@ -120,7 +118,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       flush_wal
 
       run = run_watched("on-resume", {"session_id" => session_id}, extra_env: {"PATH" => ENV["PATH"]})
-      run.status.should eq(0)
 
       matching = run.recorded.select(&.includes?("session:resumed"))
       matching.size.should be >= 1
@@ -159,7 +156,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
 
       run = run_watched("on-clear", {"session_id" => session_id, "source" => "clear"},
         extra_env: {"PATH" => ENV["PATH"]})
-      run.status.should eq(0)
 
       matching = run.recorded.select(&.includes?("context:cleared"))
       matching.size.should be >= 1
@@ -177,7 +173,6 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
 
       run = run_watched("on-compact", {"session_id" => session_id, "source" => "compact"},
         extra_env: {"PATH" => ENV["PATH"]})
-      run.status.should eq(0)
 
       matching = run.recorded.select(&.includes?("context:compacted"))
       matching.size.should be >= 1

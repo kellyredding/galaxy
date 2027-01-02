@@ -2,21 +2,17 @@ require "../spec_helper"
 
 describe "OnStartup GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-
     test_session_id = "skip-hooks-test-#{Random.rand(10000)}"
 
     hook_input = {
       "session_id" => test_session_id,
     }.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input, extra_env: {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
 
     # Should return empty output (no hookSpecificOutput)
     result[:output].strip.should eq("")
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
   end
 end
 
@@ -36,7 +32,7 @@ describe "OnStartup JSON output" do
     test_session_id = "startup-json-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -224,14 +220,12 @@ describe "OnStartup additionalContext" do
     test_session_id = "startup-pid-store-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     result[:status].should eq(0)
 
     session = GalaxyLedger::Database.get_session(test_session_id)
     session.should_not be_nil
-    # The binary runs as a subprocess, so its Process.ppid is the spec runner's PID.
-    # We just verify that current_claude_pid was stored (not nil).
-    session.not_nil!.current_claude_pid.should_not be_nil
+    session.not_nil!.current_claude_pid.should eq(Process.pid.to_i64)
   end
 end
 
@@ -248,7 +242,7 @@ describe "OnStartup stale PID handling (no env var)" do
     new_session_id = "stale-pid-new-#{Random.rand(10000)}"
     hook_input = {"session_id" => new_session_id}.to_json
 
-    result = run_binary(["on-startup"], stdin: hook_input)
+    result = run_here(["on-startup"], stdin: hook_input)
     result[:status].should eq(0)
 
     # A NEW session should have been created for the new session_id
@@ -291,6 +285,7 @@ describe "OnStartup with env var matching existing session (relaunch under the s
 
     hook_input = {"session_id" => env_id}.to_json
 
+    # As a program: the pid it files is the parent it reads.
     result = run_binary(
       ["on-startup"],
       stdin: hook_input,
@@ -328,12 +323,14 @@ describe "OnStartup with env var matching existing session (relaunch under the s
     root_ledger_id = GalaxyLedger::Database.create_session(root_id, claude_pid: 99996_i64)
 
     nested_id = "startup-inherit-nested-#{Random.rand(10000)}"
+    # As a program: the pid it files is the parent it reads.
     result = run_binary(
       ["on-startup"],
       stdin: {"session_id" => nested_id}.to_json,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
     )
     result[:status].should eq(0)
+    JSON.parse(result[:output])["hookSpecificOutput"]["hookEventName"].should eq("SessionStart")
 
     nested_ledger_id = GalaxyLedger::Database.resolve_session_identifier(nested_id)
     nested_ledger_id.should_not be_nil

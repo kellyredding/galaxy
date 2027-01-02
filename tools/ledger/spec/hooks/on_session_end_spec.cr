@@ -2,22 +2,20 @@ require "../spec_helper"
 
 describe "OnSessionEnd GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-
     test_session_id = "skip-hooks-end-#{Random.rand(10000)}"
-    GalaxyLedger::Database.create_session(test_session_id)
+    GalaxyLedger::Database.create_session(test_session_id, claude_pid: Process.pid.to_i64)
+    new_id = "skip-hooks-end-new-#{Random.rand(10000)}"
 
     hook_input = {
-      "session_id" => test_session_id,
+      "session_id" => new_id,
       "cwd"        => "/tmp",
     }.to_json
 
-    result = run_binary(
-      ["on-session-end"], stdin: hook_input)
+    result = run_here(["on-session-end"], stdin: hook_input, extra_env: {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
     result[:output].strip.should eq("")
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
+    # Resolving the session, which comes first, would file the new id on it.
+    GalaxyLedger::Database.resolve_session_identifier(new_id).should be_nil
   end
 end
 
