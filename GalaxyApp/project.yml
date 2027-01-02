@@ -194,6 +194,9 @@ targets:
       # Where a resume looks for its conversation, and what it launches with.
       - GalaxyApp/Models/ClaudeConversation.swift
       - GalaxyApp/Models/ClaudeTranscriptFinder.swift
+      # Whether a confirmed send shows its turn, and which turn a late hook names.
+      - GalaxyApp/Models/TurnHistory/TranscriptTurn.swift
+      - GalaxyApp/Models/TurnHistory/RunningTurn.swift
       - GalaxyApp/Models/Driven/DrivenExit.swift
       - GalaxyApp/Models/Driven/DrivenRename.swift
       - GalaxyApp/Models/RenameMarker.swift

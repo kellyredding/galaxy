@@ -149,15 +149,15 @@ class Session: Identifiable, ObservableObject {
     // MARK: - Turn State
     //
     // Socket-driven turn model: isInTurn is the single source of
-    // truth for "Claude is working." Set by startTurn() in
-    // response to the timeline.turn:initiated socket event
-    // (emitted by the on_user_prompt_submit hook). Cleared by
-    // endTurn() in response to turn-end socket events
-    // (completed/failed/continued/interrupted).
+    // truth for "Claude is working." Set by startTurn() on the
+    // hooks' timeline.turn:initiated socket event, and ahead of it
+    // for a context reset Galaxy types or a send the transcript
+    // confirms. Cleared by endTurn() in response to turn-end
+    // socket events (completed/failed/continued/interrupted).
 
     /// True when the session is in an active turn (Claude is
-    /// working). Driven exclusively by socket events from the
-    /// Crystal hooks — Galaxy never optimistically flips this.
+    /// working). The hooks' socket events drive it; only
+    /// `deliverCommand` sets it before one arrives.
     @Published var isInTurn: Bool = false
 
     /// True once Claude has finished its on_resume / on_startup
@@ -280,6 +280,9 @@ class Session: Identifiable, ObservableObject {
 
     /// Which turn `isInTurn` is about. Read only while it is set.
     private var runningTurn = RunningTurn()
+
+    /// Every turn end that has arrived, ignored ones included.
+    private var turnEndsSeen = 0
 
     /// When the current turn started (startTurn called).
     /// Used to compute turn duration for notification/unread gates.
@@ -1454,6 +1457,7 @@ class Session: Identifiable, ObservableObject {
         // Read before the write: a file this very prompt creates doesn't count.
         let turnStartCounts = ClaudeTranscriptFinder.turnStartCounts(
             inbox: !entryIDs.isEmpty, transcript: transcript)
+        var endsWhenTyped = 0
 
         backend.deliverPrompt(
             command,
@@ -1468,6 +1472,7 @@ class Session: Identifiable, ObservableObject {
                 self.typedReceipts.typing(
                     command, receipt: receipt, for: entryIDs,
                     queued: self.inbox.entries.map(\.id))
+                endsWhenTyped = self.turnEndsSeen
             },
             verification: receipt.map {
                 submitVerification($0, turnStartCounts: turnStartCounts)
@@ -1481,8 +1486,15 @@ class Session: Identifiable, ObservableObject {
             // session.
             then: { [weak self] in self?.finishCommand() },
             outcome: { [weak self] result in
-                if result == .accepted, let receipt {
-                    self?.watchForCutOff(command, receipt: receipt)
+                if result == .accepted, let receipt, let self {
+                    if TranscriptTurn.mayOpen(
+                        text: command, transcriptConfirmed: receipt.hasArrived(),
+                        running: self.isRunning && !self.hasExited, inTurn: self.isInTurn,
+                        endsWhenTyped: endsWhenTyped, endsNow: self.turnEndsSeen)
+                    {
+                        self.startTurn(source: "transcript")
+                    }
+                    self.watchForCutOff(command, receipt: receipt)
                 }
                 outcome?(result)
             }
@@ -1619,6 +1631,8 @@ class Session: Identifiable, ObservableObject {
         // idle agent. False interrupts are answered where they are made, in
         // `TurnInterrupt`.
         defer { inboxConsumer.wake() }
+
+        turnEndsSeen += 1
 
         let refTag = ref.map { " ref=\($0)" } ?? ""
         if !isInTurn {

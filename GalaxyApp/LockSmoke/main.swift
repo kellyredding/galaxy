@@ -2287,6 +2287,130 @@ check("the driven sessions doc says a message is typed once, and which record co
         && !doc.contains("counts only when one message could own it")
 }
 
+// MARK: - A turn shown from the transcript
+
+/// A send that may show its turn, but for what a check changes.
+func mayShowTurn(
+    _ text: String = "fix the build", confirmed: Bool = true, running: Bool = true,
+    inTurn: Bool = false, endsSinceTyped: Int = 0
+) -> Bool {
+    TranscriptTurn.mayOpen(
+        text: text, transcriptConfirmed: confirmed, running: running, inTurn: inTurn,
+        endsWhenTyped: 4, endsNow: 4 + endsSinceTyped)
+}
+
+check("only the transcript's own confirmation shows a turn") {
+    mayShowTurn() && !mayShowTurn(confirmed: false)
+}
+
+check("a command shows no turn from the transcript, leading space or not") {
+    mayShowTurn("look in /tmp\n/and here")
+        && ["/clear", "/compact", "/handoff", "/galaxy:resume", "/handoff the rest", " \n/model"]
+            .allSatisfy { !mayShowTurn($0) }
+}
+
+check("a session that isn't running shows no turn") {
+    mayShowTurn() && !mayShowTurn(running: false)
+}
+
+check("a turn already showing isn't opened again") {
+    mayShowTurn() && !mayShowTurn(inTurn: true)
+}
+
+check("no turn is shown once one has ended since the message was typed") {
+    mayShowTurn() && !mayShowTurn(endsSinceTyped: 1) && !mayShowTurn(endsSinceTyped: 2)
+}
+
+check("the session asks with its own state, and opens the turn before it answers the sender") {
+    return inOrder(try sessionMethod("deliverCommand"), [
+        "willType:", "endsWhenTyped = self.turnEndsSeen",
+        "if result == .accepted, let receipt",
+        "TranscriptTurn.mayOpen(",
+        "text: command, transcriptConfirmed: receipt.hasArrived(),",
+        "running: self.isRunning && !self.hasExited, inTurn: self.isInTurn,",
+        "endsWhenTyped: endsWhenTyped, endsNow: self.turnEndsSeen)",
+        "self.startTurn(source: \"transcript\")",
+        "outcome?(result)",
+    ])
+}
+
+check("every turn end is counted, one with no turn showing too") {
+    let end = try sessionMethod("endTurn")
+    return inOrder(end, ["\n        turnEndsSeen += 1\n", "if !isInTurn {"])
+}
+
+check("the hook's later event names a turn opened from the transcript, and starts no second one") {
+    var turn = RunningTurn()
+    turn.started("before", whileRunning: false)
+    turn.started(nil, whileRunning: false)
+    let unnamed = turn.id == nil
+    turn.started("hook", whileRunning: true)
+    let start = try sessionMethod("startTurn")
+    return unnamed && turn.id == "hook"
+        && inOrder(start, [
+            "runningTurn.started(turnID, whileRunning: isInTurn)", "if isInTurn {",
+            "\n            return\n", "isInTurn = true", "turnStartTime = Date()",
+        ])
+}
+
+// Nothing the transcript keeps reaches a late start, so it opens a turn as it always has.
+check("the hook's event for a turn already ended is taken as it always was") {
+    var turn = RunningTurn()
+    turn.started(nil, whileRunning: false)
+    turn.started("hook", whileRunning: false)
+    let start = try sessionMethod("startTurn")
+    return turn.id == "hook" && !turn.outlives("timeline.turn:abandoned", of: "hook")
+        && !start.contains("turnEndsSeen") && !start.contains("TranscriptTurn")
+}
+
+check("an earlier hook's event leaves the next turn running, and that turn's end closes it") {
+    var turn = RunningTurn()
+    turn.started(nil, whileRunning: false)
+    turn.started("earlier", whileRunning: true)
+    return turn.id == "earlier"
+        && ["completed", "continued", "failed", "interrupted"].allSatisfy {
+            !turn.outlives("timeline.turn:\($0)", of: "next")
+        }
+}
+
+/// What runs when Escape is pressed in a turn.
+func escapeRecorder() throws -> String {
+    let source = try repoFile("GalaxyApp/GalaxyApp/Models/SessionManager.swift")
+    guard let start = source.range(of: "func recordEscapeInterrupt("),
+        let end = source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex)
+    else { return "" }
+    return String(source[start.lowerBound..<end.lowerBound])
+}
+
+check("an Esc before the hook has written records nothing") {
+    return inOrder(try escapeRecorder(), [
+        "guard let captured = readTurnState(for: session)\n        else { return }\n",
+        "TimelineService.record(",
+    ])
+}
+
+// Galaxy can't see Claude Code's menus, so an Esc alone is no proof a turn stopped.
+check("before the hook has written, an Esc that only closes a menu can't end a running turn") {
+    let recorder = try escapeRecorder()
+    let pane = try repoFile("GalaxyApp/GalaxyApp/Views/SessionPaneView.swift")
+    return !recorder.isEmpty && !recorder.contains("endTurn(") && !pane.contains("endTurn(")
+        && pane.contains("SessionManager.shared.recordEscapeInterrupt(for: session)")
+}
+
+check("the driven sessions doc says when a turn reads as started") {
+    let doc = try repoFile("docs/driven-sessions.md")
+    guard let start = doc.range(of: "## Two sockets"),
+        let end = doc.range(of: "\n## ", range: start.upperBound..<doc.endIndex)
+    else { return false }
+    let section = doc[start.upperBound..<end.lowerBound]
+        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return [
+        "**A turn can read as started before `turn:initiated` is heard.**",
+        "`in_turn` also turns true once the transcript shows that a message Galaxy typed was taken",
+        "A message starting with `/` waits for the hook, as does one a turn has ended since.",
+    ].allSatisfy { section.contains($0) }
+}
+
 // MARK: - Reads from a snapshot
 
 func liveFacts(

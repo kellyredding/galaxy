@@ -76,6 +76,13 @@ status read on hearing a turn end finds that turn over (`WatchRelay`). A newer
 turn can still be running: a `turn:abandoned` closing an older one leaves it
 so (`RunningTurn`).
 
+**A turn can read as started before `turn:initiated` is heard.** The event
+comes from Claude Code's prompt hook, which runs in the background and can be
+over a minute late on a busy Mac. So `in_turn` also turns true once the
+transcript shows that a message Galaxy typed was taken (`TranscriptTurn`). A
+message starting with `/` waits for the hook, as does one a turn has ended
+since.
+
 **A request is never run twice by a retry.** The CLI sends each request with
 `"ack": true`, a deadline 5 s out (`accept_by_ms`) and a `request_id`. Galaxy
 answers `{"ack":true}` the moment it reads one in time, then the reply; one read
