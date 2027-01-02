@@ -7,7 +7,10 @@
 
 set -euo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="${0%/*}"
+[[ "$0" == */* ]] || root=.
+# As make names the folder, for RK_GATE_ROOT below.
+root="$(cd "$root/.." && pwd -P)"
 tmp="$(mktemp -d)"
 an_cleanup() { rm -rf "${tmp:?}"; }
 trap an_cleanup EXIT
@@ -33,20 +36,44 @@ an_check() {
   fi
 }
 
-# The last output names what it wanted, or is shown.
-an_says() {
-  grep -qF -- "$1" "$tmp/out" || {
-    sed 's/^/        /' "$tmp/out" >&2
-    return 1
-  }
+an_show() {
+  sed 's/^/        /' "$tmp/out" >&2
+  return 1
 }
+
+# The last output names what it wanted, or is shown. The shell reads it here and
+# in an_unlisted, since a grep in each check is a start each.
+an_says() {
+  [[ "$(<"$tmp/out")" == *"$1"* ]] || an_show
+}
+
+# Usage: an_unlisted FILE...: the last run searched, and listed no line of a FILE.
+an_unlisted() {
+  local file
+  for file in "$@"; do
+    [[ "$status" != 2 && $'\n'"$(<"$tmp/out")" != *$'\n'"$file:"* ]] || an_show || return 1
+  done
+}
+
+# Usage: an_fails LINE: the last run failed, listing LINE.
+an_fails() { an_says "$1" && [ "$status" = 1 ]; }
 
 r="$tmp/r"
 git init --quiet "$r"
-mkdir -p "$r/scripts"
+mkdir -p "$r/scripts" "$r/docs" "$r/src" "$r/tools/galaxy" "$r/tools/statusline" \
+  "$r/tools/files" "$r/vendor/Kit" "$r/release-notes"
 cp "$root/scripts/check-author-name" "$r/scripts/"
 echo "ask the user first" >"$r/help.txt"
+kept=(LICENSE tools/galaxy/LICENSE tools/statusline/LICENSE vendor/Kit/README.md release-notes/v9.9.9.md)
+for file in "${kept[@]}"; do echo "Copyright (c) $name Redding" >"$r/$file"; done
+echo "git clone git@github.com:${lower}redding/galaxy.git" >"$r/docs/clone.md"
+# git grep reads a tracked file as it is on disk, so each of these is added once,
+# empty, and written before the run that needs it.
+for file in docs/guide.md docs/LICENSE src/help.cr tools/files/shard.yml; do
+  : >"$r/$file"
+done
 git -C "$r" add -A
+echo "ask $name first" >"$r/untracked.txt"
 
 status=0
 an_run() {
@@ -54,65 +81,50 @@ an_run() {
   "$r/scripts/check-author-name" >"$tmp/out" 2>&1 || status=$?
 }
 
-# Usage: an_planted FILE TEXT: runs the check with FILE, tracked, holding TEXT,
-# then takes the file out again.
-an_planted() {
-  [[ "$1" != */* ]] || mkdir -p "$r/${1%/*}"
-  printf '%s\n' "$2" >"$r/$1"
-  git -C "$r" add "$1"
-  an_run
-  git -C "$r" rm --quiet --force "$1"
-}
-
 echo "author's name"
 
+# Nothing git grep searches holds the name yet.
 an_run
-an_check "passes without the name, the check's own file tracked" test "$status" = 0
+an_check "passes without the name, the check's own file tracked" \
+  eval 'test "$status" = 0 && an_says "author'\''s name: clean"'
+an_check "passes the name in the LICENSE files, vendor/ and release-notes/" \
+  an_unlisted "${kept[@]}"
+an_check "passes ${lower}redding, in an address or an identifier" an_unlisted docs/clone.md
+an_check "passes over a file git doesn't track" an_unlisted untracked.txt
 
-an_planted docs/guide.md "$(printf 'A guide.\nAsk %s first.' "$name")"
+# A run of its own: here git grep finds a line, and the check lets it go.
+printf 'authors:\n  - %s Redding\n' "$name" >"$r/tools/files/shard.yml"
+an_run
+an_check "passes the author's line in a tool's shard.yml" test "$status" = 0
+
+# One run for every planted name, each checked by its own line.
+echo "description: $name's files" >>"$r/tools/files/shard.yml"
+printf 'A guide.\nAsk %s first.\n' "$name" >"$r/docs/guide.md"
+printf '%s\n' "$lower's own" "# MARK: $upper" >"$r/src/help.cr"
+echo "Copyright (c) $name Redding" >"$r/docs/LICENSE"
+an_run
 an_check "fails on a planted name" test "$status" = 1
 an_check "...giving the file and line" an_says "docs/guide.md:2:Ask $name first."
 an_check "...and what to write instead" \
   eval 'an_says "Write \"the user\"" && an_says "write \"the owner\""'
+an_check "fails on the name in small letters, with 's" an_fails "src/help.cr:1:$lower's own"
+an_check "fails on the name in capitals" an_fails "src/help.cr:2:# MARK: $upper"
+an_check "fails on the name anywhere else in a shard.yml" \
+  an_fails "tools/files/shard.yml:3:description: $name's files"
+an_check "fails on the name in any other LICENSE" \
+  an_fails "docs/LICENSE:1:Copyright (c) $name Redding"
 
-an_planted src/help.cr "$lower's own"
-an_check "fails on the name in small letters, with 's" test "$status" = 1
-an_planted src/help.cr "# MARK: $upper"
-an_check "fails on the name in capitals" test "$status" = 1
-
-# Each place that may keep it, all in one run: a failure lists the file.
-kept=(LICENSE tools/galaxy/LICENSE tools/statusline/LICENSE vendor/Kit/README.md release-notes/v9.9.9.md)
-mkdir -p "$r/tools/galaxy" "$r/tools/statusline" "$r/vendor/Kit" "$r/release-notes"
-for file in "${kept[@]}"; do echo "Copyright (c) $name Redding" >"$r/$file"; done
-git -C "$r" add "${kept[@]}"
-an_run
-git -C "$r" rm --quiet --force "${kept[@]}"
-an_check "passes the name in the LICENSE files, vendor/ and release-notes/" \
-  eval 'an_says "author'\''s name: clean" && test "$status" = 0'
-
-an_planted tools/files/shard.yml "$(printf 'authors:\n  - %s Redding' "$name")"
-an_check "passes the author's line in a tool's shard.yml" test "$status" = 0
-an_planted tools/files/shard.yml "description: $name's files"
-an_check "fails on the name anywhere else in a shard.yml" test "$status" = 1
-an_planted docs/LICENSE "Copyright (c) $name Redding"
-an_check "fails on the name in any other LICENSE" test "$status" = 1
-
-an_planted docs/clone.md "git clone git@github.com:${lower}redding/galaxy.git"
-an_check "passes ${lower}redding, in an address or an identifier" test "$status" = 0
-
-echo "ask $name first" >"$r/untracked.txt"
-an_run
-an_check "passes over a file git doesn't track" test "$status" = 0
-
-mkdir -p "$tmp/loose/scripts"
-cp "$root/scripts/check-author-name" "$tmp/loose/scripts/"
-status=0
-GIT_CEILING_DIRECTORIES="$tmp" "$tmp/loose/scripts/check-author-name" >"$tmp/out" 2>&1 || status=$?
+# A GIT_DIR holding no repository: git can't search.
+GIT_DIR="$tmp/none" an_run
 an_check "fails where it can't search" \
   eval 'test "$status" = 2 && an_says "nothing is proved clean"'
 
 # make check depends on audit, and scripts/land runs it for every landing.
-env -u MAKEFLAGS -u MFLAGS make --no-print-directory -n -C "$root" audit >"$tmp/out" 2>&1
+# RK_GATE_ROOT: this tree counts as read, so make starts no git for a gate record.
+(
+  unset MAKEFLAGS MFLAGS
+  RK_GATE_ROOT="$root" make --no-print-directory -n -C "$root" audit
+) >"$tmp/out" 2>&1
 an_check "make audit runs it" an_says "./scripts/check-author-name"
 
 echo "author's name: $passed passed, $failed failed"
