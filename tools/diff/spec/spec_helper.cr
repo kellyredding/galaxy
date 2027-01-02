@@ -1,5 +1,7 @@
 require "spec"
 require "file_utils"
+require "compress/zlib"
+require "digest/sha1"
 
 # Use an isolated ~/.claude-equivalent directory for tests
 # so skills install/uninstall doesn't touch the real user
@@ -18,6 +20,13 @@ ENV["GALAXY_DIR"] = SPEC_GALAXY_DIR.to_s
 
 Dir.mkdir_p(SPEC_CLAUDE_CONFIG_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR)
+
+# git, here and in every program these specs start, reads no settings but those
+# of the repository it is in.
+ENV["HOME"] = (SPEC_CLAUDE_CONFIG_DIR / "home").to_s
+ENV["GIT_CONFIG_NOSYSTEM"] = "1"
+%w[GIT_CONFIG_GLOBAL GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT XDG_CONFIG_HOME
+  GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR].each { |name| ENV.delete(name) }
 
 # Skip CLI auto-run when loading module for specs.
 ENV["GALAXY_DIFF_SKIP_CLI"] = "1"
@@ -70,40 +79,138 @@ def run_binary(
   }
 end
 
-SPEC_REPO_TEMPLATE = (SPEC_CLAUDE_CONFIG_DIR / "repo-template").to_s
-
-# The repository every example starts from: `main`, holding one commit of
-# app.rb. git makes it the first time a spec process asks.
-def repo_template : String
-  return SPEC_REPO_TEMPLATE if Dir.exists?(SPEC_REPO_TEMPLATE)
-
-  Dir.mkdir_p(SPEC_REPO_TEMPLATE)
-  Process.run("git", ["init", "-q", "-b", "main"], chdir: SPEC_REPO_TEMPLATE)
-  # maintenance.auto: without it every `git commit` starts a second git.
-  File.open(File.join(SPEC_REPO_TEMPLATE, ".git", "config"), "a") do |config|
-    config << "[user]\n\temail = t@t.com\n\tname = t\n"
-    config << "[maintenance]\n\tauto = false\n"
-  end
-  File.write(File.join(SPEC_REPO_TEMPLATE, "app.rb"), "one\ntwo\n")
-  git_commit(SPEC_REPO_TEMPLATE, "init")
-  SPEC_REPO_TEMPLATE
+lib LibC
+  fun dup(fd : Int) : Int
 end
 
-# Yields a copy of `repo_template`, made without starting a program, and
-# removes it afterwards.
-def with_temp_repo(&)
+# What a command writes when run inside the spec process. Only for one that
+# returns, as an `exit` in it ends the specs.
+def run_here(args : Array(String)) : String
+  output = File.tempfile("galaxy-diff-spec-output")
+  STDOUT.flush
+  own_stdout = IO::FileDescriptor.new(LibC.dup(STDOUT.fd))
+  begin
+    STDOUT.reopen(output)
+    GalaxyDiff::CLI.run(args.dup)
+    STDOUT.flush
+    File.read(output.path)
+  ensure
+    STDOUT.reopen(own_stdout)
+    {own_stdout, output}.each(&.close)
+    File.delete?(output.path)
+  end
+end
+
+# A git repository written by hand, so that setting one up starts no program.
+# Each file is named by its path and holds the String's bytes.
+module SpecRepo
+  extend self
+
+  def init(repo : String, origin : String? = nil)
+    Dir.mkdir_p(File.join(repo, ".git/objects"))
+    Dir.mkdir_p(File.join(repo, ".git/refs/heads"))
+    File.write(File.join(repo, ".git/HEAD"), "ref: refs/heads/main\n")
+    config = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+    config += %([remote "origin"]\n\turl = #{origin}\n) if origin
+    File.write(File.join(repo, ".git/config"), config)
+  end
+
+  # `files` written out, staged and committed to `main` as its whole tree.
+  def commit(repo : String, files : Hash(String, String))
+    files.each do |path, content|
+      Dir.mkdir_p(File.dirname(File.join(repo, path)))
+      File.write(File.join(repo, path), content)
+    end
+    main = File.join(repo, ".git/refs/heads/main")
+    parent = File.exists?(main) ? File.read(main).strip : nil
+    text = String.build do |commit|
+      commit << "tree " << tree(repo, files).hexstring << '\n'
+      commit << "parent " << parent << '\n' if parent
+      commit << "author t <t@t.com> 1700000000 +0000\n"
+      commit << "committer t <t@t.com> 1700000000 +0000\n\nc\n"
+    end
+    File.write(main, object(repo, "commit", text.to_slice).hexstring + "\n")
+    stage(repo, files)
+  end
+
+  # Makes the index hold exactly `files`, leaving the working tree alone. Its
+  # file times and inodes are zero, so git compares each file's content.
+  def stage(repo : String, files : Hash(String, String))
+    index = IO::Memory.new
+    index << "DIRC"
+    number(index, 2)
+    number(index, files.size)
+    files.keys.sort!.each do |path|
+      start = index.pos
+      6.times { number(index, 0) }
+      number(index, 0o100644)
+      2.times { number(index, 0) }
+      number(index, files[path].bytesize)
+      index.write(object(repo, "blob", files[path].to_slice))
+      index.write_bytes(path.bytesize.to_u16, IO::ByteFormat::BigEndian)
+      index << path
+      (8 - (index.pos - start) % 8).times { index.write_byte(0_u8) }
+    end
+    index.write(Digest::SHA1.digest(index.to_slice))
+    File.write(File.join(repo, ".git/index"), index.to_slice)
+  end
+
+  private def number(io : IO, value : Int32)
+    io.write_bytes(value.to_u32, IO::ByteFormat::BigEndian)
+  end
+
+  private def tree(repo : String, files : Hash(String, String)) : Bytes
+    folders = {} of String => Hash(String, String)
+    # git sorts a folder as though its name ended in "/".
+    entries = [] of {String, String, Bytes}
+    files.each do |path, content|
+      name, _, rest = path.partition('/')
+      if rest.empty?
+        entries << {name, "100644 #{name}", object(repo, "blob", content.to_slice)}
+      else
+        (folders[name] ||= {} of String => String)[rest] = content
+      end
+    end
+    folders.each { |name, inner| entries << {"#{name}/", "40000 #{name}", tree(repo, inner)} }
+
+    body = IO::Memory.new
+    entries.sort_by!(&.[0]).each do |(_, header, sha)|
+      body << header << '\0'
+      body.write(sha)
+    end
+    object(repo, "tree", body.to_slice)
+  end
+
+  private def object(repo : String, type : String, body : Bytes) : Bytes
+    data = IO::Memory.new
+    data << type << ' ' << body.size << '\0'
+    data.write(body)
+    sha = Digest::SHA1.digest(data.to_slice)
+    hex = sha.hexstring
+    folder = File.join(repo, ".git/objects", hex[0, 2])
+    Dir.mkdir_p(folder)
+    File.open(File.join(folder, hex[2..]), "wb") do |file|
+      Compress::Zlib::Writer.open(file) { |zlib| zlib.write(data.to_slice) }
+    end
+    sha
+  end
+end
+
+# Yields a repository on `main`, holding one commit of app.rb, and removes it
+# afterwards.
+def with_temp_repo(origin : String? = nil, &)
   dir = (Path.new(Dir.tempdir) /
          "galaxy-diff-repo-#{Random::Secure.hex(6)}").to_s
   begin
-    FileUtils.cp_r(repo_template, dir)
+    SpecRepo.init(dir, origin)
+    SpecRepo.commit(dir, {"app.rb" => "one\ntwo\n"})
     yield dir
   ensure
     FileUtils.rm_rf(dir)
   end
 end
 
-# Write a file shaped like a real binary: NUL bytes early,
-# plus high bytes.
+# Shaped like a real binary: NUL bytes early, plus high bytes.
 #
 # The NULs are load-bearing for what this fixture tests. Git
 # calls a file binary when it finds a NUL in the first 8000
@@ -112,40 +219,23 @@ end
 # parser's own binary detection would go untested end to end
 # while the specs still passed. A PNG or a Mach-O has NULs;
 # so does this.
-def write_binary_fixture(path : String, size : Int32 = 256)
-  File.open(path, "wb") do |f|
-    size.times do |i|
-      f.write_byte(i % 4 == 0 ? 0x00_u8 : (0x80 + (i % 0x40)).to_u8)
-    end
-  end
+def binary_content(size : Int32 = 256, high : Int32 = 0x80) : String
+  String.new(Bytes.new(size) { |i| i % 4 == 0 ? 0x00_u8 : (high + (i % 0x40)).to_u8 })
 end
 
 # High bytes with NO NUL, so git reports TEXT. Only the
 # encoding guard catches this one — the complement to
-# `write_binary_fixture`.
-def write_invalid_utf8_fixture(path : String, size : Int32 = 256)
-  File.open(path, "wb") do |f|
-    size.times { |i| f.write_byte((0x80 + (i % 0x40)).to_u8) }
-  end
+# `binary_content`.
+def invalid_utf8_content(size : Int32 = 256) : String
+  String.new(Bytes.new(size) { |i| (0x80 + (i % 0x40)).to_u8 })
 end
 
-# Write a file git will call TEXT that still cannot be
+# git calls this TEXT, yet it still cannot be
 # embedded: mostly ASCII, with one NUL past git's 8000-byte
 # sniff window. `valid_encoding?` accepts NUL, so only the
 # explicit NUL check catches this one.
-def write_late_nul_fixture(path : String)
-  File.open(path, "wb") do |f|
-    f.print("A" * 9000)
-    f.write_byte(0x00_u8)
-    f.print("tail\n")
-  end
-end
-
-# Helper: commit a file's current state in a repo.
-def git_commit(repo : String, message : String)
-  Process.run("git", ["add", "-A"], chdir: repo)
-  Process.run(
-    "git", ["commit", "-q", "-m", message], chdir: repo)
+def late_nul_content : String
+  "A" * 9000 + "\0tail\n"
 end
 
 # Clean up the test directory after all specs run.

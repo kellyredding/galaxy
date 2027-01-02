@@ -2,45 +2,180 @@ require "./spec_helper"
 
 SHA40_RE = /\A[0-9a-f]{40}\z/
 
+# git as a capture runs it. For a folder named in `origins`, every answer is made
+# up from that address, with no repository and no program; for any other, git
+# runs and what its diff said is kept.
+module SpecGit
+  class_getter origins = {} of String => String
+  class_getter diffs = {} of String => String
+end
+
+module GalaxyDiff::DiffCapture
+  private def run_git_with_status(
+    dir : String, args : Array(String), silent : Bool = false,
+  ) : {String, Process::Status}
+    if url = SpecGit.origins[dir]?
+      asked = args == ["remote", "get-url", "origin"]
+      return {asked ? "#{url}\n" : "", Process::Status.new(asked ? 0 : 1 << 8)}
+    end
+
+    output, status = previous_def
+    SpecGit.diffs[dir] = output if args.first == "diff"
+    {output, status}
+  end
+end
+
+# The `metadata.repo` of a capture whose `origin` is at this address.
+private def repo_read_from(url : String) : String
+  dir = "/nonexistent/galaxy-diff-remote-#{Random::Secure.hex(6)}"
+  SpecGit.origins[dir] = url
+  GalaxyDiff::DiffCapture.capture(from_ref: "HEAD", to_ref: nil, repo_path: dir).metadata.repo
+end
+
+private def entry(doc : GalaxyDiff::GdiffDocument, path : String) : GalaxyDiff::GdiffFile
+  doc.files.find { |f| f.path == path }.not_nil!
+end
+
 describe GalaxyDiff::DiffCapture do
-  it "captures a modified file with before/after content" do
-    with_temp_repo do |repo|
-      File.write(
-        File.join(repo, "app.rb"), "one\ntwo\nthree\n",
-      )
+  # One working tree holds every kind of change, so the facts about each share a
+  # capture.
+  it "captures what a working tree changed, tracked or not, within the paths given" do
+    with_temp_repo(origin: "git@github.com:kellyredding/galaxy.git") do |repo|
+      SpecRepo.commit(repo, {
+        "app.rb"       => "one\ntwo\n",
+        "gone.rb"      => "one\ntwo\n",
+        "same.rb"      => "unchanged\n",
+        "img.png"      => binary_content(128),
+        "latin1.txt"   => "cafe\n",
+        "late_nul.txt" => "short\n",
+        "keep/a.txt"   => "one\n",
+        "skip/b.txt"   => "two\n",
+      })
+      {
+        "app.rb"     => "one\ntwo\nthree\n",
+        "img.png"    => binary_content,
+        "keep/a.txt" => "one changed\n",
+        "skip/b.txt" => "two changed\n",
+        # latin-1 é
+        "latin1.txt"   => String.new(Bytes[0x63, 0x61, 0x66, 0xE9, 0x0A]),
+        "late_nul.txt" => late_nul_content,
+        # Untracked, all of these.
+        "fresh.rb"      => "line one\nline two\n",
+        ".gitignore"    => "*.log\n",
+        "noisy.log"     => "ignored\n",
+        "new.png"       => binary_content,
+        "odd.dat"       => invalid_utf8_content,
+        "elsewhere.txt" => "new\n",
+        "keep/new.txt"  => "new\n",
+      }.each { |path, content| File.write(File.join(repo, path), content) }
+      File.delete(File.join(repo, "gone.rb"))
 
       doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: nil, repo_path: repo,
+        from_ref: "main", to_ref: nil, repo_path: repo,
       )
 
       doc.version.should eq(1)
-      # ref_from "HEAD" resolves to the commit's SHA
-      # (durable snapshot over the mutable HEAD ref).
+      # A branch name resolves to its tip commit's SHA
+      # (durable snapshot over the mutable ref).
       doc.metadata.ref_from.should match(SHA40_RE)
       doc.metadata.ref_to.should eq("working-tree")
-      doc.files.size.should eq(1)
+      doc.metadata.repo.should eq("kellyredding/galaxy")
+      # Neither the unchanged file nor the ignored one is here.
+      doc.files.map(&.path).sort.should eq([
+        ".gitignore", "app.rb", "elsewhere.txt", "fresh.rb", "gone.rb", "img.png", "keep/a.txt",
+        "keep/new.txt", "late_nul.txt", "latin1.txt", "new.png", "odd.dat", "skip/b.txt",
+      ])
 
-      f = doc.files[0]
-      f.path.should eq("app.rb")
-      f.status.should eq("modified")
-      f.language.should eq("ruby")
-      f.before.should eq("one\ntwo\n")
-      f.after.should eq("one\ntwo\nthree\n")
-      f.hunks.size.should eq(1)
+      modified = entry(doc, "app.rb")
+      modified.status.should eq("modified")
+      modified.language.should eq("ruby")
+      modified.before.should eq("one\ntwo\n")
+      modified.after.should eq("one\ntwo\nthree\n")
+      modified.hunks.size.should eq(1)
       # A text file is neither flagged nor sized.
-      f.binary.should be_false
-      f.before_bytes.should be_nil
+      modified.binary.should be_false
+      modified.before_bytes.should be_nil
+
+      deleted = entry(doc, "gone.rb")
+      deleted.status.should eq("deleted")
+      deleted.after.should be_nil
+      deleted.before.should eq("one\ntwo\n")
+
+      # `git diff` would miss an untracked file, so the
+      # capture synthesizes an added entry for it.
+      untracked = entry(doc, "fresh.rb")
+      untracked.status.should eq("added")
+      untracked.before.should be_nil
+      untracked.after.should eq("line one\nline two\n")
+      untracked.language.should eq("ruby")
+      untracked.hunks.size.should eq(1)
+      untracked.hunks[0].lines.size.should eq(2)
+      untracked.hunks[0].lines.all?(&.type.add?).should be_true
+
+      # Every other spec here reads the parsed document, and a round-trip cannot
+      # see that the serialized form is unreadable. These two read the bytes.
+      doc.to_json.valid_encoding?.should be_true
+      doc.to_json.includes?("\\u0000").should be_false
+
+      # git calls only the image binary: the rest reach only the encoding and
+      # NUL checks of the capture itself.
+      SpecGit.diffs[repo].lines.select(&.starts_with?("Binary files"))
+        .should eq(["Binary files a/img.png and b/img.png differ"])
+
+      image = entry(doc, "img.png")
+      image.binary.should be_true
+      image.status.should eq("modified")
+      image.before_bytes.should eq(128)
+      image.after_bytes.should eq(256)
+
+      # The default invocation's hole. Bytes used to land in
+      # `after` AND, split on 0x0A, in every synthesized line.
+      new_image = entry(doc, "new.png")
+      new_image.binary.should be_true
+      # nil rather than "": the reader renders "" as a blank card.
+      new_image.before.should be_nil
+      new_image.after.should be_nil
+      new_image.hunks.should be_empty
+      new_image.after_bytes.should eq(256)
+
+      # High bytes and no NUL: only the encoding guard can catch it.
+      high_bytes = entry(doc, "odd.dat")
+      high_bytes.binary.should be_true
+      high_bytes.after.should be_nil
+
+      invalid = entry(doc, "latin1.txt")
+      invalid.binary.should be_true
+      invalid.after.should be_nil
+      invalid.hunks.should be_empty
+
+      # `valid_encoding?` accepts NUL — it is a legal codepoint
+      # — and git only sniffs the first 8000 bytes, so this is
+      # text to git and valid to Crystal.
+      entry(doc, "late_nul.txt").binary.should be_true
+
+      narrowed = GalaxyDiff::DiffCapture.capture(
+        from_ref: "main", to_ref: nil, repo_path: repo,
+        pathspecs: ["keep"],
+      )
+      narrowed.files.map(&.path).sort.should eq(["keep/a.txt", "keep/new.txt"])
     end
   end
 
-  it "captures a staged addition, keeping 'staged' as its ref" do
+  it "captures what is staged, keeping 'staged' as its ref" do
     with_temp_repo do |repo|
-      File.write(
-        File.join(repo, "new.rb"), "new file\n",
-      )
-      File.write(File.join(repo, "app.rb"), "v2\n")
-      # Staged so the untracked file appears in the diff.
-      Process.run("git", ["add", "-A"], chdir: repo)
+      SpecRepo.commit(repo, {
+        "app.rb"   => "one\ntwo\n",
+        "old.rb"   => "alpha\nbeta\n",
+        "gone.png" => binary_content(high: 0xC0),
+      })
+      SpecRepo.stage(repo, {
+        "app.rb"   => "v2\n",
+        "moved.rb" => "alpha\nbeta\n",
+        "new.rb"   => "new file\n",
+        "img.png"  => binary_content,
+      })
+      # Not staged, so no part of the capture.
+      File.write(File.join(repo, "app.rb"), "unstaged\n")
 
       doc = GalaxyDiff::DiffCapture.capture(
         from_ref: "HEAD", to_ref: "staged",
@@ -52,125 +187,53 @@ describe GalaxyDiff::DiffCapture do
       # SHA-shape check will correctly suppress the
       # remote-link affordance for this capture.
       doc.metadata.ref_to.should eq("staged")
+      doc.files.map(&.path).sort.should eq(["app.rb", "gone.png", "img.png", "moved.rb", "new.rb"])
+      doc.to_json.valid_encoding?.should be_true
 
-      added = doc.files.find { |f| f.path == "new.rb" }
-      added.should_not be_nil
-      added = added.not_nil!
+      entry(doc, "app.rb").after.should eq("v2\n")
+
+      added = entry(doc, "new.rb")
       added.status.should eq("added")
       added.before.should be_nil
       added.after.should eq("new file\n")
-    end
-  end
 
-  it "captures a deleted file (no after content)" do
-    with_temp_repo do |repo|
-      File.delete(File.join(repo, "app.rb"))
-
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: nil, repo_path: repo,
-      )
-
-      f = doc.files.find { |ff| ff.path == "app.rb" }
-      # When a file is deleted, git's +++ line is
-      # /dev/null and --- is a/app.rb. The parser stores
-      # old_path_raw but leaves path empty, so we search
-      # via hunks/status.
-      f = doc.files[0] if f.nil?
-      f.should_not be_nil
-      f = f.not_nil!
-      f.status.should eq("deleted")
-      f.after.should be_nil
-      f.before.should eq("one\ntwo\n")
-    end
-  end
-
-  it "captures a renamed file with old_path populated" do
-    with_temp_repo do |repo|
-      File.rename(
-        File.join(repo, "app.rb"),
-        File.join(repo, "new.rb"),
-      )
-      Process.run(
-        "git", ["add", "-A"], chdir: repo)
-
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: "staged",
-        repo_path: repo,
-      )
-
-      f = doc.files.find { |ff| ff.status == "renamed" }
-      f.should_not be_nil
-      f = f.not_nil!
-      f.path.should eq("new.rb")
-      f.old_path.should eq("app.rb")
+      renamed = entry(doc, "moved.rb")
+      renamed.status.should eq("renamed")
+      renamed.old_path.should eq("old.rb")
       # Before content reads from old_path at HEAD.
-      f.before.should eq("one\ntwo\n")
+      renamed.before.should eq("alpha\nbeta\n")
+
+      # Both images have to be binary to git itself, or they reach only the
+      # encoding guard.
+      SpecGit.diffs[repo].lines.select(&.starts_with?("Binary files")).should eq([
+        "Binary files a/gone.png and /dev/null differ",
+        "Binary files /dev/null and b/img.png differ",
+      ])
+
+      added_image = entry(doc, "img.png")
+      added_image.binary.should be_true
+      added_image.status.should eq("added")
+      added_image.after.should be_nil
+      added_image.before.should be_nil
+      added_image.hunks.should be_empty
+      added_image.before_bytes.should eq(0)
+      added_image.after_bytes.should eq(256)
+
+      deleted_image = entry(doc, "gone.png")
+      deleted_image.binary.should be_true
+      deleted_image.status.should eq("deleted")
+      deleted_image.before.should be_nil
+      deleted_image.before_bytes.should eq(256)
+      deleted_image.after_bytes.should eq(0)
     end
   end
 
-  it "captures an untracked file as added when diffing working tree" do
+  it "captures between two commits, resolving both refs to SHAs, with a summary of line counts" do
     with_temp_repo do |repo|
-      File.write(
-        File.join(repo, "fresh.rb"),
-        "line one\nline two\n",
-      )
-      # Intentionally NOT staged — git diff would miss
-      # this, but capture should synthesize an added
-      # entry for it.
-
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: nil, repo_path: repo,
-      )
-
-      f = doc.files.find { |ff| ff.path == "fresh.rb" }
-      f.should_not be_nil
-      f = f.not_nil!
-      f.status.should eq("added")
-      f.before.should be_nil
-      f.after.should eq("line one\nline two\n")
-      f.language.should eq("ruby")
-      f.hunks.size.should eq(1)
-      f.hunks[0].lines.size.should eq(2)
-      f.hunks[0].lines.all?(&.type.add?).should be_true
-    end
-  end
-
-  it "skips untracked files when diffing against an explicit ref" do
-    with_temp_repo do |repo|
+      SpecRepo.commit(repo, {"app.rb" => "one\nTWO\nthree\n"})
+      # Neither a later edit nor an untracked file belongs to two commits.
+      File.write(File.join(repo, "app.rb"), "later\n")
       File.write(File.join(repo, "fresh.rb"), "x\n")
-
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: "HEAD", repo_path: repo,
-      )
-
-      doc.files.find { |ff| ff.path == "fresh.rb" }
-        .should be_nil
-    end
-  end
-
-  it "honors .gitignore when listing untracked files" do
-    with_temp_repo do |repo|
-      File.write(File.join(repo, ".gitignore"), "*.log\n")
-      git_commit(repo, "ignore")
-
-      File.write(File.join(repo, "noisy.log"), "ignored\n")
-      File.write(File.join(repo, "real.rb"), "kept\n")
-
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: nil, repo_path: repo,
-      )
-
-      doc.files.find { |f| f.path == "noisy.log" }
-        .should be_nil
-      doc.files.find { |f| f.path == "real.rb" }
-        .should_not be_nil
-    end
-  end
-
-  it "captures between two commits, resolving both refs to SHAs" do
-    with_temp_repo do |repo|
-      File.write(File.join(repo, "app.rb"), "v2\n")
-      git_commit(repo, "c2")
 
       doc = GalaxyDiff::DiffCapture.capture(
         from_ref: "HEAD~1", to_ref: "HEAD",
@@ -183,319 +246,31 @@ describe GalaxyDiff::DiffCapture do
       doc.metadata.ref_from.should_not eq(
         doc.metadata.ref_to,
       )
-      doc.files.size.should eq(1)
-      f = doc.files[0]
-      f.before.should eq("one\ntwo\n")
-      f.after.should eq("v2\n")
-    end
-  end
-
-  it "builds a summary reflecting line counts" do
-    with_temp_repo do |repo|
-      File.write(File.join(repo, "app.rb"), "one\nTWO\nthree\n")
-
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "HEAD", to_ref: nil, repo_path: repo,
-      )
-
+      doc.metadata.repo.should eq("")
       doc.metadata.summary.should eq(
         "1 file changed, 2 insertions, 1 deletion",
       )
-    end
-  end
-
-  it "finds no changes and no origin in an untouched repository" do
-    with_temp_repo do |repo|
-      doc = GalaxyDiff::DiffCapture.capture(
-        from_ref: "main", to_ref: nil, repo_path: repo,
-      )
-
-      doc.files.should be_empty
-      doc.metadata.summary.should eq(
-        "0 files changed, 0 insertions, 0 deletions",
-      )
-      # A branch name resolves to its tip commit's SHA.
-      doc.metadata.ref_from.should match(SHA40_RE)
-      doc.metadata.repo.should eq("")
-    end
-  end
-
-  describe "ref resolution" do
-    it "falls back to the input string when a ref doesn't resolve" do
-      with_temp_repo do |repo|
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "NONEXISTENT_REF",
-          to_ref: nil, repo_path: repo,
-        )
-
-        doc.metadata.ref_from.should eq("NONEXISTENT_REF")
-      end
+      doc.files.map(&.path).should eq(["app.rb"])
+      doc.files[0].before.should eq("one\ntwo\n")
+      doc.files[0].after.should eq("one\nTWO\nthree\n")
     end
   end
 
   describe "repo origin parsing" do
     it "parses an SSH GitHub remote into owner/repo" do
-      with_temp_repo do |repo|
-        Process.run(
-          "git",
-          ["remote", "add", "origin",
-           "git@github.com:kellyredding/galaxy.git"],
-          chdir: repo,
-        )
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-
-        doc.metadata.repo.should eq(
-          "kellyredding/galaxy",
-        )
-      end
+      repo_read_from("git@github.com:kellyredding/galaxy.git").should eq("kellyredding/galaxy")
     end
 
     it "parses an HTTPS GitHub remote into owner/repo" do
-      with_temp_repo do |repo|
-        Process.run(
-          "git",
-          ["remote", "add", "origin",
-           "https://github.com/kellyredding/galaxy.git"],
-          chdir: repo,
-        )
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-
-        doc.metadata.repo.should eq(
-          "kellyredding/galaxy",
-        )
-      end
+      repo_read_from("https://github.com/kellyredding/galaxy.git").should eq("kellyredding/galaxy")
     end
 
     it "handles HTTPS GitHub remotes without a .git suffix" do
-      with_temp_repo do |repo|
-        Process.run(
-          "git",
-          ["remote", "add", "origin",
-           "https://github.com/kellyredding/galaxy"],
-          chdir: repo,
-        )
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-
-        doc.metadata.repo.should eq(
-          "kellyredding/galaxy",
-        )
-      end
+      repo_read_from("https://github.com/kellyredding/galaxy").should eq("kellyredding/galaxy")
     end
 
     it "returns '' when origin is a non-GitHub remote" do
-      with_temp_repo do |repo|
-        Process.run(
-          "git",
-          ["remote", "add", "origin",
-           "git@gitlab.com:kellyredding/galaxy.git"],
-          chdir: repo,
-        )
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-
-        doc.metadata.repo.should eq("")
-      end
-    end
-  end
-
-  # Every other spec in this file asserts through
-  # `GdiffDocument.from_json`, which is exactly why this bug
-  # survived a green suite: a round-trip cannot see that the
-  # serialized form is unreadable. These assert on the emitted
-  # bytes.
-  describe "binary content" do
-    # The complement: no NUL, so git reports text and only
-    # the encoding guard can catch it.
-    it "catches high-byte content git calls text" do
-      with_temp_repo do |repo|
-        write_invalid_utf8_fixture(File.join(repo, "odd.dat"))
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "odd.dat" }
-          .not_nil!
-        entry.binary.should be_true
-        entry.after.should be_nil
-        doc.to_json.valid_encoding?.should be_true
-      end
-    end
-
-    it "keeps an added binary's bytes out of the document" do
-      with_temp_repo do |repo|
-        write_binary_fixture(File.join(repo, "img.png"))
-        Process.run("git", ["add", "-A"], chdir: repo)
-
-        # The fixture has to be binary to git itself (a NUL in its first 8000
-        # bytes), or these specs reach only the encoding guard.
-        numstat = IO::Memory.new
-        Process.run(
-          "git", ["diff", "--cached", "--numstat"],
-          chdir: repo, output: numstat,
-        )
-        row = numstat.to_s.lines
-          .find { |l| l.includes?("img.png") }.not_nil!
-        row.starts_with?("-\t-\t").should be_true
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: "staged", repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "img.png" }
-          .not_nil!
-        entry.binary.should be_true
-        entry.status.should eq("added")
-        entry.after.should be_nil
-        entry.before.should be_nil
-        entry.hunks.should be_empty
-        entry.before_bytes.should eq(0)
-        entry.after_bytes.should eq(256)
-        doc.to_json.valid_encoding?.should be_true
-      end
-    end
-
-    it "keeps a deleted binary's bytes out of the document" do
-      with_temp_repo do |repo|
-        write_binary_fixture(File.join(repo, "img.png"))
-        git_commit(repo, "base")
-        Process.run(
-          "git", ["rm", "-q", "img.png"], chdir: repo)
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: "staged", repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "img.png" }
-          .not_nil!
-        entry.binary.should be_true
-        entry.status.should eq("deleted")
-        entry.before.should be_nil
-        entry.before_bytes.should eq(256)
-        entry.after_bytes.should eq(0)
-        doc.to_json.valid_encoding?.should be_true
-      end
-    end
-
-    it "keeps a modified binary's bytes out of the document" do
-      with_temp_repo do |repo|
-        write_binary_fixture(File.join(repo, "img.png"), 128)
-        git_commit(repo, "base")
-        write_binary_fixture(File.join(repo, "img.png"), 256)
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "img.png" }
-          .not_nil!
-        entry.binary.should be_true
-        entry.status.should eq("modified")
-        entry.before_bytes.should eq(128)
-        entry.after_bytes.should eq(256)
-        doc.to_json.valid_encoding?.should be_true
-      end
-    end
-
-    # The default invocation's hole. Bytes used to land in
-    # `after` AND, split on 0x0A, in every synthesized line.
-    it "keeps an untracked binary's bytes out of the document" do
-      with_temp_repo do |repo|
-        write_binary_fixture(File.join(repo, "new.png"))
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "new.png" }
-          .not_nil!
-        entry.binary.should be_true
-        # nil rather than "": the reader renders "" as a blank card.
-        entry.before.should be_nil
-        entry.after.should be_nil
-        entry.hunks.should be_empty
-        entry.after_bytes.should eq(256)
-        doc.to_json.valid_encoding?.should be_true
-      end
-    end
-
-    # Git calls this text. Only the encoding check catches it.
-    it "refuses to embed a text file holding invalid UTF-8" do
-      with_temp_repo do |repo|
-        File.open(File.join(repo, "app.rb"), "wb") do |f|
-          f.print("caf")
-          f.write_byte(0xE9_u8) # latin-1 é
-          f.print("\n")
-        end
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "app.rb" }
-          .not_nil!
-        entry.binary.should be_true
-        entry.after.should be_nil
-        entry.hunks.should be_empty
-        doc.to_json.valid_encoding?.should be_true
-      end
-    end
-
-    # `valid_encoding?` accepts NUL — it is a legal codepoint
-    # — and git only sniffs the first 8000 bytes, so this is
-    # text to git and valid to Crystal.
-    it "refuses to embed content holding a NUL byte" do
-      with_temp_repo do |repo|
-        write_late_nul_fixture(File.join(repo, "app.rb"))
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-        entry = doc.files.find { |f| f.path == "app.rb" }
-          .not_nil!
-        entry.binary.should be_true
-        doc.to_json.includes?("\\u0000").should be_false
-      end
-    end
-  end
-
-  describe "pathspec filtering" do
-    it "keeps to the paths given, tracked or not, and takes all without any" do
-      with_temp_repo do |repo|
-        Dir.mkdir_p(File.join(repo, "keep"))
-        Dir.mkdir_p(File.join(repo, "skip"))
-        File.write(File.join(repo, "keep/a.txt"), "one\n")
-        File.write(File.join(repo, "skip/b.txt"), "two\n")
-        git_commit(repo, "base")
-        File.write(
-          File.join(repo, "keep/a.txt"), "one changed\n",
-        )
-        File.write(
-          File.join(repo, "skip/b.txt"), "two changed\n",
-        )
-        File.write(File.join(repo, "elsewhere.txt"), "new\n")
-        File.write(File.join(repo, "keep/new.txt"), "new\n")
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-          pathspecs: ["keep"],
-        )
-        doc.files.map(&.path).sort.should eq(
-          ["keep/a.txt", "keep/new.txt"],
-        )
-
-        doc = GalaxyDiff::DiffCapture.capture(
-          from_ref: "HEAD", to_ref: nil, repo_path: repo,
-        )
-        doc.files.map(&.path).sort.should eq(
-          ["elsewhere.txt", "keep/a.txt", "keep/new.txt", "skip/b.txt"],
-        )
-      end
+      repo_read_from("git@gitlab.com:kellyredding/galaxy.git").should eq("")
     end
   end
 end

@@ -10,9 +10,7 @@ describe "CLI (galaxy-diff)", tags: "integration" do
   end
 
   it "prints help with --help" do
-    result = run_binary(["--help"])
-    result[:status].should eq(0)
-    result[:output].should contain("USAGE")
+    run_here(["--help"]).should contain("USAGE")
   end
 
   it "prints version with version subcommand" do
@@ -24,19 +22,16 @@ describe "CLI (galaxy-diff)", tags: "integration" do
   end
 
   it "prints version with --version" do
-    result = run_binary(["--version"])
-    result[:status].should eq(0)
-    result[:output].should contain(
+    run_here(["--version"]).should contain(
       "galaxy-diff #{GalaxyDiff::VERSION}",
     )
   end
 
   it "shows capture help with capture --help" do
-    result = run_binary(["capture", "--help"])
-    result[:status].should eq(0)
-    result[:output].should contain("capture")
-    result[:output].should contain("--from")
-    result[:output].should contain("--to")
+    output = run_here(["capture", "--help"])
+    output.should contain("capture")
+    output.should contain("--from")
+    output.should contain("--to")
   end
 
   it "errors on unknown top-level command" do
@@ -76,26 +71,11 @@ describe "CLI (galaxy-diff)", tags: "integration" do
     end
   end
 
-  it "captures via --repo flag without requiring chdir" do
-    with_temp_repo do |repo|
-      File.write(File.join(repo, "app.rb"), "two\n")
-
-      result = run_binary(["capture", "--repo", repo])
-      result[:status].should eq(0)
-
-      doc = GalaxyDiff::GdiffDocument.from_json(
-        result[:output],
-      )
-      doc.files.size.should eq(1)
-      doc.files[0].path.should eq("app.rb")
-    end
-  end
-
-  it "handles a bad ref gracefully without crashing" do
-    with_temp_repo do |repo|
+  # Run from elsewhere, so only --repo leads to this repository and its origin.
+  it "captures via --repo, keeping a bad ref as given with no changes" do
+    with_temp_repo(origin: "git@github.com:spec/elsewhere.git") do |repo|
       result = run_binary(
-        ["capture", "--from", "NONEXISTENT_REF"],
-        chdir: repo,
+        ["capture", "--repo", repo, "--from", "NONEXISTENT_REF"],
       )
       # git writes its error to stderr; we still emit
       # valid (empty-files) JSON to stdout and exit 0.
@@ -103,7 +83,12 @@ describe "CLI (galaxy-diff)", tags: "integration" do
       doc = GalaxyDiff::GdiffDocument.from_json(
         result[:output],
       )
+      doc.metadata.repo.should eq("spec/elsewhere")
+      doc.metadata.ref_from.should eq("NONEXISTENT_REF")
       doc.files.should be_empty
+      doc.metadata.summary.should eq(
+        "0 files changed, 0 insertions, 0 deletions",
+      )
     end
   end
 end
