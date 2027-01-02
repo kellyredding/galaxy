@@ -5,7 +5,9 @@
 #
 #   scripts/run-smokes.sh PRODUCTS TARGET...
 set -u
-cd "$(dirname "$0")/.." || exit 1
+here="${0%/*}"
+[[ "$0" == */* ]] || here=.
+cd "${here:-/}/.." || exit 1
 
 products="${1:?usage: scripts/run-smokes.sh PRODUCTS TARGET...}"
 shift
@@ -20,6 +22,14 @@ for target in "$@"; do
   pids+=("$!")
 done
 
+# FILE as cat prints it, byte for byte, without starting one: read up to each
+# NUL, and what follows the last one stays in the variable.
+rs_show() {
+  local LC_ALL=C part=""
+  while IFS= read -r -d '' part; do printf '%s\0' "$part"; done <"$1"
+  printf '%s' "$part"
+}
+
 failed=""
 i=0
 for target in "$@"; do
@@ -27,7 +37,7 @@ for target in "$@"; do
   wait "${pids[$i]}" || status=$?
   i=$((i + 1))
   echo "== $target"
-  cat "$logs/$target.log"
+  rs_show "$logs/$target.log"
   [ "$status" = 0 ] || { echo "== $target FAILED (exit $status)"; failed="$failed $target"; }
 done
 
