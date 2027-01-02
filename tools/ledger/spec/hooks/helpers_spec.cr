@@ -23,13 +23,11 @@ private def hand_over(dir : Path, text : String, limits : String = "") : Process
   GalaxyLedger::Database.create_session(sid)
   flush_wal
   agents = dir / "agents"
-  File.write(agents, <<-SH)
-  #!/bin/dash
+  write_stand_in(agents, <<-SH)
   ulimit -S -f unlimited
   /usr/bin/stat -f '%HT' > "#{dir}/kind"
   cat > "#{dir}/text.part" && mv "#{dir}/text.part" "#{dir}/text"
   SH
-  File.chmod(agents, 0o755)
 
   stdin = {"session_id" => sid, "agent_id" => "a1", "agent_type" => "Explore", "last_assistant_message" => text}
   ENV.delete("GALAXY_LEDGER_SKIP_CLI")

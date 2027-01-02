@@ -8,13 +8,22 @@ private FOLDER = SPEC_CLAUDE_CONFIG_DIR / "claudes"
 private def stand_in(name : String, script : String) : String
   path = FOLDER / name / "claude"
   Dir.mkdir_p(path.parent)
-  File.write(path, "#!/bin/dash\n#{script}\n")
-  File.chmod(path, 0o755)
+  write_stand_in(path, "#{script}\n")
   path.to_s
 end
 
 private def saying(version : String) : String
   stand_in(version, "echo '#{version} (Claude Code)'")
+end
+
+# A `claude` to be found and never started: a file of its own, as `installed`
+# takes links to one file for one claude.
+private def unstarted(name : String, mode : Int32 = 0o755) : String
+  path = FOLDER / name / "claude"
+  Dir.mkdir_p(path.parent)
+  File.write(path, "")
+  File.chmod(path, mode)
+  path.to_s
 end
 
 private def without_named_claude(&)
@@ -98,12 +107,12 @@ describe GalaxyLedger::ClaudeVersion do
 
   describe ".installed" do
     it "gives each one once, in the order of the folders, skipping what can't be run" do
-      first, second = saying("2.1.200"), saying("2.1.100")
+      first, second = unstarted("2.1.200"), unstarted("2.1.100")
       linked = FOLDER / "linked"
       Dir.mkdir_p(linked)
       File.symlink(first, linked / "claude")
       Dir.mkdir_p(FOLDER / "a-folder" / "claude")
-      File.chmod(stand_in("not-executable", ""), 0o644)
+      unstarted("not-executable", mode: 0o644)
       folders = ["2.1.200", "linked", "a-folder", "not-executable", "missing", "2.1.100"]
 
       without_named_claude do
@@ -112,7 +121,7 @@ describe GalaxyLedger::ClaudeVersion do
     end
 
     it "takes nothing from a folder PATH gives by a relative name" do
-      saying("2.1.200")
+      unstarted("2.1.200")
 
       without_named_claude do
         Dir.cd(FOLDER / "2.1.200") { ClaudeVersion.installed(["", "."]).should be_empty }
@@ -120,7 +129,7 @@ describe GalaxyLedger::ClaudeVersion do
     end
 
     it "looks on PATH" do
-      found = saying("2.1.200")
+      found = unstarted("2.1.200")
       path = ENV["PATH"]
       ENV["PATH"] = "#{path}:#{File.dirname(found)}"
 

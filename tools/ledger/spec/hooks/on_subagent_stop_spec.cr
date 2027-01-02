@@ -298,15 +298,13 @@ describe "OnSubagentStop hands the last message to galaxy-agents" do
 
     with_transcript_dir do |dir|
       agents = dir / "agents"
-      File.write(agents, <<-SH)
-      #!/bin/dash
+      write_stand_in(agents, <<-SH)
       /usr/bin/stat -f '%HT %Hr,%Lr' > "#{dir}/in"
       /usr/bin/stat -f '%HT %Hr,%Lr' <&1 > "#{dir}/out"
       /usr/bin/stat -f '%HT %Hr,%Lr' <&2 > "#{dir}/err"
       echo "$*" | cat - "#{dir}/in" "#{dir}/out" "#{dir}/err" > "#{dir}/seen.part"
       mv "#{dir}/seen.part" "#{dir}/seen"
       SH
-      File.chmod(agents, 0o755)
 
       run_binary(["on-subagent-stop"],
         stdin: {"session_id" => sid, "agent_id" => "a1", "agent_type" => "Explore"}.to_json,

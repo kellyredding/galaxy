@@ -254,8 +254,7 @@ describe GalaxyLedger::SkillsManager do
           {"id" => 1, "occurred_at" => "2026-02-01T10:00:00Z", "duration_identifier" => "turn--older",
            "detail_data" => whole},
         ]}.to_json)
-        File.write(dir / "galaxy-timeline", "#!/bin/dash\ncat '#{dir}/rows.json'\n")
-        File.chmod(dir / "galaxy-timeline", 0o755)
+        write_stand_in(dir / "galaxy-timeline", "cat '#{dir}/rows.json'\n")
 
         output = IO::Memory.new
         # dash reads no startup file, which could put an installed
