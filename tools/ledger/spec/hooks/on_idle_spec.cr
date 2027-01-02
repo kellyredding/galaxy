@@ -25,7 +25,7 @@ describe GalaxyLedger::Hooks::OnIdle do
       sid = "idle-stale-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
       write_aged_turn(sid, "stale-uuid", 5.minutes)
-      flush_wal_for(sid)
+      flush_wal
 
       result = run_binary(["on-idle"], stdin: idle_input(sid))
       result[:status].should eq(0)

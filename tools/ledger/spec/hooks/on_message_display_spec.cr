@@ -221,7 +221,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     it "opens nothing after a Stop" do
       sid = "md-taken-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
-      flush_wal_for(sid)
+      flush_wal
       GalaxyLedger::Hooks::TurnState.mark_closed_by_stop(sid)
       Dir.mkdir_p(GalaxyLedger::Hooks::TurnState.pending_dir)
       pipe = GalaxyLedger::Hooks::TurnState.pending_path(sid).to_s
@@ -249,7 +249,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     it "leaves the message waiting if it hasn't taken it" do
       sid = "md-stopearly-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
-      flush_wal_for(sid)
+      flush_wal
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "queued prompt")
 
       with_held_recorder do |_dir, recorder|
@@ -277,7 +277,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     it "still writes the record whole once it has taken the message" do
       sid = "md-stoptaken-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
-      flush_wal_for(sid)
+      flush_wal
       text = long_text
       GalaxyLedger::Hooks::TurnState.write_pending(sid, text)
 
@@ -309,7 +309,7 @@ describe GalaxyLedger::Hooks::OnMessageDisplay do
     it "finishes opening the turn when stopped as it takes the message" do
       sid = "md-stopstuck-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
-      flush_wal_for(sid)
+      flush_wal
       Dir.mkdir_p(GalaxyLedger::Hooks::TurnState.pending_dir)
       # A pipe for the set-aside file holds the hook as it takes the message, so
       # the stop reaches a hook that is still running.

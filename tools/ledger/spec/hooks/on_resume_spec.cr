@@ -2,16 +2,12 @@ require "../spec_helper"
 
 describe "OnResume GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-
     test_session_id = "skip-hooks-resume-#{Random.rand(10000)}"
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input, extra_env: {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
     result[:output].strip.should eq("")
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
   end
 end
 
@@ -31,7 +27,7 @@ describe "OnResume JSON output" do
 
     hook_input = {"session_id" => test_session_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     output = JSON.parse(result[:output])
@@ -316,7 +312,7 @@ describe "OnResume resolves to original session via env var" do
     nested_id = "resume-nested-own-#{Random.rand(10000)}"
     nested = GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => root_id}.to_json)
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: {"session_id" => nested_id}.to_json,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
@@ -337,7 +333,7 @@ describe "OnResume resolves to original session via env var" do
     nested_id = "resume-unread-nested-#{Random.rand(10000)}"
     GalaxyLedger::Database.create_session(nested_id, context: {"inherited_session_id" => 5}.to_json)
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: {"session_id" => nested_id}.to_json,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
@@ -363,7 +359,7 @@ describe "OnResume resolves to original session via env var" do
     GalaxyLedger::Database.register_session_identifier(root, resumed_id)
     unreadable_identifier(resumed_id)
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: {"session_id" => resumed_id}.to_json,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => root_id},
@@ -384,7 +380,7 @@ describe "OnResume resolves to original session via env var" do
     GalaxyLedger::Database.register_session_identifier(ledger_id, new_hook_id)
     unreadable_identifier(new_hook_id)
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: {"session_id" => new_hook_id}.to_json,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},
@@ -476,8 +472,14 @@ describe "OnResume orphan cleanup" do
     # Resume: stdin session_id resolves to session A
     hook_input = {"session_id" => original_id}.to_json
 
+    # As a program: the orphan is found by the parent the hook reads.
     result = run_binary(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
+    output = JSON.parse(result[:output])
+    output["systemMessage"].as_s.should contain("Resumed")
+    output["hookSpecificOutput"]["hookEventName"].should eq("SessionStart")
+    output["hookSpecificOutput"]["additionalContext"].as_s
+      .should contain("**Ledger PID**: `#{spec_runner_pid}`")
 
     # Orphan should be deleted
     GalaxyLedger::Database.get_session_by_id(orphan_ledger_id).should be_nil
@@ -503,7 +505,7 @@ describe "OnResume orphan cleanup" do
     # Resume: resolves to original via stdin
     hook_input = {"session_id" => original_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     # Both orphan identifiers should now resolve to original session
@@ -523,7 +525,7 @@ describe "OnResume orphan cleanup" do
     # Resume: resolves to original via stdin
     hook_input = {"session_id" => original_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     # PID should map to original
@@ -547,7 +549,7 @@ describe "OnResume orphan cleanup" do
 
     hook_input = {"session_id" => resolved_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     # The "stale" session must be untouched — row and files preserved.
@@ -562,19 +564,21 @@ describe "OnResume orphan cleanup" do
 
   it "preserves a session someone has spoken to (guardrail)" do
     resolved_id = "resume-guardrail-talk-resolved-#{Random.rand(10000)}"
-    GalaxyLedger::Database.create_session(resolved_id)
+    resolved = GalaxyLedger::Database.create_session(resolved_id)
     talked_to = GalaxyLedger::Database.create_session(
       "resume-guardrail-talk-#{Random.rand(10000)}", claude_pid: Process.pid.to_i64)
     GalaxyLedger::Database.merge_session_context(talked_to, "initial_message", "Please fix the header")
 
-    run_binary(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
+    run_here(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
 
     GalaxyLedger::Database.get_session_by_id(talked_to).should_not be_nil
+    # The hook saw the pid, so it had the session to delete.
+    GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(resolved)
   end
 
   it "preserves a session whose only message was too short to save (guardrail)" do
     resolved_id = "resume-guardrail-turn-resolved-#{Random.rand(10000)}"
-    GalaxyLedger::Database.create_session(resolved_id)
+    resolved = GalaxyLedger::Database.create_session(resolved_id)
     talked_to = GalaxyLedger::Database.create_session(
       "resume-guardrail-turn-#{Random.rand(10000)}", claude_pid: Process.pid.to_i64)
     script = <<-SH
@@ -585,8 +589,9 @@ describe "OnResume orphan cleanup" do
     SH
 
     with_stand_in(SPEC_TIMELINE_NOOP, script) do
-      run_binary(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
+      run_here(["on-resume"], stdin: {"session_id" => resolved_id}.to_json)[:status].should eq(0)
       GalaxyLedger::Database.get_session_by_id(talked_to).should_not be_nil
+      GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(resolved)
     end
   end
 
@@ -609,7 +614,7 @@ describe "OnResume orphan cleanup" do
 
     hook_input = {"session_id" => resolved_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     GalaxyLedger::Database.get_session_by_id(stale_ledger_id).should_not be_nil
@@ -633,7 +638,7 @@ describe "OnResume orphan cleanup" do
 
     hook_input = {"session_id" => resolved_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     GalaxyLedger::Database.get_session_by_id(stale_ledger_id).should_not be_nil
@@ -657,7 +662,7 @@ describe "OnResume orphan cleanup" do
 
     hook_input = {"session_id" => resolved_id}.to_json
 
-    result = run_binary(["on-resume"], stdin: hook_input)
+    result = run_here(["on-resume"], stdin: hook_input)
     result[:status].should eq(0)
 
     GalaxyLedger::Database.get_session_by_id(stale_ledger_id).should_not be_nil
@@ -678,7 +683,7 @@ describe "OnResume orphan cleanup" do
     # Count sessions before
     sessions_before = GalaxyLedger::Database.list_sessions.size
 
-    result = run_binary(
+    result = run_here(
       ["on-resume"],
       stdin: hook_input,
       extra_env: {"CLAUDE_CLI_SESSION_ID" => env_id},

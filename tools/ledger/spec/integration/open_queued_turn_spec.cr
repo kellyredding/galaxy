@@ -49,7 +49,7 @@ describe "CLI Integration: open-queued-turn" do
       sid = "oqt-open-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
       GalaxyLedger::Hooks::TurnState.write_pending(sid, "Yep.")
-      flush_wal_for(sid)
+      flush_wal
 
       with_queue_transcript([{"enqueue", "Yep."}]) do |t|
         result = run_binary([
@@ -157,7 +157,7 @@ describe "CLI Integration: open-queued-turn" do
     it "refuses an --ended-at it cannot parse" do
       sid = "oqt-badtime-#{Random.rand(100000)}"
       GalaxyLedger::Database.create_session(sid)
-      flush_wal_for(sid)
+      flush_wal
 
       result = run_binary([
         "open-queued-turn", "--session", sid, "--ended-at", "whenever",

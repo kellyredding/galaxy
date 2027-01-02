@@ -1,5 +1,22 @@
-require "spec"
 require "file_utils"
+
+module SpecHere
+  # While a command runs here: the specs' own stderr, and the file it writes to.
+  class_property running : {IO::FileDescriptor, String}?
+end
+
+# An `exit` in a command run here would end the specs, as a pass if its status
+# were 0. Registered ahead of the specs' own hook, so that `exit` runs it.
+at_exit do |status|
+  if here = SpecHere.running
+    STDERR.flush
+    here[0].puts "A command run inside the spec process exited #{status}: #{File.read(here[1])}"
+    here[0].flush
+    LibC._exit(70)
+  end
+end
+
+require "spec"
 
 # Set up test fixtures directory via environment variable
 # This must be set BEFORE requiring galaxy_ledger so paths pick it up
@@ -206,6 +223,7 @@ private def run_hook_here(command : String)
   case command
   when "on-clear"              then GalaxyLedger::Hooks::OnClear.new.run
   when "on-compact"            then GalaxyLedger::Hooks::OnCompact.new.run
+  when "on-fork"               then GalaxyLedger::Hooks::OnFork.new.run
   when "on-idle"               then GalaxyLedger::Hooks::OnIdle.new.run
   when "on-message-display"    then GalaxyLedger::Hooks::OnMessageDisplay.new.run
   when "on-permission-request" then GalaxyLedger::Hooks::OnPermissionRequest.new.run
@@ -223,8 +241,8 @@ private def run_hook_here(command : String)
 end
 
 # Runs a command or hook in this process, where another example proves the
-# program. Only for one that returns, as an `exit` in it ends the specs, so the
-# status says no more. through_cli adds what CLI.run checks before a hook.
+# program. Only for one that returns, so the status says no more: one that exits
+# fails the run. through_cli adds what CLI.run checks before a hook.
 def run_here(
   args : Array(String),
   stdin : String = "",
@@ -246,6 +264,7 @@ def run_here(
     File.open(input.path) { |file| STDIN.reopen(file) }
     STDOUT.reopen(output)
     STDERR.reopen(error)
+    SpecHere.running = {own_stderr, error.path}
     if args.first?.try(&.starts_with?("on-"))
       as_hook do
         args.size == 1 && !through_cli ? run_hook_here(args.first) : GalaxyLedger::CLI.run(args.dup)
@@ -257,6 +276,7 @@ def run_here(
     STDERR.flush
     {output: File.read(output.path), error: File.read(error.path), status: 0}
   ensure
+    SpecHere.running = nil
     STDIN.reopen(own_stdin)
     STDOUT.reopen(own_stdout)
     STDERR.reopen(own_stderr)
@@ -320,39 +340,6 @@ end
 def flush_wal
   GalaxyLedger::Database.open do |db|
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-  end
-end
-
-# Flush WAL and verify a session is visible to a new
-# process. The in-process connection can see WAL data
-# that a subprocess cannot — so verification must use
-# a subprocess (sqlite3) to prove the checkpoint landed.
-# Retries up to 5 times with 100ms sleeps to handle
-# concurrent fiber contention on the WAL.
-def flush_wal_for(session_id : String, retries = 5)
-  db_path = SPEC_DATABASE_PATH.to_s
-  query = "SELECT ledger_session_id " \
-          "FROM ledger_session_identifiers " \
-          "WHERE session_identifier = '#{session_id}'"
-
-  retries.times do |i|
-    GalaxyLedger::Database.open do |db|
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-    end
-
-    # Verify via subprocess — proves a new process
-    # connection sees the data.
-    output = IO::Memory.new
-    status = Process.run(
-      "sqlite3",
-      [db_path, query],
-      output: output,
-      error: Process::Redirect::Close,
-    )
-    result = output.to_s.strip
-    return if status.success? && !result.empty?
-
-    sleep 100.milliseconds if i < retries - 1
   end
 end
 

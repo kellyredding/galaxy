@@ -8,18 +8,20 @@ private def session_before_fork(launch_id : String, parent_sid : String) : Int64
   ledger_id
 end
 
+# A program only where the outcome rests on the parent the hook reads: run here,
+# its own pid is its parent's too, so a hook that read the wrong one would pass.
 private def run_on_fork(
   fork_sid : String,
   transcript : String?,
   extra_env : Hash(String, String) = {} of String => String,
+  as_program : Bool = false,
 )
   input = {"session_id" => fork_sid, "source" => "fork"}
   input["transcript_path"] = transcript if transcript
-  run_binary(
-    ["on-fork"],
-    stdin: input.to_json,
-    extra_env: {"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"}.merge(extra_env),
-  )
+  env = {"GALAXY_FORK_HANDOFF_WAIT_MS" => "0"}.merge(extra_env)
+  return run_binary(["on-fork"], stdin: input.to_json, extra_env: env) if as_program
+
+  run_here(["on-fork"], stdin: input.to_json, extra_env: env)
 end
 
 # on-fork as Claude Code's daemon runs a background worker's hooks: from a
@@ -55,12 +57,9 @@ end
 
 describe "OnFork GALAXY_SKIP_HOOKS" do
   it "returns early when GALAXY_SKIP_HOOKS=1 is set" do
-    ENV["GALAXY_SKIP_HOOKS"] = "1"
-    result = run_binary(["on-fork"], stdin: {"session_id" => "x"}.to_json)
+    result = run_on_fork("x", nil, {"GALAXY_SKIP_HOOKS" => "1"})
     result[:status].should eq(0)
     result[:output].strip.should eq("")
-  ensure
-    ENV.delete("GALAXY_SKIP_HOOKS")
   end
 end
 
@@ -75,7 +74,7 @@ describe "OnFork's worker left unadopted" do
     with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: false) do |path|
       run_on_fork(fork_sid, path, env)
     end
-    run_binary(["on-stop"],
+    run_here(["on-stop"],
       stdin: {"session_id" => fork_sid, "last_assistant_message" => "Done."}.to_json, extra_env: env)
 
     GalaxyLedger::Database.resolve_session_identifier(fork_sid).should eq(ledger_id)
@@ -85,45 +84,29 @@ describe "OnFork's worker left unadopted" do
 end
 
 describe "OnFork adopting a fork that replaced its parent" do
-  it "makes the fork the session's current id" do
+  it "makes the fork the session's current id, under the worker's pid, keeping the ids it had" do
     launch_id, parent_sid, fork_sid = ids
     ledger_id = session_before_fork(launch_id, parent_sid)
 
     with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: true) do |path|
-      result = run_on_fork(fork_sid, path)
+      result = run_on_fork(fork_sid, path, as_program: true)
       result[:status].should eq(0)
       JSON.parse(result[:output])["systemMessage"].as_s
         .should contain("follows the background session")
     end
 
+    # The fork is current.
     GalaxyLedger::Database.resolve_session_identifier(fork_sid).should eq(ledger_id)
     GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!
       .current_session_identifier.should eq(fork_sid)
-  end
-
-  it "registers the worker's pid as current" do
-    launch_id, parent_sid, fork_sid = ids
-    ledger_id = session_before_fork(launch_id, parent_sid)
-
-    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: true) do |path|
-      run_on_fork(fork_sid, path)
-    end
 
     # The spec runner is the hook binary's parent, as Claude Code is.
     worker_pid = Process.pid.to_i64
     GalaxyLedger::Database.resolve_claude_pid(worker_pid).should eq(ledger_id)
     GalaxyLedger::Database.get_session_by_id(ledger_id).not_nil!
       .current_claude_pid.should eq(worker_pid)
-  end
 
-  it "keeps the ids the session had before" do
-    launch_id, parent_sid, fork_sid = ids
-    ledger_id = session_before_fork(launch_id, parent_sid)
-
-    with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: true) do |path|
-      run_on_fork(fork_sid, path)
-    end
-
+    # The earlier ids still resolve.
     GalaxyLedger::Database.resolve_session_identifier(launch_id).should eq(ledger_id)
     GalaxyLedger::Database.resolve_session_identifier(parent_sid).should eq(ledger_id)
   end
@@ -191,8 +174,8 @@ describe "OnFork adopting a fork that replaced its parent" do
 
     with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: false) do |path|
       parent = (Path[path].parent / "#{parent_sid}.jsonl").to_s
+      # Runs when the hook first waits, so after it has found no hand-off.
       spawn do
-        sleep 300.milliseconds
         File.open(parent, "a") do |f|
           f.puts(%|{"type":"continued-in","sessionId":"#{parent_sid}","continuedInSessionId":"#{fork_sid}"}|)
         end
@@ -243,7 +226,8 @@ describe "OnFork leaving a parent that kept running" do
     GalaxyLedger::Database.update_session(nested, session_identifier: parent_sid)
 
     with_fork_transcripts(parent_sid, launch_id, fork_sid, handed_off: false) do |path|
-      run_on_fork(fork_sid, path, {"CLAUDE_CLI_SESSION_ID" => root_id})[:error].should contain("not adopted")
+      result = run_on_fork(fork_sid, path, {"CLAUDE_CLI_SESSION_ID" => root_id}, as_program: true)
+      result[:error].should contain("not adopted")
     end
 
     GalaxyLedger::Database.resolve_claude_pid(Process.pid.to_i64).should eq(nested)
@@ -275,7 +259,8 @@ describe "OnFork resuming a conversation under a new id, as --fork-session does"
     root_id = "#{fork_sid}-root"
     root = GalaxyLedger::Database.create_session(root_id, claude_pid: 99993_i64)
 
-    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})[:status].should eq(0)
+    result = run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id}, as_program: true)
+    result[:status].should eq(0)
 
     forked = GalaxyLedger::Database.resolve_session_identifier(fork_sid).not_nil!
     forked.should_not eq(root)
@@ -309,7 +294,7 @@ describe "OnFork resuming a conversation under a new id, as --fork-session does"
     root_id = "#{fork_sid}-root"
     root = GalaxyLedger::Database.create_session(root_id, claude_pid: Process.pid.to_i64)
 
-    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id})
+    run_on_fork(fork_sid, resumed_fork_transcript(fork_sid), {"CLAUDE_CLI_SESSION_ID" => root_id}, as_program: true)
 
     GalaxyLedger::Database.resolve_session_identifier(fork_sid).should be_nil
     GalaxyLedger::Database.list_sessions.size.should eq(1)
@@ -376,7 +361,7 @@ describe "OnFork when nothing resolves" do
   end
 
   it "handles malformed JSON stdin gracefully" do
-    result = run_binary(["on-fork"], stdin: "not valid json")
+    result = run_here(["on-fork"], stdin: "not valid json")
     result[:status].should eq(0)
     JSON.parse(result[:output])["hookSpecificOutput"].should_not be_nil
   end
@@ -384,7 +369,7 @@ end
 
 describe "OnFork help" do
   it "describes the fork source" do
-    result = run_binary(["on-fork", "--help"])
+    result = run_here(["on-fork", "--help"])
     result[:output].should contain("SessionStart(fork)")
   end
 end

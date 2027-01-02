@@ -497,8 +497,7 @@ describe GalaxyLedger::HooksManager do
       home = GalaxyLedger::CLAUDE_CONFIG_DIR / "made up home"
       ledger = home / ".claude/galaxy/bin/galaxy-ledger"
       Dir.mkdir_p(ledger.parent)
-      File.write(ledger, "#!/bin/dash\necho \"$*\"\ncat\nexit 7\n")
-      File.chmod(ledger, 0o755)
+      write_stand_in(ledger, "echo \"$*\"\ncat\nexit 7\n")
       ran = home / "ran"
       prompt = {"prompt" => "$(: > '#{ran}') `: > '#{ran}'`"}.to_json
       File.write(home / "prompt", prompt)
@@ -842,25 +841,25 @@ describe "CLI install commands" do
       write_hooks(right_hooks)
 
       {"2.1.139" => true, "2.1.138" => false}.each do |version, dash|
-        File.write(claude, "#!/bin/dash\necho '#{version} (Claude Code)'\n")
-        File.chmod(claude, 0o755)
+        write_stand_in(claude, "echo '#{version} (Claude Code)'\n")
 
-        result = run_binary(["install"], extra_env: {"GALAXY_CLAUDE_BIN" => claude.to_s})
+        result = run_here(["install"], extra_env: {"GALAXY_CLAUDE_BIN" => claude.to_s})
 
         result[:status].should eq(0)
         written_hooks.should eq(right_hooks(dash: dash))
       end
     ensure
       File.delete?(SPEC_GALAXY_DIR / "bin" / "stand-in-claude")
+      File.delete?(SPEC_GALAXY_DIR / "bin" / "stand-in-claude.body")
     end
 
     it "leaves settings that already hold its hooks byte for byte" do
       File.write(GalaxyLedger::SETTINGS_FILE, "{}")
-      writing = run_binary(["install"])
+      writing = run_here(["install"])
 
       text = hand_formatted_settings
       File.write(GalaxyLedger::SETTINGS_FILE, text)
-      result = run_binary(["install"])
+      result = run_here(["install"])
 
       result[:status].should eq(0)
       result[:output].should eq(writing[:output])
@@ -871,7 +870,7 @@ describe "CLI install commands" do
   describe "uninstall" do
     it "removes hooks and skills" do
       File.write(GalaxyLedger::SETTINGS_FILE, "{}")
-      run_binary(["install"])
+      GalaxyLedger::InstallManager.install
 
       result = run_binary(["uninstall"])
       result[:status].should eq(0)
@@ -884,7 +883,7 @@ describe "CLI install commands" do
     it "shows not installed status" do
       File.write(GalaxyLedger::SETTINGS_FILE, "{}")
 
-      result = run_binary(["install", "status"])
+      result = run_here(["install", "status"])
       result[:status].should eq(0)
       result[:output].should contain("Not installed")
       result[:output].should contain("Not fully installed")
@@ -892,9 +891,9 @@ describe "CLI install commands" do
 
     it "shows fully installed after install" do
       File.write(GalaxyLedger::SETTINGS_FILE, "{}")
-      run_binary(["install"])
+      GalaxyLedger::InstallManager.install
 
-      result = run_binary(["install", "status"])
+      result = run_here(["install", "status"])
       result[:status].should eq(0)
       result[:output].should contain("All installed")
       result[:output].should contain("Fully installed")

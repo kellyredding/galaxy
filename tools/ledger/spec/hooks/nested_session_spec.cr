@@ -323,7 +323,7 @@ describe "the hook gate, with a real process tree" do
 
     run_nested_hooks(inner_id, outer_id) do |outer_pid|
       GalaxyLedger::Database.create_session(outer_id, claude_pid: outer_pid)
-      flush_wal_for(outer_id)
+      flush_wal
     end
 
     GalaxyLedger::Database.resolve_session_identifier(inner_id).should be_nil
@@ -338,7 +338,7 @@ describe "the hook gate, with a real process tree" do
 
     run_nested_hooks(inner_id, outer_id, ["on-user-prompt-submit", "on-stop"]) do |outer_pid|
       outer = GalaxyLedger::Database.create_session(outer_id, claude_pid: outer_pid)
-      flush_wal_for(outer_id)
+      flush_wal
     end
 
     current_identifier_of(outer).should eq(outer_id)

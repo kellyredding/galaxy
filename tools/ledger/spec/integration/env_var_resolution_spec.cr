@@ -584,7 +584,7 @@ describe "CLAUDE_CLI_SESSION_ID env var resolution" do
       with_fake_claude do |root_pid|
         root = GalaxyLedger::Database.create_session(root_id, claude_pid: root_pid)
         GalaxyLedger::Hooks::TurnState.write(root_id, "root-turn", "the root's own turn")
-        flush_wal_for(root_id)
+        flush_wal
 
         with_recorded_timeline do |log|
           nested_pid = run_hooks_as_one_claude(root_id, nested_lifecycle(nested_id, cleared_id))

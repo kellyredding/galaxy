@@ -16,17 +16,7 @@ require "../spec_helper"
 # and a UNIXServer on the socket path to capture any
 # direct publishes.
 
-# The hook's galaxy-timeline runs detached, so its line lands after the hook
-# exits: waits for one holding `event`, up to a guard against a hang.
-private def await_timeline(log_path : Path, event : String, guard = 1.minute) : Array(String)
-  deadline = Time.monotonic + guard
-  loop do
-    lines = File.read_lines(log_path)
-    return lines if lines.any?(&.includes?(event))
-    raise "no #{event} came to the timeline log within #{guard}" if Time.monotonic > deadline
-    sleep 10.milliseconds
-  end
-end
+private SOCKET_PATH = SPEC_GALAXY_DIR / "galaxy.sock"
 
 # Start a socket server and collect every event sent by the block's hook and by
 # whatever that started.
@@ -68,151 +58,82 @@ ensure
   File.delete?(socket_path.to_s)
 end
 
+# What one run of a hook, as a program, sent each way.
+private record HookRun,
+  status : Int32,
+  recorded : Array(String),
+  published : Array(JSON::Any)
+
+private def run_watched(
+  hook : String,
+  input : Hash(String, String),
+  extra_env : Hash(String, String) = {} of String => String,
+) : HookRun
+  with_recorded_timeline do |log|
+    status = -1
+    sent = capture_socket_events(SOCKET_PATH) do
+      status = run_binary([hook], stdin: input.to_json, extra_env: extra_env)[:status]
+    end
+    # All the hook started has ended, so its record is there or never will be.
+    published = sent.compact_map { |line| JSON.parse(line) rescue nil }
+    HookRun.new(status, File.read_lines(log), published)
+  end
+end
+
+# A session a hook can resolve by its id and by the pid these specs give it.
+private def session_for_hook(session_id : String) : Int64
+  ledger_id = GalaxyLedger::Database.create_session(session_id, claude_pid: Process.pid.to_i64)
+  flush_wal
+  ledger_id
+end
+
+private def events_named(run : HookRun, name : String) : Array(JSON::Any)
+  run.published.select { |event| event["event"]?.try(&.as_s?) == name }
+end
+
+# One example for each run of a hook: the parallel runner may give each example
+# a process of its own, so facts in examples apart would each start the hook.
 describe "Event pipeline: hooks use timeline, not direct socket" do
   describe "on-startup" do
-    it "records session:started via timeline" do
-      session_id = "evpipe-startup-#{Random.rand(100000)}"
-      hook_input = {"session_id" => session_id}.to_json
+    it "records session:started, and publishes session:ready with ref=startup but no session.startup" do
+      run = run_watched("on-startup", {"session_id" => "evpipe-startup-#{Random.rand(100000)}"})
+      run.status.should eq(0)
 
-      with_recorded_timeline do |log_path|
-        result = run_binary(["on-startup"], stdin: hook_input)
-        result[:status].should eq(0)
+      matching = run.recorded.select(&.includes?("session:started"))
+      matching.size.should be >= 1
+      matching.first.should contain("--event-type")
+      matching.first.should contain("--source")
 
-        lines = await_timeline(log_path, "session:started")
-        matching = lines.select(&.includes?("session:started"))
-        matching.size.should be >= 1
-        matching.first.should contain("--event-type")
-        matching.first.should contain("--source")
-      end
-    end
+      events_named(run, "session.startup").should be_empty
 
-    it "does not publish session.startup directly to the socket" do
-      session_id = "evpipe-startup-nosock-#{Random.rand(100000)}"
-      hook_input = {"session_id" => session_id}.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
-
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-startup"], stdin: hook_input)
-        result[:status].should eq(0)
-      end
-
-      direct_startup = events.select do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session.startup"
-        rescue
-          false
-        end
-      end
-      direct_startup.should be_empty
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
-    end
-
-    it "publishes session:ready with ref=startup to direct socket" do
-      session_id = "evpipe-startup-ready-#{Random.rand(100000)}"
-      hook_input = {"session_id" => session_id}.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
-
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-startup"], stdin: hook_input)
-        result[:status].should eq(0)
-      end
-
-      ready_events = events.compact_map do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session:ready" ? parsed : nil
-        rescue
-          nil
-        end
-      end
-      ready_events.size.should eq(1)
-      ready_events.first["ref"].as_s.should eq("startup")
-      ready_events.first["ledger_session_id"].as_i64.should be > 0
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
+      ready = events_named(run, "session:ready")
+      ready.size.should eq(1)
+      ready.first["ref"].as_s.should eq("startup")
+      ready.first["ledger_session_id"].as_i64.should be > 0
     end
   end
 
   describe "on-resume" do
-    it "records session:resumed via timeline" do
+    it "records session:resumed, and publishes session:ready with ref=resume but no session.resume" do
       session_id = "evpipe-resume-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(session_id)
-      flush_wal
-
-      hook_input = {"session_id" => session_id}.to_json
-
-      with_recorded_timeline do |log_path|
-        result = run_binary(["on-resume"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
-        result[:status].should eq(0)
-
-        lines = await_timeline(log_path, "session:resumed")
-        matching = lines.select(&.includes?("session:resumed"))
-        matching.size.should be >= 1
-        matching.first.should contain("--event-type")
-        matching.first.should contain("--source")
-        matching.first.should match(/"git_branch":"[^"]+"/)
-      end
-    end
-
-    it "does not publish session.resume directly to the socket" do
-      session_id = "evpipe-resume-nosock-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(session_id)
-      flush_wal
-
-      hook_input = {"session_id" => session_id}.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
-
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-resume"], stdin: hook_input)
-        result[:status].should eq(0)
-      end
-
-      direct_resume = events.select do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session.resume"
-        rescue
-          false
-        end
-      end
-      direct_resume.should be_empty
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
-    end
-
-    it "publishes session:ready with ref=resume to direct socket" do
-      session_id = "evpipe-resume-ready-#{Random.rand(100000)}"
       ledger_id = GalaxyLedger::Database.create_session(session_id)
       flush_wal
 
-      hook_input = {"session_id" => session_id}.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
+      run = run_watched("on-resume", {"session_id" => session_id}, extra_env: {"PATH" => ENV["PATH"]})
+      run.status.should eq(0)
 
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-resume"], stdin: hook_input)
-        result[:status].should eq(0)
-      end
+      matching = run.recorded.select(&.includes?("session:resumed"))
+      matching.size.should be >= 1
+      matching.first.should contain("--event-type")
+      matching.first.should contain("--source")
+      matching.first.should match(/"git_branch":"[^"]+"/)
 
-      ready_events = events.compact_map do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session:ready" ? parsed : nil
-        rescue
-          nil
-        end
-      end
-      ready_events.size.should eq(1)
-      ready_events.first["ref"].as_s.should eq("resume")
-      ready_events.first["ledger_session_id"]
-        .as_i64.should eq(ledger_id)
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
+      events_named(run, "session.resume").should be_empty
+
+      ready = events_named(run, "session:ready")
+      ready.size.should eq(1)
+      ready.first["ref"].as_s.should eq("resume")
+      ready.first["ledger_session_id"].as_i64.should eq(ledger_id)
     end
 
     it "does not publish session:ready when session cannot be resolved" do
@@ -221,137 +142,49 @@ describe "Event pipeline: hooks use timeline, not direct socket" do
       # EventPublisher.publish call.
       session_id = "evpipe-resume-noresolve-#{Random.rand(100000)}"
       hook_input = {"session_id" => session_id}.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
 
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-resume"], stdin: hook_input)
-        result[:status].should eq(0)
+      events = capture_socket_events(SOCKET_PATH) do
+        result = run_here(["on-resume"], stdin: hook_input)
+        result[:output].should contain("Resumed")
       end
 
-      ready_events = events.select do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session:ready"
-        rescue
-          false
-        end
-      end
-      ready_events.should be_empty
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
+      events.select(&.includes?("session:ready")).should be_empty
     end
   end
 
   describe "on-clear" do
-    it "records context:cleared via timeline" do
+    it "records context:cleared, and publishes no session.clear" do
       session_id = "evpipe-clear-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(
-        session_id, claude_pid: Process.pid.to_i64)
-      flush_wal
+      session_for_hook(session_id)
 
-      hook_input = {
-        "session_id" => session_id,
-        "source"     => "clear",
-      }.to_json
+      run = run_watched("on-clear", {"session_id" => session_id, "source" => "clear"},
+        extra_env: {"PATH" => ENV["PATH"]})
+      run.status.should eq(0)
 
-      with_recorded_timeline do |log_path|
-        result = run_binary(["on-clear"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
-        result[:status].should eq(0)
+      matching = run.recorded.select(&.includes?("context:cleared"))
+      matching.size.should be >= 1
+      matching.first.should contain("--event-type")
+      matching.first.should match(/"git_branch":"[^"]+"/)
 
-        lines = await_timeline(log_path, "context:cleared")
-        matching = lines.select(&.includes?("context:cleared"))
-        matching.size.should be >= 1
-        matching.first.should contain("--event-type")
-        matching.first.should match(/"git_branch":"[^"]+"/)
-      end
-    end
-
-    it "does not publish session.clear directly to the socket" do
-      session_id = "evpipe-clear-nosock-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(
-        session_id, claude_pid: Process.pid.to_i64)
-      flush_wal
-
-      hook_input = {
-        "session_id" => session_id,
-        "source"     => "clear",
-      }.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
-
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-clear"], stdin: hook_input)
-        result[:status].should eq(0)
-      end
-
-      direct_clear = events.select do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session.clear"
-        rescue
-          false
-        end
-      end
-      direct_clear.should be_empty
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
+      events_named(run, "session.clear").should be_empty
     end
   end
 
   describe "on-compact" do
-    it "records context:compacted via timeline" do
+    it "records context:compacted, and publishes no session.compact" do
       session_id = "evpipe-compact-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(
-        session_id, claude_pid: Process.pid.to_i64)
-      flush_wal
+      session_for_hook(session_id)
 
-      hook_input = {
-        "session_id" => session_id,
-        "source"     => "compact",
-      }.to_json
+      run = run_watched("on-compact", {"session_id" => session_id, "source" => "compact"},
+        extra_env: {"PATH" => ENV["PATH"]})
+      run.status.should eq(0)
 
-      with_recorded_timeline do |log_path|
-        result = run_binary(["on-compact"], stdin: hook_input, extra_env: {"PATH" => ENV["PATH"]})
-        result[:status].should eq(0)
+      matching = run.recorded.select(&.includes?("context:compacted"))
+      matching.size.should be >= 1
+      matching.first.should contain("--event-type")
+      matching.first.should match(/"git_branch":"[^"]+"/)
 
-        lines = await_timeline(log_path, "context:compacted")
-        matching = lines.select(&.includes?("context:compacted"))
-        matching.size.should be >= 1
-        matching.first.should contain("--event-type")
-        matching.first.should match(/"git_branch":"[^"]+"/)
-      end
-    end
-
-    it "does not publish session.compact directly to the socket" do
-      session_id = "evpipe-compact-nosock-#{Random.rand(100000)}"
-      GalaxyLedger::Database.create_session(
-        session_id, claude_pid: Process.pid.to_i64)
-      flush_wal
-
-      hook_input = {
-        "session_id" => session_id,
-        "source"     => "compact",
-      }.to_json
-      socket_path = SPEC_GALAXY_DIR / "galaxy.sock"
-
-      events = capture_socket_events(socket_path) do
-        result = run_binary(["on-compact"], stdin: hook_input)
-        result[:status].should eq(0)
-      end
-
-      direct_compact = events.select do |e|
-        begin
-          parsed = JSON.parse(e)
-          parsed["event"].as_s == "session.compact"
-        rescue
-          false
-        end
-      end
-      direct_compact.should be_empty
-    ensure
-      path = SPEC_GALAXY_DIR / "galaxy.sock"
-      File.delete(path) if File.exists?(path)
+      events_named(run, "session.compact").should be_empty
     end
   end
 end
