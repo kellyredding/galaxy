@@ -75,8 +75,7 @@ end
 # reported and the record it published.
 private def reconcile_recording : {JSON::Any, String}
   # A timeline stand-in that writes down each record it is given.
-  recorder = stand_in("timeline-recorder", <<-SH)
-  #!/bin/dash
+  recorder = write_stand_in(SPEC_GALAXY_DIR / "bin" / "timeline-recorder", <<-SH)
   IFS= read -r detail
   printf '%s %s\\n' "$*" "$detail" >> "#{TIMELINE_RECORD}"
   SH

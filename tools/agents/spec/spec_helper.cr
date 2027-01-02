@@ -42,15 +42,17 @@ Dir.mkdir_p(SPEC_CONFIG_DIR)
 Dir.mkdir_p(SPEC_DATA_DIR)
 Dir.mkdir_p(SPEC_GALAXY_DIR / "bin")
 
-# A stand-in script's path, written the first time a spec process asks: a new
-# script's first start is the slow one. Stand-ins and helper shells run under
-# dash, because on a busy machine /bin/sh can take seconds to start.
-def stand_in(name : String, script : String) : String
-  path = SPEC_GALAXY_DIR / "bin" / name
-  unless File.exists?(path)
-    File.write(path, script)
-    File.chmod(path, 0o755)
-  end
+# Every stand-in is a link to this one script, which runs the file beside the
+# link. macOS checks a newly written program at its first start, for over a
+# second on a busy Mac; a new link to one it has run isn't checked.
+SPEC_STAND_IN = Path[__DIR__] / "fixtures" / "stand-in"
+
+# Writing to `path` itself would follow the link into the checked-in script,
+# which runs under dash: on a busy Mac /bin/sh can take seconds to start.
+def write_stand_in(path : Path, script : String) : String
+  File.write("#{path}.body", script)
+  File.delete?(path)
+  File.symlink(SPEC_STAND_IN.to_s, path.to_s)
   path.to_s
 end
 

@@ -7,12 +7,10 @@ require "../spec_helper"
 # subprocess arg assertions stay consistent across specs.
 private def build_artifacts_logging_stub : Path
   log_path = SPEC_GALAXY_DIR / "artifacts_invocations.log"
-  stub = stand_in("artifacts-logging-stub", <<-SH)
-  #!/bin/dash
+  write_stand_in(SPEC_ARTIFACTS_BIN, <<-SH)
   printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
   SH
-  File.symlink(stub, SPEC_ARTIFACTS_BIN.to_s)
 
   log_path
 end
@@ -39,12 +37,10 @@ end
 # the CLI made (or didn't make).
 private def build_timeline_logging_stub : Path
   log_path = SPEC_GALAXY_DIR / "timeline_invocations.log"
-  stub = stand_in("timeline-logging-stub", <<-SH)
-  #!/bin/dash
+  write_stand_in(SPEC_TIMELINE_BIN, <<-SH)
   printf '%s\\n' "$*" >> "#{log_path}"
   exit 0
   SH
-  File.symlink(stub, SPEC_TIMELINE_BIN.to_s)
 
   log_path
 end
@@ -120,6 +116,26 @@ private def row_columns(ledger_session_id : Int64, agent_id : String) : Hash(Str
 end
 
 describe "CLI agent commands", tags: "integration" do
+  describe "the stand-ins for galaxy-timeline and galaxy-artifacts" do
+    it "are links to the one checked-in script, never programs written anew" do
+      script = File.read(SPEC_STAND_IN)
+      checked_in = File.realpath(SPEC_STAND_IN)
+
+      # Twice, so that the second is written over a link already there.
+      2.times do
+        build_timeline_logging_stub
+        build_artifacts_logging_stub
+      end
+
+      File.realpath(SPEC_TIMELINE_BIN).should eq(checked_in)
+      File.realpath(SPEC_ARTIFACTS_BIN).should eq(checked_in)
+      File.read(SPEC_STAND_IN).should eq(script)
+    ensure
+      remove_timeline_stub
+      remove_artifacts_stub
+    end
+  end
+
   # Other examples, here and in reconcile_spec.cr, set rows up with these.
   describe "the rows `seed_start`, `seed_stop`, `seed_wait` and `seed_abandon` write" do
     it "are the ones `start`, `stop` and `abandon` write" do
